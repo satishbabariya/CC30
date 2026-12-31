@@ -49,6 +49,12 @@ fn through_its_own_argument() {
 fn escapes_from_itself(@mut @borrowed R* p) { var h = Inner { .v = p, .own = 5 }; points_at_itself(&mut h); } //~ E0406
 fn escapes_through_a_struct(H h) { let i32 b = 2; put(h, &b); } //~ E0406
 
+fn in_the_heap_with_defer() -> Result<(), MemError> {
+    let p = alloc<@borrowed i32*?>(1)?;
+    defer free(p); // counts as a use of what p holds
+    { var i32 x = 3; *p = &x; } //~ E0406
+    return Ok(());
+}
 fn in_the_heap() -> Result<(), MemError> {
     let p = alloc<@borrowed i32*?>(1)?;
     { var i32 x = 3; *p = &x; } //~ E0406

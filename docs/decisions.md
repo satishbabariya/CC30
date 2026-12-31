@@ -44,6 +44,8 @@ to the language, so the RFC in question should be amended once it is confirmed.
 
 **Statements**
 - `defer free(p)` is cancelled if `p` was moved before the scope ends.
+- `free(p)`, deferred or not, counts as a use of the borrows stored in `*p`, so
+  what they point to must be declared before the `defer`.
 - `guard name = place else {...}` moves a whole variable and borrows a field.
 - `match` borrows what it inspects. `match move x` consumes it.
 - An arm written as a block has no value.
