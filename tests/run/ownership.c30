@@ -1,0 +1,77 @@
+//! out: 41 42
+//! out: 3
+//! out: moved 5
+//! out: list 3 2 1
+//! out: 0
+struct Node {
+    i32 value;
+    @owned Node*? next;
+}
+
+fn make(i32 v) -> Result<@owned i32*, MemError> {
+    let p = alloc<i32>(1)?;
+    *p = v;
+    return Ok(p);
+}
+
+fn consume(@owned i32* p) {
+    printf("moved %d\n", *p);
+    free(p);
+}
+
+fn push(@owned Node*? list, i32 v) -> Result<@owned Node*, MemError> {
+    defer_on_err free_list(list);
+    let n = alloc<Node>(1)?;
+    *n = Node { .value = v, .next = list };
+    return Ok(n);
+}
+
+fn free_list(@owned Node*? list) {
+    var @owned Node*? cur = list;
+    while (cur != null) {
+        let next = move(cur->next);
+        free(cur);
+        cur = next;
+    }
+}
+
+fn length(@borrowed Node*? list) -> i32 {
+    guard list = list else { return 0; }
+    return 1 + length(list->next);
+}
+
+fn work() -> Result<(), MemError> {
+    let p = make(41)?;
+    defer free(p);
+    printf("%d ", *p);
+    *p += 1;
+    printf("%d\n", *p);
+
+    let xs = alloc_array<i32>(3, 0)?;
+    defer free_array(xs);
+    printf("%zu\n", xs.length);
+
+    consume(make(5)?);
+
+    var @owned Node*? list = null;
+    for (var i32 i = 1; i < 4; i++) {
+        list = push(list, i)?;
+    }
+    printf("list");
+    var @borrowed Node*? it = list;
+    while (it != null) {
+        printf(" %d", it->value);
+        it = it->next;
+    }
+    printf("\n");
+    free_list(list);
+    printf("%d\n", length(null));
+    return Ok(());
+}
+
+fn main() -> i32 {
+    match work() {
+        Ok(_) => return 0,
+        Err(_) => return 1,
+    }
+}

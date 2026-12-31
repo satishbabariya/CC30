@@ -1,0 +1,33 @@
+//! out: 7 3 10 2 1
+//! out: -3 -1
+//! out: 4000000000 255 -1
+//! out: 1 -7 48 -4
+//! out: 3.50 0.2500 7
+//! out: 250 4 255 127
+//! out: ff 0XFF 377 A
+fn main() {
+    let a = 5;
+    let i32 b = 2;
+    printf("%d %d %d %d %d\n", a + b, a - b, a * b, a / b, a % b);
+    printf("%d %d\n", -7 / 2, -7 % 2);
+    let u32 big = 4000000000;
+    let u8 byte = 0xFF;
+    let i8 minus = -1;
+    printf("%u %u %d\n", big, byte, minus);
+    printf("%d %d %d %d\n", 5 & 3, ~6, 3 << 4, -8 >> 1);
+    let f64 x = 3.5;
+    let f32 y = 0.25;
+    printf("%.2f %.4f %d\n", x, y, (i32)7.9);
+    // Unsigned arithmetic wraps; saturating and wrapping forms are explicit.
+    let u8 w = byte + 251;
+    let u8 w2 = byte + 5;
+    printf("%u %u ", w, w2);
+    printf("%u %d\n", saturated_u8(200, 100), saturated_i8(100, 100));
+    printf("%x %#X %o %c\n", 255, 255, 255, 'A');
+}
+
+@saturate
+fn saturated_u8(u8 a, u8 b) -> u8 { return a + b; }
+
+@saturate
+fn saturated_i8(i8 a, i8 b) -> i8 { return a + b; }

@@ -1,0 +1,82 @@
+fn get() -> Result<@owned i32*, MemError> { return alloc<i32>(1); }
+
+fn take(@owned i32* p) { free(p); }
+
+fn leak() -> Result<(), MemError> {
+    let p = get()?; //~ E0422
+    *p = 1;
+    return Ok(());
+}
+
+fn leak_one_path(bool b) -> Result<(), MemError> {
+    let p = get()?; //~ E0422
+    if (b) return Ok(());
+    free(p);
+    return Ok(());
+}
+
+fn use_after_free() -> Result<i32, MemError> {
+    let p = get()?;
+    free(p);
+    return Ok(*p); //~ E0420
+}
+
+fn use_after_move() -> Result<i32, MemError> {
+    let p = get()?;
+    take(p);
+    return Ok(*p); //~ E0419
+}
+
+fn double_free() -> Result<(), MemError> {
+    let p = get()?;
+    free(p);
+    free(p); //~ E0420
+    return Ok(());
+}
+
+fn moved_in_loop() -> Result<(), MemError> {
+    let p = get()?; //~ E0422
+    for (var i32 i = 0; i < 2; i++) {
+        take(p); //~ E0419
+    }
+    return Ok(());
+}
+
+fn overwrite() -> Result<(), MemError> {
+    var p = get()?; //~ E0422
+    p = get()?; //~ E0417
+    free(p);
+    return Ok(());
+}
+
+fn free_borrowed(@borrowed i32* p) {
+    free(p); //~ E0415
+}
+
+fn maybe_moved(bool b) -> Result<(), MemError> {
+    let p = get()?;
+    if (b) free(p);
+    free(p); //~ E0420
+    return Ok(());
+}
+
+fn uninit() -> i32 {
+    var i32 x;
+    return x; //~ E0418
+}
+
+struct Holder { @owned i32*? p; }
+
+fn move_out_of_borrow(@borrowed Holder* h) {
+    free(h->p); //~ E0421
+}
+
+fn drop_field_leak(@owned i32* p) {
+    let h = Holder { .p = p }; //~ E0422
+}
+
+struct Bad { i32* p; } //~ E0410
+
+fn discarded() {
+    get(); //~ E0701
+}

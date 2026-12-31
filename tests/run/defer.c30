@@ -1,0 +1,43 @@
+//! out: body
+//! out: second
+//! out: first
+//! out: err path
+//! out: rollback
+//! out: always
+//! out: ok path
+//! out: always
+//! out: loop 0
+//! out: end 0
+//! out: loop 1
+//! out: end 1
+enum E : u8 { Bad }
+
+fn order() {
+    defer printf("first\n");
+    defer printf("second\n");
+    printf("body\n");
+}
+
+fn attempt(bool fail) -> Result<i32, E> {
+    defer printf("always\n");
+    defer_on_err printf("rollback\n");
+    if (fail) {
+        printf("err path\n");
+        return Err(E::Bad);
+    }
+    printf("ok path\n");
+    return Ok(1);
+}
+
+fn main() {
+    order();
+    let a = attempt(true);
+    let b = attempt(false);
+    assert_err(a);
+    assert_ok(b);
+    for (var i32 i = 0; i < 5; i++) {
+        defer printf("end %d\n", i);
+        printf("loop %d\n", i);
+        if (i == 1) break;
+    }
+}

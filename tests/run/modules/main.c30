@@ -1,0 +1,15 @@
+//! out: init config
+//! out: init net
+//! out: 8080 tcp:8080
+//! out: 25
+module main;
+
+import net.tcp;
+import config;
+import geometry;
+
+fn main() {
+    printf("%u %s:%u\n", config::port(), tcp::NAME, tcp::connect());
+    let p = geometry::Point { .x = 3, .y = 4 };
+    printf("%d\n", geometry::square(p.x) + geometry::square(p.y));
+}

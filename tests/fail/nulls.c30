@@ -1,0 +1,43 @@
+struct Node { i32 v; @borrowed Node*? next; }
+
+fn deref(@borrowed i32*? p) -> i32 {
+    return *p; //~ E0405
+}
+
+fn member(@borrowed Node* n) -> i32 {
+    return n->next->v; //~ E0405
+}
+
+fn checked(@borrowed i32*? p) -> i32 {
+    if (p == null) return 0;
+    return *p;
+}
+
+fn wrong_way(@borrowed i32*? p) -> i32 {
+    if (p == null) return *p; //~ E0405
+    return 0;
+}
+
+fn needs(@borrowed i32* p) -> i32 { return *p; }
+
+fn pass(@borrowed i32*? p) -> i32 {
+    return needs(p); //~ E0405
+}
+
+fn null_arg() -> i32 {
+    return needs(null); //~ E0405
+}
+
+fn guard_falls_through(@borrowed i32*? p) -> i32 {
+    guard q = p else { //~ E0402
+        printf("no\n");
+    }
+    return *q;
+}
+
+fn reassigned(@borrowed i32*? a, @borrowed i32*? b) -> i32 {
+    var p = a;
+    if (p == null) return 0;
+    p = b;
+    return *p; //~ E0405
+}

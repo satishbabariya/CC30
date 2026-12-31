@@ -1,0 +1,32 @@
+protocol Area { fn area(@borrowed Self* self) -> f64; }
+struct Sq { f64 s; }
+struct Tri { f64 s; }
+
+impl Area for Sq {
+    fn area(@borrowed Self* self) -> i32 { return 1; } //~ E0505
+}
+
+impl Area for Tri { //~ E0501
+}
+
+fn show<T: Area>(@borrowed T* t) -> f64 { return t->area(); }
+
+struct Plain { i32 x; }
+
+fn use_it() -> f64 {
+    let p = Plain { .x = 1 };
+    return show(&p); //~ E0502
+}
+
+fn biggest<T: Comparable>(T a, T b) -> T {
+    if (a.compare(&b) > 0) return a;
+    return b;
+}
+
+fn no_compare() {
+    let a = biggest(true, false); //~ E0502
+}
+
+impl Hashable for i32 { //~ E0507
+    fn hash(@borrowed i32* self) -> u64 { return 1; }
+}

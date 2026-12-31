@@ -1,0 +1,148 @@
+// Whole-program state: modules, name lookup, type resolution, constants and
+// function instances.
+#pragma once
+#include "mir/MIR.h"
+#include "syntax/AST.h"
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace c30 {
+
+struct Module {
+  std::string name; // empty for a file without a module declaration
+  std::string path;
+  ModuleAST ast;
+  bool isPrelude = false;
+  std::map<std::string, Decl *> symbols;
+  std::vector<Module *> imports;
+  int state = 0; // import cycle detection
+};
+
+// What an unqualified pointer means, RFC-0004 §5.
+enum class PtrDefault { Raw, Borrowed, Owned, Local, Required };
+
+struct TypeScope {
+  Module *mod;
+  const GenericEnv *env = nullptr;
+  PtrDefault def = PtrDefault::Raw;
+  bool inferArgs = false; // missing generic arguments become inference variables
+};
+
+// A function together with (possibly still inferred) generic arguments.
+struct FnRef {
+  Decl *decl = nullptr;
+  Module *mod = nullptr;
+  Decl *impl = nullptr;
+  GenericEnv env;
+};
+
+struct Signature {
+  std::vector<Type *> params; // all parameters, comptime ones included
+  Type *ret = nullptr;
+};
+
+struct Options {
+  std::map<std::string, std::string> defines;
+  unsigned recursionLimit = 256;  // RFC-0016 §5.3
+  uint64_t iterationLimit = 65536; // RFC-0016 §5.4
+  bool freestanding = false;
+};
+
+class Program {
+public:
+  Program(Diag &d, Options o);
+
+  Diag &diag;
+  Options opts;
+  TypeCtx tc;
+
+  // Loads the given files, the prelude, and everything they import.
+  bool load(const std::vector<std::string> &files, const std::string &root, const std::string &stdlib);
+  // Checks every declaration and lowers all non-generic functions plus the
+  // generic instances they need.
+  void check();
+
+  const std::vector<Module *> &order() const { return order_; } // dependencies first
+  const std::vector<std::unique_ptr<FnInst>> &instances() const { return insts_; }
+  const std::vector<std::pair<Module *, FnInst *>> &inits() const { return inits_; }
+  const std::vector<FnInst *> &tests() const { return tests_; }
+  FnInst *mainFn() const { return main_; }
+  Module *prelude() const { return prelude_; }
+
+  // --- queries used while lowering ---
+  Decl *lookup(Module *from, const std::string &name, Module *&owner, Loc loc);
+  Module *findImport(Module *from, const std::vector<PathSeg> &path, size_t &used);
+  Decl *lookupIn(Module *m, Module *from, const std::string &name, Loc loc);
+  Type *resolveType(const TypeExpr &t, const TypeScope &s);
+  Type *nominalType(Decl *d, Module *m, const std::vector<TypeExprP> &args, const TypeScope &s, Loc loc);
+  Signature signature(const FnRef &f);
+  FnRef genericRef(Decl *d, Module *m); // fresh inference variables for each parameter
+  bool findMethod(Type *recv, const std::string &name, FnRef &out);
+  bool implements(Type *t, const std::string &protocol, Module *from);
+  bool checkBounds(const std::vector<GenericParam> &gs, const GenericEnv &env, Module *m, Loc loc);
+
+  FnInst *instance(const FnRef &f);
+  bool lower(FnInst *f); // false when the body has errors
+  std::pair<Value, Type *> constant(Decl *d, Module *m);
+
+  // Compile-time evaluation. `hidden` lists runtime names in scope, to explain
+  // why they cannot be used.
+  bool eval(const Expr &e, Type *want, Module *m, const GenericEnv &env, Value &out, Type **ty = nullptr,
+            const std::set<std::string> *hidden = nullptr);
+  bool evalBlock(const Stmt &s, Module *m, const GenericEnv &env, const std::set<std::string> *hidden = nullptr);
+  // Runs `step` once with the variable `name` set to v, and returns its new value.
+  bool evalStep(const std::string &name, Type *t, Value &v, const Expr &step, Module *m, const GenericEnv &env);
+
+  Module *ownerOf(Decl *d) const { return owner_.at(d); }
+  Decl *resultDecl() const { return resultDecl_; }
+
+private:
+  Module *loadFile(const std::string &path, const std::string &text, const std::string &expectName, Loc from);
+  bool visit(Module *m, std::vector<Module *> &stack);
+  void collect(Module *m, std::vector<DeclP> &decls);
+  void resolveComptimeIfs(Module *m, std::vector<DeclP> &decls);
+  void completeType(Type *t);
+  bool containsByValue(Type *in, Type *what, std::set<Type *> &seen);
+  void checkImpl(Module *m, Decl *d);
+  void checkDecl(Module *m, Decl *d);
+  std::unique_ptr<FnInst> synthetic(Module *m, const GenericEnv &env, Type *ret);
+  bool runSynthetic(FnInst &f, Value &out);
+
+  std::vector<std::unique_ptr<Module>> modules_;
+  std::vector<Module *> order_;
+  std::string root_, stdlib_;
+  Module *prelude_ = nullptr;
+  Decl *resultDecl_ = nullptr;
+  std::unordered_map<Decl *, Module *> owner_;
+  std::vector<std::pair<Module *, Decl *>> impls_;
+  std::vector<std::unique_ptr<FnInst>> insts_;
+  std::unordered_map<std::string, FnInst *> instMap_;
+  std::map<Decl *, std::pair<Value, Type *>> consts_;
+  std::set<Decl *> constActive_;
+  std::vector<std::pair<Module *, FnInst *>> inits_;
+  std::vector<FnInst *> tests_;
+  FnInst *main_ = nullptr;
+  unsigned evalDepth_ = 0;
+};
+
+// Lowering entry points (Lower.cpp).
+void lowerFunction(Program &p, FnInst &f);
+void lowerExprBody(Program &p, FnInst &f, const Expr &e, Type *want, const std::set<std::string> *hidden);
+void lowerBlockBody(Program &p, FnInst &f, const Stmt &s, const std::set<std::string> *hidden);
+void lowerStepBody(Program &p, FnInst &f, const std::string &name, Type *t, const Value &v, const Expr &step);
+
+// Interpreter (Interp.cpp). Reports errors itself.
+bool interpret(Program &p, FnInst &f, Value &out);
+// Evaluates an operator on constants. Returns false and sets `trap` when the
+// operation would trap at run time.
+bool foldBinary(TypeCtx &tc, const std::string &op, const Value &a, const Value &b, Type *ty, mir::Overflow mode,
+                Value &out, std::string &trap);
+bool foldUnary(TypeCtx &tc, const std::string &op, const Value &a, Type *ty, mir::Overflow mode, Value &out,
+               std::string &trap);
+bool foldCast(TypeCtx &tc, const Value &a, Type *from, Type *to, mir::CastK k, Value &out, std::string &trap);
+
+} // namespace c30

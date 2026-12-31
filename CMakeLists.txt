@@ -1,0 +1,53 @@
+cmake_minimum_required(VERSION 3.20)
+project(c30 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+find_package(LLVM 18.1 REQUIRED CONFIG)
+message(STATUS "Using LLVM ${LLVM_PACKAGE_VERSION} from ${LLVM_DIR}")
+
+# Embed the prelude.
+set(PRELUDE_CPP ${CMAKE_CURRENT_BINARY_DIR}/Prelude.cpp)
+add_custom_command(
+  OUTPUT ${PRELUDE_CPP}
+  COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_CURRENT_SOURCE_DIR}/lib/prelude.c30 -DOUT=${PRELUDE_CPP}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/Embed.cmake
+  DEPENDS lib/prelude.c30 cmake/Embed.cmake)
+
+add_executable(c30c
+  src/support/Diag.cpp
+  src/syntax/Lexer.cpp
+  src/syntax/Parser.cpp
+  src/sema/Type.cpp
+  src/sema/Program.cpp
+  src/sema/Lower.cpp
+  src/sema/LowerExpr.cpp
+  src/sema/PatternCheck.cpp
+  src/sema/Interp.cpp
+  src/mir/MIR.cpp
+  src/analysis/Ownership.cpp
+  src/analysis/Borrow.cpp
+  src/codegen/CodeGen.cpp
+  src/driver/main.cpp
+  ${PRELUDE_CPP})
+target_include_directories(c30c PRIVATE src)
+target_include_directories(c30c SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+target_compile_options(c30c PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+if(NOT LLVM_ENABLE_RTTI)
+  target_compile_options(c30c PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+endif()
+if(LLVM_LINK_LLVM_DYLIB)
+  target_link_libraries(c30c PRIVATE LLVM)
+else()
+  llvm_map_components_to_libnames(LLVM_LIBS core passes native nativecodegen targetparser)
+  target_link_libraries(c30c PRIVATE ${LLVM_LIBS})
+endif()
+
+enable_testing()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME language COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_tests.py $<TARGET_FILE:c30c>)

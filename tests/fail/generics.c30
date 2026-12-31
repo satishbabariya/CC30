@@ -1,0 +1,23 @@
+fn id<T>(T v) -> T { return v; }
+
+fn twice<T: Numeric>(T v) -> T { return v + v; }
+
+fn pair<A, B>(A a, B b) -> A { return a; }
+
+fn make<T>() -> Option<T> { return None; }
+
+fn sized(comptime usize N) -> i32[N] {
+    var i32[N] a;
+    return a;
+}
+
+fn not_enough_information() {
+    let b = make(); //~ E0301
+}
+
+fn calls(usize n) {
+    let a = twice("text"); //~ E0502
+    let c = pair<i32>(1, 2); //~ E0310
+    let d = sized(n); //~ E1604
+    let e = id<string>(4); //~ E0304
+}

@@ -1,0 +1,30 @@
+//! out: 7 12
+//! out: 6
+//! out: 25
+//! out: 10 -> 11
+//! out: done
+type BinOp = fn(i32, i32) -> i32;
+
+fn add(i32 a, i32 b) -> i32 { return a + b; }
+fn mul(i32 a, i32 b) -> i32 { return a * b; }
+fn apply(BinOp op, i32 a, i32 b) -> i32 { return op(a, b); }
+
+fn move_to(x: i32, y: i32) -> i32 { return x * 10 + y; }
+
+struct Handler {
+    BinOp run;
+    i32 extra;
+}
+
+fn noop() {}
+
+fn main() {
+    printf("%d %d\n", apply(add, 3, 4), apply(mul, 3, 4));
+    let h = Handler { .run = add, .extra = 5 };
+    printf("%d\n", (h.run)(1, h.extra));
+    printf("%d\n", move_to(x: 2, y: 5));
+    let i32 before = 10;
+    printf("%d -> %d\n", before, before + 1);
+    noop();
+    printf("done\n");
+}

@@ -1,0 +1,177 @@
+// Syntax tree. Nodes are plain data; the lowering pass gives them meaning.
+#pragma once
+#include "support/Diag.h"
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace c30 {
+
+struct Expr;
+struct Stmt;
+struct TypeExpr;
+struct Pattern;
+struct Decl;
+using ExprP = std::unique_ptr<Expr>;
+using StmtP = std::unique_ptr<Stmt>;
+using TypeExprP = std::unique_ptr<TypeExpr>;
+using PatternP = std::unique_ptr<Pattern>;
+using DeclP = std::unique_ptr<Decl>;
+
+// Ownership qualifiers, RFC-0004 §4 and RFC-0020 §4. `raw` is an extension:
+// the RFCs name raw pointers but give no way to spell one where the default
+// would be @borrowed or @owned.
+struct Quals {
+  bool owned = false, borrowed = false, mut = false, nullable = false, raw = false;
+  bool any() const { return owned || borrowed || mut || nullable || raw; }
+};
+
+struct TypeExpr {
+  enum Kind { Path, Ptr, Array, Slice, Fn, Closure, Unit, Computed } kind = Path;
+  Loc loc;
+  Quals quals;
+  std::vector<std::string> path;
+  std::vector<TypeExprP> args; // generic arguments, or fn parameters
+  TypeExprP elem;              // pointee, element, or fn return type
+  ExprP expr;                  // array size, or computed type (RFC-0016 §8)
+};
+
+struct PathSeg {
+  std::string name;
+  std::vector<TypeExprP> args;
+};
+
+struct Arg {
+  std::string label;
+  ExprP value;
+};
+
+struct FieldInit {
+  std::string name;
+  ExprP value;
+  Loc loc;
+};
+
+struct MatchArm {
+  PatternP pat;
+  ExprP guard;
+  ExprP expr;  // exactly one of expr / body is set
+  StmtP body;
+};
+
+struct Expr {
+  enum Kind {
+    Int, Float, Bool, Char, Str, Null, Unit,
+    Path, Unary, Binary, Assign, IncDec, Call, Member, Index, SliceOf, Cast,
+    StructLit, ArrayLit, Match, Try, Move, Ref, Deref, SizeOf, AlignOf, Closure
+  } kind;
+  Loc loc;
+  std::string op;     // operator, member name, or literal suffix
+  std::string str;
+  uint64_t ival = 0;
+  double fval = 0;
+  bool flag = false;  // Bool value; Member: '->'; IncDec: prefix; Ref: mutable
+  std::vector<PathSeg> path;
+  ExprP a, b, c;
+  std::vector<Arg> args;           // Call arguments, ArrayLit elements
+  TypeExprP type;                  // Cast, SizeOf, StructLit (null: from context)
+  std::vector<FieldInit> fields;
+  std::vector<MatchArm> arms;
+};
+
+struct Pattern {
+  enum Kind { Wild, Lit, Range, Name, Variant, Struct, Or, Ref } kind;
+  Loc loc;
+  std::vector<std::string> path; // Name (one or more segments), Variant, Struct
+  bool byRef = false;
+  ExprP lo, hi;
+  std::vector<PatternP> subs;
+  std::vector<std::string> fieldNames; // Struct, parallel to subs
+};
+
+struct Stmt {
+  enum Kind {
+    Let, ExprS, Block, Unsafe, If, IfLet, While, WhileLet, DoWhile, For, ForIn,
+    Return, Break, Continue, Defer, Guard, GuardLet, GuardBind,
+    ComptimeIf, ComptimeBlock, ComptimeFor
+  } kind;
+  Loc loc;
+  enum Mut { LetM, VarM, BareM, ConstM, ComptimeM } mut = BareM;
+  std::string name; // Let, ForIn, GuardBind
+  Loc nameLoc;
+  TypeExprP type;
+  ExprP e, e2;      // init/condition/value; For: step
+  PatternP pat;
+  StmtP init, s1, s2;
+  std::vector<StmtP> body;
+  bool onErr = false;
+};
+
+struct Param {
+  std::string label, name;
+  TypeExprP type;
+  bool isComptime = false;
+  Loc loc;
+};
+
+struct GenericParam {
+  std::string name;
+  std::vector<std::string> bounds;
+  Loc loc;
+};
+
+struct Attr {
+  std::string name;
+  std::vector<Arg> args;
+  Loc loc;
+};
+
+struct Field { // struct field, raw union member, enum or tagged union variant
+  std::string name;
+  TypeExprP type;
+  bool isConst = false;
+  std::vector<TypeExprP> payload;
+  ExprP value;
+  Loc loc;
+};
+
+struct Decl {
+  enum Kind {
+    Fn, Struct, Enum, Union, RawUnion, Alias, Const, Static, Protocol, Impl,
+    ComptimeIf, ComptimeBlock, Init
+  } kind;
+  Loc loc, nameLoc;
+  std::string name;
+  bool exported = false, isExtern = false, isComptime = false, isUnsafe = false, variadic = false;
+  std::vector<Attr> attrs;
+  std::vector<GenericParam> generics;
+  std::vector<Param> params;
+  TypeExprP type;            // return type, alias target, const type, enum base, impl target
+  std::vector<Field> fields;
+  std::string protocol;      // Impl: protocol name, empty for inherent impls
+  std::vector<DeclP> members; // Protocol, Impl; ComptimeIf: then-branch
+  std::vector<DeclP> elseMembers;
+  ExprP value;
+  StmtP body;
+
+  const Attr *attr(const char *n) const {
+    for (auto &a : attrs)
+      if (a.name == n)
+        return &a;
+    return nullptr;
+  }
+};
+
+struct ImportDecl {
+  std::string name;
+  Loc loc;
+};
+
+struct ModuleAST {
+  std::string name; // dotted; empty when the file has no module declaration
+  Loc nameLoc;
+  std::vector<ImportDecl> imports;
+  std::vector<DeclP> decls;
+};
+
+} // namespace c30

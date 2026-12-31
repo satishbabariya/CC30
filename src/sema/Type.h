@@ -1,0 +1,119 @@
+// Types (RFC-0003). Types are interned: equal types are pointer-equal once
+// inference variables have been resolved.
+#pragma once
+#include "syntax/AST.h"
+#include <functional>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace c30 {
+
+enum class TK : uint8_t {
+  Error, Infer, Never, Void, Bool, Int, Float, String, Null, Meta,
+  Struct, Union, RawUnion, Enum, Alias, Ptr, Slice, Array, Unsized, Fn
+};
+
+// `Unspec` only appears while a local declaration such as `i32* p = ...` is
+// being checked; RFC-0004 §5 infers its ownership from the initializer.
+enum class Own : uint8_t { Raw, Owned, Borrowed, Unspec };
+
+struct Type;
+struct Module;
+
+struct FieldT {
+  std::string name;
+  Type *type;
+  bool isConst;
+};
+struct VariantT {
+  std::string name;
+  std::vector<Type *> payload;
+  __int128 value = 0;
+};
+
+struct Type {
+  TK k = TK::Error;
+  // Int / Float
+  uint8_t bits = 0;
+  bool isSigned = false, isSize = false;
+  // Ptr / Slice
+  Own own = Own::Raw;
+  bool mut = false, nullable = false;
+  Type *elem = nullptr; // Ptr, Slice, Array, Unsized; Fn return type
+  uint64_t count = 0;   // Array
+  std::vector<Type *> args; // generic arguments, or Fn parameters
+  // Nominal types
+  Decl *decl = nullptr;
+  Module *mod = nullptr;
+  bool completed = false, completing = false;
+  std::vector<FieldT> fields;
+  std::vector<VariantT> variants;
+  Type *base = nullptr; // Enum representation, Alias target
+  // Infer
+  Type *bound = nullptr;
+  unsigned id = 0;
+
+  bool isPtrLike() const { return k == TK::Ptr || k == TK::Slice; }
+  bool isInt() const { return k == TK::Int; }
+  bool isNominal() const {
+    return k == TK::Struct || k == TK::Union || k == TK::RawUnion || k == TK::Enum || k == TK::Alias;
+  }
+};
+
+struct Layout {
+  uint64_t size = 0, align = 1;
+};
+
+class TypeCtx {
+public:
+  TypeCtx();
+  Type *error, *never, *voidT, *boolT, *string, *null, *meta;
+  Type *i8, *i16, *i32, *i64, *u8, *u16, *u32, *u64, *usize, *isize, *f32, *f64;
+
+  // Fills in the fields/variants/base of a nominal type; set by Program.
+  std::function<void(Type *)> completer;
+
+  Type *prim(const std::string &name) const; // null when unknown
+  Type *ptr(Type *elem, Own own, bool mut, bool nullable);
+  Type *slice(Type *elem, Own own, bool mut);
+  Type *array(Type *elem, uint64_t n);
+  Type *unsized(Type *elem);
+  Type *fn(std::vector<Type *> params, Type *ret);
+  Type *nominal(TK k, Decl *d, Module *m, std::vector<Type *> args);
+  Type *infer();
+  Type *withOwn(Type *t, Own own, bool mut); // Ptr or Slice
+  Type *withNull(Type *t, bool nullable);    // Ptr
+
+  Type *complete(Type *t); // ensures fields/variants are present, returns t
+  Type *shallow(Type *t) const; // follows bound inference variables
+  Type *resolve(Type *t);       // deep version of shallow
+  bool hasInfer(Type *t);
+
+  // Structural unification. Leaves no bindings behind on failure.
+  bool unify(Type *a, Type *b);
+  size_t mark() const { return trail_.size(); }
+  void rollback(size_t mark);
+
+  bool isCopy(Type *t);
+  // Does a value of this type hold @owned pointers that must be released?
+  bool needsFree(Type *t);
+  bool hasBorrow(Type *t); // does it contain borrowed pointers?
+  bool zeroable(Type *t);  // is all-zero a valid value?
+  Layout layout(Type *t);
+  Type *strip(Type *t); // Alias -> underlying type
+  std::string str(Type *t);
+  std::string mangle(Type *t);
+
+private:
+  Type *intern(Type proto);
+  bool unify1(Type *a, Type *b);
+  bool occurs(Type *var, Type *in);
+  Type *make(TK k, uint8_t bits = 0, bool sgn = false, bool size = false);
+  std::unordered_map<std::string, std::unique_ptr<Type>> table_;
+  std::vector<std::unique_ptr<Type>> vars_;
+  std::vector<Type *> trail_;
+};
+
+} // namespace c30

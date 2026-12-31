@@ -1,0 +1,26 @@
+// Attempts to break memory safety. Every one has to be caught.
+struct S { @owned i32*? p; i32 n; }
+struct View { @borrowed i32* r; }
+union U { A(@owned i32*), B }
+
+fn a1() -> View { let i32 v = 1; return View { .r = &v }; } //~ E0406
+fn a2(@mut @borrowed S* s) { let q = move(s->p); free(q); free(s->p); } //~ E0421 E0420 E0421
+fn a3(U u) { match u { U::A(p) => free(p), U::B => {}, } } //~ E0415
+fn a4(U u) { match move u { U::A(p) => printf("%d\n", *p), U::B => {}, } } //~ E0422
+fn a5(@mut @borrowed i32* m) { let a = m; let b = m; *a = 1; *b = 2; *a = 3; } //~ E2001
+fn a6() { var Option<i32> o = Some(1); if let Some(ref x) = o { o = None; printf("%d\n", *x); } } //~ E2002
+fn a7(@borrowed array<i32> xs) { xs[0] = 1; } //~ E2004
+fn a8() -> @borrowed array<i32> { var i32[3] a; return &a; } //~ E0406
+fn a9(@borrowed i32* a, @borrowed i32* b) -> @borrowed i32* { if (*a > 0) return a; return b; }
+fn b1() { var @borrowed i32*? out = null; { let i32 q = 1; let i32 k = 2; out = a9(&q, &k); } guard o = out else { return; } printf("%d\n", *o); } //~ E0406 E0406
+fn b2(bool c) -> Result<(), MemError> { let p = alloc<i32>(1)?; while (c) { free(p); } return Ok(()); } //~ E0420 E0422
+fn b3() -> Result<(), MemError> { let p = alloc<i32>(1)?; defer free(p); free(p); return Ok(()); }
+fn b4() -> Result<(), MemError> { var S s = S { .p = alloc<i32>(1)?, .n = 1 }; s = S { .p = null, .n = 2 }; free(s.p); return Ok(()); } //~ E0417
+fn b5(S s) { let t = s; free(t.p); free(s.p); } //~ E0420
+fn b6() { var xs = [1, 2, 3]; let s = xs[0..2]; xs[1] = 5; printf("%d\n", s[1]); } //~ E2002
+fn b7() -> Result<(), MemError> { alloc<i32>(1)?; return Ok(()); } //~ E0422
+fn b8(@owned i32* p) { let _ = p; } //~ E0422
+fn b9() { let array<i32> s = &[1, 2, 3]; printf("%d\n", s[0]); } //~ E0406
+fn c1(@mut @borrowed S* s) { let S t = *s; free(t.p); } //~ E0421
+fn c2(@borrowed i32*? p) { while (p != null) { printf("%d\n", *p); } printf("%d\n", *p); } //~ E0405
+fn main() {}

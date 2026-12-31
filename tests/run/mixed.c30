@@ -1,0 +1,75 @@
+//! out: 3 7
+//! out: 2 9
+//! out: num 3
+//! out: pair 2 11
+//! out: text 5
+//! out: q 0
+//! out: q 2
+//! out: 5 2 1
+//! out: -5
+//! out: neg
+//! out: m9
+//! out: 18446744073709551615 ffffffffffffffff -9
+//! out: -9223372036854775808 9223372036854775807
+//! out: inf 2147483647
+struct Buf { @owned array<u8> data; usize used; }
+struct Wrapper { Buf a; i32 k; }
+union Msg { Text(@owned Buf*), Num(i32), Pair(i32, @owned i32*) }
+enum E : i8 { Neg = -5, Zero = 0, Pos = 5 }
+
+fn mk(usize n) -> Result<Buf, MemError> {
+    return Ok(Buf { .data = alloc_array<u8>(n, 7)?, .used = n });
+}
+fn destroy(Buf b) { free_array(b.data); }
+
+fn handle(Msg m) {
+    match move m {
+        Msg::Text(b) => { printf("text %zu\n", b->used); destroy(move(*b)); free(b); },
+        Msg::Num(n) => printf("num %d\n", n),
+        Msg::Pair(a, p) => { printf("pair %d %d\n", a, *p); free(p); },
+    }
+}
+fn swap(@mut @borrowed i32* a, @mut @borrowed i32* b) { let t = *a; *a = *b; *b = t; }
+fn run() -> Result<(), MemError> {
+    let b = mk(3)?;
+    printf("%zu %u\n", b.used, b.data[2]);
+    var w = Wrapper { .a = b, .k = 1 };
+    w.k += 1;
+    w.a.data[1] = 9;
+    printf("%d %u\n", w.k, w.a.data[1]);
+    destroy(w.a);
+    handle(Msg::Num(3));
+    let p = alloc<i32>(1)?;
+    *p = 11;
+    handle(Msg::Pair(2, p));
+    let bp = alloc<Buf>(1)?;
+    defer_on_err free(bp);
+    *bp = mk(5)?;
+    handle(Msg::Text(bp));
+    for (var i32 i = 0; i < 3; i++) {
+        let q = alloc<i32>(1)?;
+        defer free(q);
+        *q = i;
+        if (i == 1) continue;
+        printf("q %d\n", *q);
+    }
+    var i32[2] xs = [1, 2];
+    var i32 z = 5;
+    swap(&mut xs[0], &mut z);
+    printf("%d %d %d\n", xs[0], xs[1], z);
+    let e = E::Neg;
+    printf("%d\n", (i32)e);
+    match e { E::Neg => printf("neg\n"), _ => printf("other\n"), }
+    let i64 big = -9_i64;
+    match big { -9 => printf("m9\n"), _ => printf("no\n"), }
+    let u64 m = 0xFFFFFFFFFFFFFFFF;
+    printf("%llu %llx %ld\n", m, m, big);
+    let i64 min = i64::MIN;
+    printf("%ld %ld\n", min, i64::MAX);
+    let f32 inf = 1.0_f32 / 0.0_f32;
+    printf("%f %d\n", inf, (i32)inf);
+    return Ok(());
+}
+fn main() -> i32 {
+    match run() { Ok(_) => return 0, Err(_) => return 2, }
+}

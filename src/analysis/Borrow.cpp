@@ -1,0 +1,410 @@
+// Borrow checking with non-lexical lifetimes (RFC-0020 §5). Each `&x` creates
+// a loan. A forward pass finds which loans each variable may carry; a loan is
+// active while some variable that carries it is still going to be used.
+#include "analysis/Analysis.h"
+#include <algorithm>
+#include <deque>
+
+namespace c30 {
+using namespace mir;
+namespace {
+
+using Loans = std::set<int>;
+
+struct Loan {
+  Place place;
+  bool mut = false;
+  bool param = false; // stands for whatever a borrowed parameter points to
+  Loc loc;
+};
+
+enum class Access { Read, Write, Move, Borrow, BorrowMut, Dead };
+
+class Checker {
+public:
+  Checker(Program &p, FnInst &f) : P(p), tc(p.tc), B(f.body), n_(f.body.locals.size()) {}
+
+  void run() {
+    carries_.resize(n_);
+    bool any = false;
+    for (size_t i = 0; i < n_; i++)
+      any |= carries_[i] = tc.hasBorrow(B.locals[i].ty);
+    if (!any)
+      return;
+    liveness();
+    std::vector<std::map<int, Loans>> in(B.blocks.size());
+    std::vector<bool> seen(B.blocks.size());
+    for (unsigned i = 1; i <= B.params; i++)
+      if (carries_[i]) {
+        Loan l;
+        l.param = true;
+        l.loc = B.locals[i].loc;
+        l.place.local = i;
+        loans_.push_back(l);
+        in[0][i] = {(int)loans_.size() - 1};
+      }
+    seen[0] = true;
+    std::deque<int> work = {0};
+    while (!work.empty()) {
+      int b = work.front();
+      work.pop_front();
+      auto s = in[b];
+      block(b, s);
+      for (int to : successors(b)) {
+        bool ch = !seen[to];
+        seen[to] = true;
+        for (auto &v : s)
+          for (int l : v.second)
+            ch |= in[to][v.first].insert(l).second;
+        if (ch && std::find(work.begin(), work.end(), to) == work.end())
+          work.push_back(to);
+      }
+    }
+    report_ = true;
+    for (size_t b = 0; b < B.blocks.size(); b++)
+      if (seen[b]) {
+        auto s = in[b];
+        block(b, s);
+      }
+  }
+
+private:
+  std::vector<int> successors(int b) {
+    Term &t = B.blocks[b].term;
+    std::vector<int> r;
+    if (t.k == Term::Goto || t.k == Term::Br)
+      r.push_back(t.t);
+    if (t.k == Term::Br || t.k == Term::Switch)
+      r.push_back(t.f);
+    for (auto &c : t.cases)
+      r.push_back(c.second);
+    return r;
+  }
+
+  // --- liveness of variables that can carry loans ---
+
+  template <class F> void uses(const Inst &i, F f) {
+    auto op = [&](const Operand &o) {
+      if (o.k != Operand::Const)
+        f(o.place.local);
+    };
+    op(i.rv.a);
+    op(i.rv.b);
+    for (auto &o : i.rv.ops)
+      op(o);
+    for (auto &o : i.args)
+      op(o);
+    if (i.k == Inst::Call)
+      op(i.callee.ptr);
+    if (i.k == Inst::Assign && (i.rv.k == Rvalue::Ref || i.rv.k == Rvalue::RefRange || i.rv.k == Rvalue::Discr))
+      f(i.rv.place.local);
+    if ((i.k == Inst::Assign || i.k == Inst::Call) && !i.dest.proj.empty())
+      f(i.dest.local);
+  }
+  using Bits = std::vector<bool>;
+  void before(const Inst &i, Bits &live) {
+    if (((i.k == Inst::Assign || i.k == Inst::Call) && i.dest.proj.empty()) || i.k == Inst::Dead)
+      live[i.dest.local] = false;
+    uses(i, [&](int v) {
+      if (carries_[v])
+        live[v] = true;
+    });
+  }
+  void termUses(const Term &t, Bits &live) {
+    if (t.k == Term::Return && carries_[0])
+      live[0] = true;
+    if (t.cond.k != Operand::Const && t.cond.place.local >= 0 && carries_[t.cond.place.local])
+      live[t.cond.place.local] = true;
+  }
+  void liveness() {
+    liveOut_.assign(B.blocks.size(), Bits(n_));
+    std::vector<Bits> liveIn = liveOut_;
+    for (bool ch = true; ch;) {
+      ch = false;
+      for (size_t b = B.blocks.size(); b--;) {
+        Bits live(n_);
+        for (int s : successors(b))
+          for (size_t v = 0; v < n_; v++)
+            if (liveIn[s][v])
+              live[v] = true;
+        liveOut_[b] = live;
+        termUses(B.blocks[b].term, live);
+        auto &st = B.blocks[b].stmts;
+        for (size_t i = st.size(); i--;)
+          before(st[i], live);
+        if (live != liveIn[b]) {
+          liveIn[b] = std::move(live);
+          ch = true;
+        }
+      }
+    }
+  }
+
+  // --- loans ---
+
+  // How a place is reached: directly, or through someone else's pointer.
+  struct Route {
+    bool shared = false, foreign = false;
+  };
+  Route route(const Place &p, size_t from = 0) {
+    Route r;
+    for (size_t i = from; i < p.proj.size(); i++) {
+      if (p.proj[i].k != Proj::Deref)
+        continue;
+      Type *t = tc.strip(placeType(tc, B, p, i));
+      if (t->own == Own::Raw || (t->own == Own::Borrowed && !t->mut))
+        r.shared = r.foreign = true; // protected (or not) by whoever made the pointer
+      else if (t->own == Own::Borrowed)
+        r.foreign = true;
+    }
+    return r;
+  }
+
+  Loans held(std::map<int, Loans> &s, const Operand &o) {
+    if (o.k == Operand::Const || !carries_[o.place.local] || !tc.hasBorrow(o.ty))
+      return {};
+    return s[o.place.local];
+  }
+
+  void store(std::map<int, Loans> &s, const Place &d, const Loans &l, Loc loc) {
+    int v = d.local;
+    if (d.proj.empty()) {
+      if (carries_[v])
+        s[v] = l;
+      return;
+    }
+    if (l.empty())
+      return;
+    if (carries_[v])
+      s[v].insert(l.begin(), l.end());
+    if (route(d).foreign)
+      storeBehind(s, s[v], l, loc);
+  }
+  // Something carrying `l` was written into memory reached through `via`.
+  void storeBehind(std::map<int, Loans> &s, const Loans &via, const Loans &l, Loc loc) {
+    for (int x : Loans(via)) {
+      Loan &t = loans_[x];
+      if (!t.param) {
+        if (carries_[t.place.local])
+          s[t.place.local].insert(l.begin(), l.end());
+        continue;
+      }
+      for (int y : l)
+        if (!loans_[y].param && !route(loans_[y].place).foreign && report_ && !unsafe_)
+          P.diag.error(loc, "E0406", "borrow of '" + rootName(loans_[y].place) + "' escapes through a parameter")
+              .note(loans_[y].loc, "borrowed here")
+              .note("the caller could use it after this function returns");
+    }
+  }
+
+  std::string rootName(const Place &p) {
+    auto &n = B.locals[p.local].name;
+    return n.empty() ? "a temporary value" : n;
+  }
+
+  bool conflicts(const Loan &l, const Place &p, Access a) {
+    if (l.param || l.place.local != p.local)
+      return false;
+    if (!l.mut && (a == Access::Read || a == Access::Borrow))
+      return false;
+    if (a == Access::Dead)
+      return !route(l.place).foreign;
+    if (a == Access::Write && l.place.proj.size() > p.proj.size()) {
+      // Pointing a borrowed pointer elsewhere does not touch its old target.
+      bool same = std::equal(p.proj.begin(), p.proj.end(), l.place.proj.begin());
+      if (same && route(l.place, p.proj.size()).foreign)
+        return false;
+    }
+    // RFC-0020 §9.1: borrowing a field borrows the whole struct, so any two
+    // places in the same variable overlap.
+    return true;
+  }
+
+  void access(std::map<int, Loans> &s, const Bits &live, const Place &p, Access a, Loc l, int bb, size_t at) {
+    if (!report_ || unsafe_)
+      return;
+    if (a != Access::Dead && route(p).shared && a != Access::Write)
+      return; // reading through a shared pointer never conflicts
+    for (auto &[v, ls] : s) {
+      if (!live[v])
+        continue;
+      for (int id : ls) {
+        Loan &k = loans_[id];
+        if (!conflicts(k, p, a))
+          continue;
+        std::string n = placeName(tc, B, p), root = rootName(p);
+        DiagRecord *e;
+        const char *kind = k.mut ? "mutable borrow occurs here" : "immutable borrow occurs here";
+        switch (a) {
+        case Access::BorrowMut:
+          e = &P.diag.error(l, "E2001", "cannot borrow '" + n + "' as mutable " +
+                                            (k.mut ? "more than once at a time" : "because it is also borrowed as immutable"));
+          break;
+        case Access::Borrow:
+          e = &P.diag.error(l, "E2001", "cannot borrow '" + n + "' because it is already borrowed as mutable");
+          break;
+        case Access::Write:
+          e = &P.diag.error(l, "E2002", "cannot mutate '" + n + "' because it is borrowed");
+          break;
+        case Access::Read:
+          e = &P.diag.error(l, "E2005", "cannot read '" + n + "' while it is mutably borrowed");
+          break;
+        case Access::Move:
+          e = &P.diag.error(l, "E2006", "cannot move or free '" + n + "' while it is borrowed");
+          break;
+        default:
+          e = &P.diag.error(k.loc, "E0406", (B.locals[p.local].name.empty() ? root : "'" + root + "'") + " does not live long enough");
+          e->note(l, B.locals[p.local].name.empty() ? "it is destroyed here" : "'" + root + "' goes out of scope here while still borrowed");
+        }
+        if (a != Access::Dead)
+          e->note(k.loc, kind);
+        Loc u;
+        if (laterUse(v, bb, at, u))
+          e->note(u, "borrow later used here");
+        return;
+      }
+    }
+  }
+
+  // The next use of variable v after instruction `at` of block bb.
+  bool laterUse(int v, int bb, size_t at, Loc &out) {
+    std::deque<std::pair<int, size_t>> q = {{bb, at}};
+    std::set<int> seen;
+    while (!q.empty()) {
+      auto [b, from] = q.front();
+      q.pop_front();
+      auto &st = B.blocks[b].stmts;
+      for (size_t i = from; i < st.size(); i++) {
+        bool hit = false;
+        uses(st[i], [&](int x) { hit |= x == v; });
+        if (hit) {
+          out = st[i].loc;
+          return true;
+        }
+      }
+      if (B.blocks[b].term.k == Term::Return && v == 0) {
+        out = B.blocks[b].term.loc;
+        return true;
+      }
+      for (int s : successors(b))
+        if (seen.insert(s).second)
+          q.push_back({s, 0});
+    }
+    return false;
+  }
+
+  void block(int b, std::map<int, Loans> &s) {
+    auto &st = B.blocks[b].stmts;
+    // Liveness before and after each instruction, from the end backwards.
+    std::vector<Bits> after;
+    Bits live = liveOut_[b];
+    if (report_) {
+      termUses(B.blocks[b].term, live);
+      after.resize(st.size() + 1);
+      for (size_t i = st.size(); i--;) {
+        after[i + 1] = live;
+        before(st[i], live);
+      }
+      after[0] = live;
+    }
+    static const Bits none;
+    for (size_t i = 0; i < st.size(); i++) {
+      Inst &x = st[i];
+      unsafe_ = x.isUnsafe;
+      const Bits &pre = report_ ? after[i] : none, &post = report_ ? after[i + 1] : none;
+      auto operand = [&](const Operand &o) {
+        if (o.k != Operand::Const && o.place.local >= 0)
+          access(s, pre, o.place, o.k == Operand::Move ? Access::Move : Access::Read, x.loc, b, i);
+      };
+      switch (x.k) {
+      case Inst::Dead:
+        access(s, post, x.dest, Access::Dead, x.loc, b, i + 1);
+        s.erase(x.dest.local);
+        break;
+      case Inst::Zero:
+        break;
+      case Inst::Assert:
+        operand(x.args[0]);
+        break;
+      case Inst::Assign: {
+        const Rvalue &r = x.rv;
+        Loans l;
+        if (r.k == Rvalue::Ref || r.k == Rvalue::RefRange) {
+          operand(r.a);
+          operand(r.b);
+          access(s, pre, r.place, r.mut ? Access::BorrowMut : Access::Borrow, x.loc, b, i);
+          Route via = route(r.place);
+          if (via.foreign)
+            l = s[r.place.local];
+          if (!via.shared && !unsafe_)
+            l.insert(loanAt(b, i, r, x.loc));
+        } else if (r.k == Rvalue::Discr) {
+          access(s, pre, r.place, Access::Read, x.loc, b, i);
+        } else {
+          for (auto *o : {&r.a, &r.b}) {
+            operand(*o);
+            auto h = held(s, *o);
+            l.insert(h.begin(), h.end());
+          }
+          for (auto &o : r.ops) {
+            operand(o);
+            auto h = held(s, o);
+            l.insert(h.begin(), h.end());
+          }
+          if (r.ty && !tc.hasBorrow(r.ty))
+            l.clear();
+        }
+        access(s, post, x.dest, Access::Write, x.loc, b, i + 1);
+        store(s, x.dest, l, x.loc);
+        break;
+      }
+      case Inst::Call: {
+        Loans l;
+        for (auto &o : x.args) {
+          operand(o);
+          auto h = held(s, o);
+          l.insert(h.begin(), h.end());
+        }
+        // A callee may store what it was given behind any mutable borrow
+        // whose target can hold borrows.
+        for (auto &o : x.args) {
+          Type *t = tc.strip(o.ty);
+          if (o.k != Operand::Const && t->isPtrLike() && t->own == Own::Borrowed && t->mut && tc.hasBorrow(t->elem))
+            storeBehind(s, s[o.place.local], l, x.loc);
+        }
+        access(s, post, x.dest, Access::Write, x.loc, b, i + 1);
+        store(s, x.dest, l, x.loc); // the result may borrow from any argument
+        break;
+      }
+      }
+    }
+  }
+
+  int loanAt(int b, size_t i, const Rvalue &r, Loc l) {
+    auto [it, fresh] = loanIds_.insert({{b, i}, (int)loans_.size()});
+    if (fresh) {
+      Loan k;
+      k.place = r.place;
+      k.mut = r.mut;
+      k.loc = l;
+      loans_.push_back(k);
+    }
+    return it->second;
+  }
+
+  Program &P;
+  TypeCtx &tc;
+  Body &B;
+  size_t n_;
+  std::vector<bool> carries_;
+  std::vector<Bits> liveOut_;
+  std::vector<Loan> loans_;
+  std::map<std::pair<int, size_t>, int> loanIds_;
+  bool report_ = false, unsafe_ = false;
+};
+
+} // namespace
+
+void checkBorrows(Program &p, FnInst &f) { Checker(p, f).run(); }
+
+} // namespace c30

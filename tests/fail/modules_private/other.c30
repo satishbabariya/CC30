@@ -1,0 +1,3 @@
+module other;
+fn hidden() {}
+export fn visible() {}

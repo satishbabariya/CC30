@@ -1,0 +1,953 @@
+#include "codegen/CodeGen.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/LegacyPassManager.h"
+#include "llvm/IR/Module.h"
+#include "llvm/IR/Verifier.h"
+#include "llvm/MC/TargetRegistry.h"
+#include "llvm/Passes/PassBuilder.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/TargetSelect.h"
+#include "llvm/Support/raw_ostream.h"
+#include "llvm/Target/TargetMachine.h"
+#include "llvm/TargetParser/Host.h"
+#include <deque>
+
+namespace c30 {
+using namespace mir;
+using llvm::Align;
+using LV = llvm::Value *;
+using LT = llvm::Type *;
+
+namespace {
+
+class CodeGen {
+public:
+  CodeGen(Program &p, const CodeGenOptions &o)
+      : P(p), tc(p.tc), O(o), M("c30", C), ir(C), ptr_(llvm::PointerType::get(C, 0)),
+        pair_(llvm::StructType::get(C, {ptr_, llvm::Type::getInt64Ty(C)})) {}
+
+  bool run(const std::string &out) {
+    llvm::InitializeNativeTarget();
+    llvm::InitializeNativeTargetAsmPrinter();
+    std::string triple = llvm::sys::getDefaultTargetTriple(), err;
+    auto *target = llvm::TargetRegistry::lookupTarget(triple, err);
+    if (!target) {
+      fprintf(stderr, "error: %s\n", err.c_str());
+      return false;
+    }
+    auto level = O.opt == '0' ? llvm::CodeGenOptLevel::None : llvm::CodeGenOptLevel::Default;
+    std::unique_ptr<llvm::TargetMachine> tm(
+        target->createTargetMachine(triple, "generic", "", {}, llvm::Reloc::PIC_, {}, level));
+    M.setTargetTriple(triple);
+    M.setDataLayout(tm->createDataLayout());
+
+    for (auto &f : P.instances())
+      if (f->usedAtRuntime && f->decl->body)
+        function(f.get());
+    entry();
+    while (!queue_.empty()) {
+      FnInst *f = queue_.front();
+      queue_.pop_front();
+      define(*f);
+    }
+    if (llvm::verifyModule(M, &llvm::errs())) {
+      fprintf(stderr, "internal compiler error: generated invalid LLVM IR\n");
+      return false;
+    }
+    optimize(*tm);
+
+    std::error_code ec;
+    llvm::raw_fd_ostream os(out, ec, llvm::sys::fs::OF_None);
+    if (ec) {
+      fprintf(stderr, "error: cannot write '%s': %s\n", out.c_str(), ec.message().c_str());
+      return false;
+    }
+    if (O.emit == CodeGenOptions::LLVMIR) {
+      M.print(os, nullptr);
+      return true;
+    }
+    llvm::legacy::PassManager pm;
+    auto ft = O.emit == CodeGenOptions::Asm ? llvm::CodeGenFileType::AssemblyFile : llvm::CodeGenFileType::ObjectFile;
+    if (tm->addPassesToEmitFile(pm, os, nullptr, ft)) {
+      fprintf(stderr, "error: this target cannot emit the requested file type\n");
+      return false;
+    }
+    pm.run(M);
+    return true;
+  }
+
+private:
+  void optimize(llvm::TargetMachine &tm) {
+    llvm::PassBuilder pb(&tm);
+    llvm::LoopAnalysisManager lam;
+    llvm::FunctionAnalysisManager fam;
+    llvm::CGSCCAnalysisManager cam;
+    llvm::ModuleAnalysisManager mam;
+    pb.registerModuleAnalyses(mam);
+    pb.registerCGSCCAnalyses(cam);
+    pb.registerFunctionAnalyses(fam);
+    pb.registerLoopAnalyses(lam);
+    pb.crossRegisterProxies(lam, fam, cam, mam);
+    auto lv = O.opt == '1' ? llvm::OptimizationLevel::O1 : O.opt == '2' ? llvm::OptimizationLevel::O2
+              : O.opt == '3' ? llvm::OptimizationLevel::O3 : llvm::OptimizationLevel::Os;
+    auto mpm = O.opt == '0' ? pb.buildO0DefaultPipeline(llvm::OptimizationLevel::O0)
+                            : pb.buildPerModuleDefaultPipeline(lv);
+    mpm.run(M, mam);
+  }
+
+  // --- types ---
+
+  // Aggregates live in memory and are passed by address; everything else is
+  // an ordinary SSA value.
+  bool isMem(Type *t) {
+    t = tc.strip(t);
+    return t->k == TK::Struct || t->k == TK::Union || t->k == TK::RawUnion || t->k == TK::Array;
+  }
+  bool isVoid(Type *t) { return tc.strip(t)->k == TK::Void; }
+  LT bytes(uint64_t n) { return llvm::ArrayType::get(ir.getInt8Ty(), n); }
+
+  // Lays fields out explicitly, so that sizeof() and the generated code agree.
+  llvm::StructType *sequence(const std::vector<Type *> &ts, bool packed, uint64_t total, std::vector<unsigned> *index) {
+    std::vector<LT> e;
+    uint64_t at = 0;
+    for (auto *t : ts) {
+      Layout l = tc.layout(t);
+      uint64_t a = packed ? 1 : l.align, to = (at + a - 1) / a * a;
+      if (to != at)
+        e.push_back(bytes(to - at));
+      if (index)
+        index->push_back(e.size());
+      e.push_back(type(t));
+      at = to + l.size;
+    }
+    if (total > at)
+      e.push_back(bytes(total - at));
+    return llvm::StructType::get(C, e, true);
+  }
+
+  struct StructInfo {
+    llvm::StructType *ty;
+    std::vector<unsigned> index;
+    bool packed;
+  };
+  StructInfo &structInfo(Type *t) {
+    auto it = structs_.find(t);
+    if (it != structs_.end())
+      return it->second;
+    std::vector<Type *> fs;
+    for (auto &f : tc.complete(t)->fields)
+      fs.push_back(f.type);
+    StructInfo si;
+    si.packed = t->decl->attr("packed");
+    si.ty = sequence(fs, si.packed, tc.layout(t).size, &si.index);
+    return structs_[t] = std::move(si);
+  }
+  StructInfo payloadInfo(Type *t, int variant) {
+    StructInfo si;
+    si.packed = false;
+    si.ty = sequence(t->variants[variant].payload, false, 0, &si.index);
+    return si;
+  }
+  uint64_t payloadOffset(Type *t) { // payload starts after the i32 tag, suitably aligned
+    uint64_t a = 1;
+    for (auto &v : tc.complete(t)->variants)
+      for (auto *p : v.payload)
+        a = std::max(a, tc.layout(p).align);
+    return (4 + a - 1) / a * a;
+  }
+
+  LT type(Type *t) {
+    t = tc.strip(t);
+    switch (t->k) {
+    case TK::Bool: return ir.getInt8Ty();
+    case TK::Int: return ir.getIntNTy(t->bits);
+    case TK::Float: return t->bits == 32 ? ir.getFloatTy() : ir.getDoubleTy();
+    case TK::String: case TK::Slice: return pair_;
+    case TK::Ptr: case TK::Fn: return ptr_;
+    case TK::Array: return llvm::ArrayType::get(type(t->elem), t->count);
+    case TK::Enum: return type(tc.complete(t)->base);
+    case TK::Struct: return structInfo(t).ty;
+    case TK::Union: case TK::RawUnion: return bytes(tc.layout(t).size);
+    default: return llvm::StructType::get(C); // void as a value
+    }
+  }
+  Align align(Type *t) { return Align(std::max<uint64_t>(1, tc.layout(t).align)); }
+
+  llvm::FunctionType *fnType(const std::vector<Type *> &params, Type *ret, bool variadic) {
+    std::vector<LT> ps;
+    if (isMem(ret))
+      ps.push_back(ptr_);
+    for (auto *p : params)
+      ps.push_back(isMem(p) ? ptr_ : type(p));
+    return llvm::FunctionType::get(isMem(ret) || isVoid(ret) ? ir.getVoidTy() : type(ret), ps, variadic);
+  }
+
+  llvm::Function *function(FnInst *f) {
+    auto &slot = fns_[f];
+    if (slot)
+      return slot;
+    if (f->decl->isExtern)
+      if (auto *old = M.getFunction(f->linkName))
+        return slot = old;
+    bool ext = f->decl->isExtern || (f->decl->exported && !f->mod->isPrelude);
+    auto *fn = llvm::Function::Create(fnType(f->params, f->ret, f->decl->variadic),
+                                      ext ? llvm::Function::ExternalLinkage : llvm::Function::InternalLinkage, f->linkName, M);
+    fn->addFnAttr(llvm::Attribute::NoUnwind);
+    if (f->decl->attr("noinline"))
+      fn->addFnAttr(llvm::Attribute::NoInline);
+    if (f->decl->attr("inline"))
+      fn->addFnAttr(llvm::Attribute::InlineHint);
+    slot = fn;
+    if (f->decl->body)
+      queue_.push_back(f);
+    return fn;
+  }
+
+  llvm::FunctionCallee libc(const char *name, LT ret, std::vector<LT> ps, bool va = false) {
+    return M.getOrInsertFunction(name, llvm::FunctionType::get(ret, ps, va));
+  }
+
+  // --- constants ---
+
+  llvm::GlobalVariable *constGlobal(llvm::Constant *c, Align a) {
+    auto *g = new llvm::GlobalVariable(M, c->getType(), true, llvm::GlobalValue::PrivateLinkage, c);
+    g->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    g->setAlignment(a);
+    return g;
+  }
+  llvm::Constant *text(const std::string &s) {
+    auto &slot = strings_[s];
+    if (!slot)
+      slot = constGlobal(llvm::ConstantDataArray::getString(C, s, true), Align(1));
+    return slot;
+  }
+
+  // A constant whose LLVM type may differ from type(t) but whose bytes match.
+  llvm::Constant *constant(const Value &v, Type *t) {
+    t = tc.strip(t);
+    auto pad = [&](uint64_t n) { return llvm::ConstantAggregateZero::get(bytes(n)); };
+    auto seq = [&](const std::vector<Value> &vs, const std::vector<Type *> &ts, bool packed, uint64_t start, uint64_t total,
+                   std::vector<llvm::Constant *> e) {
+      uint64_t at = start;
+      for (size_t i = 0; i < ts.size(); i++) {
+        Layout l = tc.layout(ts[i]);
+        uint64_t a = packed ? 1 : l.align, to = (at + a - 1) / a * a;
+        if (to != at)
+          e.push_back(pad(to - at));
+        e.push_back(constant(i < vs.size() ? vs[i] : Value(), ts[i]));
+        at = to + l.size;
+      }
+      if (total > at)
+        e.push_back(pad(total - at));
+      return llvm::ConstantStruct::getAnon(C, e, true);
+    };
+    if (v.k == Value::Undef)
+      return llvm::Constant::getNullValue(type(t));
+    switch (t->k) {
+    case TK::Bool: case TK::Int: case TK::Enum:
+      return llvm::ConstantInt::get(C, llvm::APInt(type(t)->getIntegerBitWidth(), (uint64_t)v.i));
+    case TK::Float:
+      return llvm::ConstantFP::get(type(t), v.f);
+    case TK::String:
+      return llvm::ConstantStruct::get(pair_, {text(v.s), ir.getInt64(v.s.size())});
+    case TK::Ptr:
+      return v.k == Value::Global ? (llvm::Constant *)global(v.global) : llvm::ConstantPointerNull::get(ptr_);
+    case TK::Fn:
+      return function(v.fn);
+    case TK::Array: {
+      std::vector<llvm::Constant *> e;
+      bool same = true;
+      for (uint64_t i = 0; i < t->count; i++) {
+        e.push_back(constant(i < v.elems.size() ? v.elems[i] : Value(), t->elem));
+        same &= e.back()->getType() == e[0]->getType();
+      }
+      if (e.empty() || !same)
+        return llvm::ConstantStruct::getAnon(C, e, true);
+      return llvm::ConstantArray::get(llvm::ArrayType::get(e[0]->getType(), e.size()), e);
+    }
+    case TK::Struct: {
+      std::vector<Type *> ts;
+      for (auto &f : tc.complete(t)->fields)
+        ts.push_back(f.type);
+      return seq(v.elems, ts, t->decl->attr("packed"), 0, tc.layout(t).size, {});
+    }
+    case TK::Union:
+      return seq(v.elems, tc.complete(t)->variants[v.variant].payload, false, 4, tc.layout(t).size, {ir.getInt32(v.variant)});
+    case TK::RawUnion:
+      return seq(v.elems, {tc.complete(t)->fields[v.variant].type}, false, 0, tc.layout(t).size, {});
+    default:
+      return llvm::Constant::getNullValue(type(t));
+    }
+  }
+
+  llvm::GlobalVariable *global(Decl *d) {
+    auto &slot = globals_[d];
+    if (slot)
+      return slot;
+    Module *m = P.ownerOf(d);
+    auto c = P.constant(d, m);
+    auto *init = constant(c.first, c.second);
+    bool isStatic = d->kind == Decl::Static;
+    std::string n = m->isPrelude ? "core" : m->name;
+    bool ext = d->exported && !m->isPrelude;
+    std::replace(n.begin(), n.end(), '.', '_');
+    slot = new llvm::GlobalVariable(M, init->getType(), !isStatic,
+                                    ext ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage, init,
+                                    n + (n.empty() ? "" : ext ? "_" : ".") + d->name);
+    slot->setAlignment(align(c.second));
+    return slot;
+  }
+
+  // --- failure paths ---
+
+  llvm::Function *trapFn() {
+    if (trap_)
+      return trap_;
+    auto *ft = llvm::FunctionType::get(ir.getVoidTy(), {ptr_, ir.getInt64Ty()}, false);
+    trap_ = llvm::Function::Create(ft, llvm::Function::InternalLinkage, "c30.trap", M);
+    trap_->addFnAttr(llvm::Attribute::NoReturn);
+    trap_->addFnAttr(llvm::Attribute::Cold);
+    trap_->addFnAttr(llvm::Attribute::NoInline);
+    llvm::IRBuilder<>::InsertPointGuard g(ir);
+    ir.SetInsertPoint(llvm::BasicBlock::Create(C, "", trap_));
+    if (!P.opts.freestanding) {
+      ir.CreateCall(libc("fflush", ir.getInt32Ty(), {ptr_}), {llvm::ConstantPointerNull::get(ptr_)});
+      ir.CreateCall(libc("write", ir.getInt64Ty(), {ir.getInt32Ty(), ptr_, ir.getInt64Ty()}),
+                    {ir.getInt32(2), trap_->getArg(0), trap_->getArg(1)});
+    }
+    die();
+    return trap_;
+  }
+  void die() {
+    if (P.opts.freestanding)
+      ir.CreateIntrinsic(llvm::Intrinsic::trap, {}, {});
+    else
+      ir.CreateCall(libc("abort", ir.getVoidTy(), {}));
+    ir.CreateUnreachable();
+  }
+  // Continues only if `ok` holds.
+  void check(LV ok, const std::string &msg, Loc l) {
+    if (auto *c = llvm::dyn_cast<llvm::ConstantInt>(ok))
+      if (c->isOne())
+        return;
+    auto *bad = llvm::BasicBlock::Create(C, "trap", fn_), *next = llvm::BasicBlock::Create(C, "", fn_);
+    ir.CreateCondBr(ok, next, bad);
+    ir.SetInsertPoint(bad);
+    std::string m = "trap: " + msg + "\n  at " + P.diag.str(l) + "\n";
+    ir.CreateCall(trapFn(), {text(m), ir.getInt64(m.size())})->setDoesNotReturn();
+    ir.CreateUnreachable();
+    ir.SetInsertPoint(next);
+  }
+
+  // --- function bodies ---
+
+  struct Addr {
+    LV p;
+    Type *ty;
+    Align a;
+  };
+
+  void define(FnInst &f) {
+    inst_ = &f;
+    B = &f.body;
+    fn_ = function(&f);
+    ir.SetInsertPoint(llvm::BasicBlock::Create(C, "entry", fn_));
+    slots_.clear();
+    unsigned arg = 0;
+    LV sret = isMem(f.ret) ? fn_->getArg(arg++) : nullptr;
+    for (size_t i = 0; i < B->locals.size(); i++) {
+      Type *t = B->locals[i].ty;
+      if (i == 0 && sret) {
+        slots_.push_back(sret);
+        continue;
+      }
+      auto *a = ir.CreateAlloca(type(t), nullptr, B->locals[i].name);
+      a->setAlignment(align(t));
+      slots_.push_back(a);
+    }
+    for (unsigned i = 1; i <= B->params; i++) {
+      Type *t = B->locals[i].ty;
+      LV v = fn_->getArg(arg++);
+      if (isMem(t))
+        copy({slots_[i], t, align(t)}, {v, t, align(t)});
+      else
+        ir.CreateAlignedStore(v, slots_[i], align(t));
+    }
+    // Only blocks that can run; the rest may hold half-finished code.
+    std::vector<bool> live(B->blocks.size());
+    std::vector<int> stack = {0};
+    while (!stack.empty()) {
+      int b = stack.back();
+      stack.pop_back();
+      if (live[b])
+        continue;
+      live[b] = true;
+      Term &t = B->blocks[b].term;
+      if (t.k == Term::Goto || t.k == Term::Br)
+        stack.push_back(t.t);
+      if (t.k == Term::Br || t.k == Term::Switch)
+        stack.push_back(t.f);
+      for (auto &c : t.cases)
+        stack.push_back(c.second);
+    }
+    blocks_.assign(B->blocks.size(), nullptr);
+    for (size_t b = 0; b < live.size(); b++)
+      if (live[b])
+        blocks_[b] = llvm::BasicBlock::Create(C, "bb" + std::to_string(b), fn_);
+    ir.CreateBr(blocks_[0]);
+    for (size_t b = 0; b < live.size(); b++) {
+      if (!live[b])
+        continue;
+      ir.SetInsertPoint(blocks_[b]);
+      for (auto &s : B->blocks[b].stmts)
+        inst(s);
+      term(B->blocks[b].term);
+    }
+  }
+
+  void copy(Addr d, Addr s) {
+    uint64_t n = tc.layout(d.ty).size;
+    if (n)
+      ir.CreateMemCpy(d.p, d.a, s.p, s.a, n);
+  }
+
+  // Address of a place. A slice's contents are addressed by its data pointer.
+  Addr addr(const Place &p, size_t len) {
+    Addr a{slots_[p.local], B->locals[p.local].ty, align(B->locals[p.local].ty)};
+    for (size_t i = 0; i < len; i++) {
+      Type *t = tc.strip(a.ty);
+      const Proj &x = p.proj[i];
+      switch (x.k) {
+      case Proj::Downcast: {
+        tc.complete(t);
+        StructInfo si = payloadInfo(t, x.i);
+        uint64_t off = payloadOffset(t);
+        Proj f = p.proj[++i]; // always followed by a field
+        LV base = ir.CreateConstInBoundsGEP1_64(ir.getInt8Ty(), a.p, off);
+        a.p = ir.CreateStructGEP(si.ty, base, si.index[f.i]);
+        a.ty = t->variants[x.i].payload[f.i];
+        a.a = std::min(a.a, align(a.ty));
+        break;
+      }
+      case Proj::Field:
+        if (t->k == TK::Slice || t->k == TK::String) {
+          a.p = ir.CreateStructGEP(pair_, a.p, x.i);
+          a.ty = x.i ? tc.usize : tc.ptr(t->k == TK::String ? tc.u8 : t->elem, Own::Raw, false, true);
+          a.a = Align(8);
+        } else if (t->k == TK::RawUnion) {
+          a.ty = tc.complete(t)->fields[x.i].type;
+          a.a = std::min(a.a, align(a.ty));
+        } else {
+          StructInfo &si = structInfo(t);
+          a.p = ir.CreateStructGEP(si.ty, a.p, si.index[x.i]);
+          a.ty = t->fields[x.i].type;
+          a.a = si.packed ? Align(1) : std::min(a.a, align(a.ty));
+        }
+        break;
+      case Proj::Deref: {
+        Type *e = t->elem;
+        a.p = ir.CreateAlignedLoad(ptr_, a.p, a.a); // for slices, field 0 is the data pointer
+        a.ty = t->k == TK::Slice ? tc.unsized(e) : e;
+        a.a = align(e);
+        break;
+      }
+      case Proj::Index: {
+        LV idx = ir.CreateLoad(ir.getInt64Ty(), slots_[x.i]);
+        LV base = a.p;
+        Type *e = t->k == TK::String ? tc.u8 : t->elem;
+        if (t->k == TK::String || t->k == TK::Ptr)
+          base = ir.CreateAlignedLoad(ptr_, a.p, a.a);
+        a.p = ir.CreateInBoundsGEP(type(e), base, {idx});
+        a.ty = e;
+        a.a = t->k == TK::Array ? std::min(a.a, align(e)) : align(e);
+        break;
+      }
+      }
+    }
+    return a;
+  }
+  Addr addr(const Place &p) { return addr(p, p.proj.size()); }
+
+  // Value of a non-aggregate operand.
+  LV value(const Operand &o) {
+    if (o.k == Operand::Const)
+      return constant(o.cv, o.ty);
+    Addr a = addr(o.place);
+    return ir.CreateAlignedLoad(type(a.ty), a.p, a.a);
+  }
+  Addr memory(const Operand &o) {
+    if (o.k != Operand::Const)
+      return addr(o.place);
+    return {constGlobal(constant(o.cv, o.ty), align(o.ty)), o.ty, align(o.ty)};
+  }
+  void store(Addr d, const Operand &o) {
+    if (isVoid(d.ty))
+      return;
+    if (isMem(d.ty))
+      copy(d, memory(o));
+    else
+      ir.CreateAlignedStore(value(o), d.p, d.a);
+  }
+
+  LV flag(LV i1) { return ir.CreateZExt(i1, ir.getInt8Ty()); }
+
+  LV binary(const Rvalue &r, Loc l) {
+    Type *t = tc.strip(r.a.ty), *tb = tc.strip(r.b.ty);
+    LV a = value(r.a), b = value(r.b);
+    const std::string &op = r.op;
+    bool cmp = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
+    if (t->k == TK::String) {
+      LV la = ir.CreateExtractValue(a, 1), lb = ir.CreateExtractValue(b, 1);
+      LV same = ir.CreateICmpEQ(la, lb);
+      LV n = ir.CreateSelect(same, la, ir.getInt64(0));
+      LV c = ir.CreateCall(libc("memcmp", ir.getInt32Ty(), {ptr_, ptr_, ir.getInt64Ty()}),
+                           {ir.CreateExtractValue(a, 0), ir.CreateExtractValue(b, 0), n});
+      LV eq = ir.CreateAnd(same, ir.CreateICmpEQ(c, ir.getInt32(0)));
+      return flag(op == "==" ? eq : ir.CreateNot(eq));
+    }
+    if (t->k == TK::Float) {
+      if (cmp) {
+        auto p = op == "==" ? llvm::CmpInst::FCMP_OEQ : op == "!=" ? llvm::CmpInst::FCMP_UNE
+                 : op == "<" ? llvm::CmpInst::FCMP_OLT : op == "<=" ? llvm::CmpInst::FCMP_OLE
+                 : op == ">" ? llvm::CmpInst::FCMP_OGT : llvm::CmpInst::FCMP_OGE;
+        return flag(ir.CreateFCmp(p, a, b));
+      }
+      return op == "+" ? ir.CreateFAdd(a, b) : op == "-" ? ir.CreateFSub(a, b)
+             : op == "*" ? ir.CreateFMul(a, b) : ir.CreateFDiv(a, b);
+    }
+    if (t->k == TK::Ptr && !cmp) {
+      Type *e = t->elem;
+      if (tb->k == TK::Ptr) {
+        LV d = ir.CreateSub(ir.CreatePtrToInt(a, ir.getInt64Ty()), ir.CreatePtrToInt(b, ir.getInt64Ty()));
+        return ir.CreateSDiv(d, ir.getInt64(std::max<uint64_t>(1, tc.layout(e).size)));
+      }
+      LV n = ir.CreateIntCast(b, ir.getInt64Ty(), tb->isSigned);
+      return ir.CreateGEP(isVoid(e) ? ir.getInt8Ty() : type(e), a, op == "-" ? ir.CreateNeg(n) : n);
+    }
+    bool sg = t->k == TK::Enum ? t->base->isSigned : t->isSigned;
+    if (cmp) {
+      auto p = op == "==" ? llvm::CmpInst::ICMP_EQ : op == "!=" ? llvm::CmpInst::ICMP_NE
+               : op == "<" ? (sg ? llvm::CmpInst::ICMP_SLT : llvm::CmpInst::ICMP_ULT)
+               : op == "<=" ? (sg ? llvm::CmpInst::ICMP_SLE : llvm::CmpInst::ICMP_ULE)
+               : op == ">" ? (sg ? llvm::CmpInst::ICMP_SGT : llvm::CmpInst::ICMP_UGT)
+                           : (sg ? llvm::CmpInst::ICMP_SGE : llvm::CmpInst::ICMP_UGE);
+      return flag(ir.CreateICmp(p, a, b));
+    }
+    if (op == "&") return ir.CreateAnd(a, b);
+    if (op == "|") return ir.CreateOr(a, b);
+    if (op == "^") return ir.CreateXor(a, b);
+    if (op == "<<" || op == ">>") {
+      // A negative amount is a huge unsigned one.
+      LV ok = tb->bits < 8 ? ir.getTrue() : ir.CreateICmpULT(b, llvm::ConstantInt::get(b->getType(), t->bits));
+      check(ok, "shift amount out of range", l);
+      b = ir.CreateIntCast(b, a->getType(), false);
+      return op == "<<" ? ir.CreateShl(a, b) : sg ? ir.CreateAShr(a, b) : ir.CreateLShr(a, b);
+    }
+    LT ty = a->getType();
+    if (op == "/" || op == "%") {
+      check(ir.CreateICmpNE(b, llvm::ConstantInt::get(ty, 0)), "division by zero", l);
+      if (!sg)
+        return op == "/" ? ir.CreateUDiv(a, b) : ir.CreateURem(a, b);
+      LV min = llvm::ConstantInt::get(C, llvm::APInt::getSignedMinValue(t->bits));
+      LV over = ir.CreateAnd(ir.CreateICmpEQ(a, min), ir.CreateICmpEQ(b, llvm::ConstantInt::getSigned(ty, -1)));
+      if (r.overflow == Overflow::Trap)
+        check(ir.CreateNot(over), "integer overflow", l);
+      LV d = ir.CreateSelect(over, llvm::ConstantInt::get(ty, 1), b);
+      LV q = op == "/" ? ir.CreateSDiv(a, d) : ir.CreateSRem(a, d);
+      if (r.overflow == Overflow::Saturate && op == "/")
+        q = ir.CreateSelect(over, llvm::ConstantInt::get(C, llvm::APInt::getSignedMaxValue(t->bits)), q);
+      return q;
+    }
+    using I = llvm::Intrinsic::ID;
+    if (r.overflow == Overflow::Saturate) {
+      if (op == "*") {
+        I id = sg ? llvm::Intrinsic::smul_fix_sat : llvm::Intrinsic::umul_fix_sat;
+        return ir.CreateIntrinsic(id, {ty}, {a, b, ir.getInt32(0)});
+      }
+      I id = op == "+" ? (sg ? llvm::Intrinsic::sadd_sat : llvm::Intrinsic::uadd_sat)
+                       : (sg ? llvm::Intrinsic::ssub_sat : llvm::Intrinsic::usub_sat);
+      return ir.CreateIntrinsic(id, {ty}, {a, b});
+    }
+    if (sg && r.overflow == Overflow::Trap) {
+      I id = op == "+" ? llvm::Intrinsic::sadd_with_overflow
+             : op == "-" ? llvm::Intrinsic::ssub_with_overflow : llvm::Intrinsic::smul_with_overflow;
+      LV v = ir.CreateIntrinsic(id, {ty}, {a, b});
+      LV res = ir.CreateExtractValue(v, 0);
+      check(ir.CreateNot(ir.CreateExtractValue(v, 1)), "integer overflow", l);
+      return res;
+    }
+    return op == "+" ? ir.CreateAdd(a, b) : op == "-" ? ir.CreateSub(a, b) : ir.CreateMul(a, b);
+  }
+
+  LV cast(const Rvalue &r, Loc l) {
+    Type *f = tc.strip(r.a.ty), *t = tc.strip(r.ty);
+    LV v = value(r.a);
+    LT to = type(t);
+    switch (r.cast) {
+    case CastK::ToNullable: case CastK::ToNonNull:
+      return v;
+    case CastK::ArrayToSlice: {
+      LV s = llvm::ConstantStruct::get(pair_, {llvm::ConstantPointerNull::get(ptr_), ir.getInt64(tc.strip(f->elem)->count)});
+      return ir.CreateInsertValue(s, v, 0);
+    }
+    case CastK::Ptr:
+      if (f->k == TK::Int)
+        return ir.CreateIntToPtr(v, to);
+      if (t->k == TK::Int)
+        return ir.CreatePtrToInt(v, to);
+      return v;
+    case CastK::Bits:
+      return ir.CreateBitCast(v, to);
+    case CastK::ToEnum: {
+      tc.complete(t);
+      LV ok = ir.getFalse();
+      LV wide = ir.CreateIntCast(v, ir.getIntNTy(128), f->isSigned);
+      for (auto &x : t->variants) {
+        llvm::APInt c(128, (uint64_t)x.value, true);
+        if (x.value >= 0)
+          c = llvm::APInt(128, (uint64_t)x.value, false);
+        ok = ir.CreateOr(ok, ir.CreateICmpEQ(wide, llvm::ConstantInt::get(C, c)));
+      }
+      check(ok, "invalid value for enum " + tc.str(t), l);
+      return ir.CreateIntCast(v, to, f->isSigned);
+    }
+    case CastK::Numeric:
+      break;
+    }
+    if (f->k == TK::Enum)
+      f = tc.strip(f->base);
+    bool ff = f->k == TK::Float, tf = t->k == TK::Float;
+    if (ff && tf)
+      return ir.CreateFPCast(v, to);
+    if (ff)
+      return ir.CreateIntrinsic(t->isSigned ? llvm::Intrinsic::fptosi_sat : llvm::Intrinsic::fptoui_sat,
+                                {to, v->getType()}, {v});
+    if (tf)
+      return f->isSigned ? ir.CreateSIToFP(v, to) : ir.CreateUIToFP(v, to);
+    return ir.CreateIntCast(v, to, f->isSigned);
+  }
+
+  void aggregate(Addr d, const Rvalue &r) {
+    Type *t = tc.strip(r.ty);
+    if (t->k == TK::Slice) {
+      LV v = ir.CreateInsertValue(llvm::PoisonValue::get(pair_), value(r.ops[0]), 0);
+      ir.CreateAlignedStore(ir.CreateInsertValue(v, value(r.ops[1]), 1), d.p, d.a);
+      return;
+    }
+    if (t->k == TK::Array) {
+      Type *e = t->elem;
+      Align ea = std::min(d.a, align(e));
+      auto at = [&](LV i) { return Addr{ir.CreateInBoundsGEP(type(e), d.p, {i}), e, ea}; };
+      if (r.ops.size() == t->count) {
+        for (size_t i = 0; i < r.ops.size(); i++)
+          store(at(ir.getInt64(i)), r.ops[i]);
+        return;
+      }
+      if (r.ops[0].k == Operand::Const && !isMem(e) && constant(r.ops[0].cv, e)->isNullValue()) {
+        ir.CreateMemSet(d.p, ir.getInt8(0), tc.layout(t).size, d.a);
+        return;
+      }
+      if (!t->count)
+        return;
+      auto *pre = ir.GetInsertBlock();
+      auto *loop = llvm::BasicBlock::Create(C, "fill", fn_), *done = llvm::BasicBlock::Create(C, "", fn_);
+      ir.CreateBr(loop);
+      ir.SetInsertPoint(loop);
+      auto *i = ir.CreatePHI(ir.getInt64Ty(), 2);
+      i->addIncoming(ir.getInt64(0), pre);
+      store(at(i), r.ops[0]);
+      LV n = ir.CreateAdd(i, ir.getInt64(1));
+      i->addIncoming(n, ir.GetInsertBlock());
+      ir.CreateCondBr(ir.CreateICmpULT(n, ir.getInt64(t->count)), loop, done);
+      ir.SetInsertPoint(done);
+      return;
+    }
+    if (t->k == TK::Union) {
+      ir.CreateAlignedStore(ir.getInt32(r.variant), d.p, d.a);
+      StructInfo si = payloadInfo(tc.complete(t), r.variant);
+      LV base = ir.CreateConstInBoundsGEP1_64(ir.getInt8Ty(), d.p, payloadOffset(t));
+      for (size_t i = 0; i < r.ops.size(); i++) {
+        Type *pt = t->variants[r.variant].payload[i];
+        store({ir.CreateStructGEP(si.ty, base, si.index[i]), pt, std::min(d.a, align(pt))}, r.ops[i]);
+      }
+      return;
+    }
+    if (t->k == TK::RawUnion) {
+      Type *ft = tc.complete(t)->fields[r.variant].type;
+      store({d.p, ft, std::min(d.a, align(ft))}, r.ops[0]);
+      return;
+    }
+    StructInfo &si = structInfo(t);
+    for (size_t i = 0; i < r.ops.size(); i++) {
+      Type *ft = t->fields[i].type;
+      store({ir.CreateStructGEP(si.ty, d.p, si.index[i]), ft, si.packed ? Align(1) : std::min(d.a, align(ft))}, r.ops[i]);
+    }
+  }
+
+  void assign(const Inst &s) {
+    const Rvalue &r = s.rv;
+    // The aggregate may read what it overwrites (`p = P{.x = p.y, ...}`), but
+    // lowering always builds it in a fresh temporary first.
+    if (r.k == Rvalue::Use) {
+      Addr d = addr(s.dest);
+      return store(d, r.a);
+    }
+    if (r.k == Rvalue::Agg)
+      return aggregate(addr(s.dest), r);
+    LV v = nullptr;
+    switch (r.k) {
+    case Rvalue::Bin: v = binary(r, s.loc); break;
+    case Rvalue::Un: {
+      LV a = value(r.a);
+      Type *t = tc.strip(r.ty);
+      if (r.op == "~")
+        v = ir.CreateNot(a);
+      else if (t->k == TK::Float)
+        v = ir.CreateFNeg(a);
+      else {
+        LV min = llvm::ConstantInt::get(C, llvm::APInt::getSignedMinValue(t->bits));
+        if (r.overflow == Overflow::Trap)
+          check(ir.CreateICmpNE(a, min), "integer overflow", s.loc);
+        v = ir.CreateNeg(a);
+        if (r.overflow == Overflow::Saturate)
+          v = ir.CreateSelect(ir.CreateICmpEQ(a, min), llvm::ConstantInt::get(C, llvm::APInt::getSignedMaxValue(t->bits)), v);
+      }
+      break;
+    }
+    case Rvalue::Cast: v = cast(r, s.loc); break;
+    case Rvalue::Ref:
+      if (!r.place.proj.empty() && r.place.proj.back().k == Proj::Deref) { // &*p: the pointer or slice itself
+        Addr a = addr(r.place, r.place.proj.size() - 1);
+        v = ir.CreateAlignedLoad(type(a.ty), a.p, a.a);
+      } else {
+        v = addr(r.place).p;
+      }
+      break;
+    case Rvalue::RefRange: {
+      Addr a = addr(r.place);
+      LV base = a.p, lo = value(r.a), hi = value(r.b);
+      Type *t = tc.strip(a.ty), *e = t->k == TK::String ? tc.u8 : t->elem;
+      if (t->k == TK::String)
+        base = ir.CreateAlignedLoad(ptr_, a.p, a.a);
+      v = ir.CreateInsertValue(llvm::PoisonValue::get(pair_), ir.CreateInBoundsGEP(type(e), base, {lo}), 0);
+      v = ir.CreateInsertValue(v, ir.CreateSub(hi, lo), 1);
+      break;
+    }
+    case Rvalue::Discr: {
+      Addr a = addr(r.place);
+      v = ir.CreateAlignedLoad(type(r.ty), a.p, std::min(a.a, align(r.ty)));
+      break;
+    }
+    default: break;
+    }
+    Addr d = addr(s.dest);
+    ir.CreateAlignedStore(v, d.p, d.a);
+  }
+
+  // Completes a checked format string with sizes taken from the arguments.
+  void format(const Inst &s, std::string prefix, std::string suffix, std::vector<LV> args, const char *callee) {
+    std::string f = prefix;
+    size_t n = 0;
+    for (size_t i = 0; i < s.msg.size(); i++) {
+      if (s.msg[i] != '\1') {
+        f += s.msg[i];
+        continue;
+      }
+      char c = s.msg[++i];
+      const Operand &o = s.args[n++];
+      Type *t = tc.strip(o.ty);
+      LV v = value(o);
+      if (t->k == TK::Enum)
+        t = tc.strip(t->base);
+      if (c == 's') {
+        f += ".*s";
+        if (t->k == TK::Bool) {
+          LV on = ir.CreateICmpNE(v, ir.getInt8(0));
+          args.push_back(ir.CreateSelect(on, ir.getInt32(4), ir.getInt32(5)));
+          args.push_back(ir.CreateSelect(on, text("true"), text("false")));
+        } else {
+          args.push_back(ir.CreateTrunc(ir.CreateExtractValue(v, 1), ir.getInt32Ty()));
+          args.push_back(ir.CreateExtractValue(v, 0));
+        }
+      } else if (t->k == TK::Float) {
+        f += c;
+        args.push_back(ir.CreateFPExt(v, ir.getDoubleTy()));
+      } else if (t->k == TK::Ptr) {
+        f += c;
+        args.push_back(v);
+      } else {
+        bool dec = c == 'd' || c == 'i' || c == 'u';
+        if (dec)
+          c = t->isSigned ? 'd' : 'u';
+        if (c == 'c')
+          v = ir.CreateIntCast(v, ir.getInt32Ty(), false);
+        else if (t->k == TK::Bool || t->bits < 32)
+          v = ir.CreateIntCast(v, ir.getInt32Ty(), dec && t->isSigned);
+        else if (t->bits == 64)
+          f += "ll";
+        f += c;
+        args.push_back(v);
+      }
+    }
+    f += suffix;
+    args.insert(args.begin() + (std::string(callee) == "dprintf"), text(f));
+    std::vector<LT> fixed = std::string(callee) == "dprintf" ? std::vector<LT>{ir.getInt32Ty(), ptr_} : std::vector<LT>{ptr_};
+    ir.CreateCall(libc(callee, ir.getInt32Ty(), fixed, true), args);
+  }
+
+  void call(const Inst &s) {
+    auto &c = s.callee;
+    if (c.k == Callee::Printf)
+      return format(s, "", "", {}, "printf");
+    if (c.k == Callee::Panic) {
+      if (P.opts.freestanding) {
+        ir.CreateIntrinsic(llvm::Intrinsic::trap, {}, {});
+      } else {
+        ir.CreateCall(libc("fflush", ir.getInt32Ty(), {ptr_}), {llvm::ConstantPointerNull::get(ptr_)});
+        std::string where = P.diag.str(s.loc), esc;
+        for (char ch : where)
+          esc += ch == '%' ? std::string("%%") : std::string(1, ch);
+        format(s, "panic: ", "\n  at " + esc + "\n", {ir.getInt32(2)}, "dprintf");
+        ir.CreateCall(libc("abort", ir.getVoidTy(), {}));
+      }
+      return;
+    }
+    if (c.k == Callee::StaticAssert)
+      return;
+    Type *ret = B->locals[s.dest.local].ty;
+    std::vector<Type *> params;
+    if (c.k == Callee::Fn)
+      params = c.inst->params;
+    std::vector<LV> args;
+    Addr d = addr(s.dest);
+    if (isMem(ret))
+      args.push_back(d.p);
+    for (size_t i = 0; i < s.args.size(); i++) {
+      Type *t = s.args[i].ty;
+      if (!isMem(t)) {
+        args.push_back(value(s.args[i]));
+        continue;
+      }
+      // The callee copies aggregates on entry, so passing the address is safe.
+      args.push_back(memory(s.args[i]).p);
+    }
+    llvm::CallInst *ci;
+    if (c.k == Callee::Fn) {
+      ci = ir.CreateCall(function(c.inst), args);
+    } else {
+      Type *ft = tc.strip(c.ptr.ty);
+      ci = ir.CreateCall(fnType(ft->args, ft->elem, false), value(c.ptr), args);
+    }
+    if (!isMem(ret) && !isVoid(ret))
+      ir.CreateAlignedStore(ci, d.p, d.a);
+  }
+
+  void inst(const Inst &s) {
+    switch (s.k) {
+    case Inst::Assign: return assign(s);
+    case Inst::Call: return call(s);
+    case Inst::Dead: return;
+    case Inst::Zero: {
+      Addr d = addr(s.dest);
+      ir.CreateMemSet(d.p, ir.getInt8(0), tc.layout(d.ty).size, d.a);
+      return;
+    }
+    case Inst::Assert:
+      return check(ir.CreateICmpNE(value(s.args[0]), ir.getInt8(0)), s.msg, s.loc);
+    }
+  }
+
+  void term(const Term &t) {
+    switch (t.k) {
+    case Term::Goto:
+      ir.CreateBr(blocks_[t.t]);
+      break;
+    case Term::Br:
+      ir.CreateCondBr(ir.CreateICmpNE(value(t.cond), ir.getInt8(0)), blocks_[t.t], blocks_[t.f]);
+      break;
+    case Term::Switch: {
+      LV v = value(t.cond);
+      auto *sw = ir.CreateSwitch(v, blocks_[t.f], t.cases.size());
+      for (auto &c : t.cases)
+        sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(v->getType(), c.first, true)), blocks_[c.second]);
+      break;
+    }
+    case Term::Return:
+      if (isMem(inst_->ret) || isVoid(inst_->ret))
+        ir.CreateRetVoid();
+      else
+        ir.CreateRet(ir.CreateAlignedLoad(type(inst_->ret), slots_[0], align(inst_->ret)));
+      break;
+    default:
+      ir.CreateUnreachable();
+    }
+  }
+
+  // --- program entry ---
+
+  void entry() {
+    if (!O.wantMain || P.opts.freestanding)
+      return;
+    auto *i32 = ir.getInt32Ty();
+    auto *m = llvm::Function::Create(llvm::FunctionType::get(i32, {i32, ptr_}, false), llvm::Function::ExternalLinkage, "main", M);
+    m->addFnAttr(llvm::Attribute::NoUnwind);
+    ir.SetInsertPoint(llvm::BasicBlock::Create(C, "", m));
+    for (auto &i : P.inits()) // already in dependency order
+      ir.CreateCall(function(i.second));
+    if (O.testMain) {
+      LV arg = ir.CreateLoad(ptr_, ir.CreateConstGEP1_32(ptr_, m->getArg(1), 1));
+      LV n = ir.CreateCall(libc("atoi", i32, {ptr_}), {arg});
+      auto *none = llvm::BasicBlock::Create(C, "", m);
+      auto *sw = ir.CreateSwitch(n, none);
+      int k = 0;
+      for (auto *t : P.tests()) {
+        auto *b = llvm::BasicBlock::Create(C, "", m);
+        sw->addCase(ir.getInt32(k++), b);
+        ir.SetInsertPoint(b);
+        ir.CreateCall(function(t));
+        ir.CreateRet(ir.getInt32(0));
+      }
+      ir.SetInsertPoint(none);
+      ir.CreateRet(ir.getInt32(2));
+      return;
+    }
+    FnInst *u = P.mainFn();
+    if (isMem(u->ret)) { // Result: the error becomes a failing exit status
+      auto *a = ir.CreateAlloca(type(u->ret));
+      a->setAlignment(align(u->ret));
+      ir.CreateCall(function(u), {a});
+      LV tag = ir.CreateLoad(i32, a);
+      ir.CreateRet(ir.CreateSelect(ir.CreateICmpEQ(tag, ir.getInt32(0)), ir.getInt32(0), ir.getInt32(1)));
+    } else {
+      LV r = ir.CreateCall(function(u));
+      ir.CreateRet(isVoid(u->ret) ? ir.getInt32(0) : r);
+    }
+  }
+
+  Program &P;
+  TypeCtx &tc;
+  const CodeGenOptions &O;
+  llvm::LLVMContext C;
+  llvm::Module M;
+  llvm::IRBuilder<> ir;
+  llvm::PointerType *ptr_;
+  llvm::StructType *pair_; // string and array<T>: { data, length }
+  llvm::Function *trap_ = nullptr;
+  std::map<Type *, StructInfo> structs_;
+  std::map<FnInst *, llvm::Function *> fns_;
+  std::map<Decl *, llvm::GlobalVariable *> globals_;
+  std::map<std::string, llvm::Constant *> strings_;
+  std::deque<FnInst *> queue_;
+  // current function
+  FnInst *inst_ = nullptr;
+  Body *B = nullptr;
+  llvm::Function *fn_ = nullptr;
+  std::vector<LV> slots_;
+  std::vector<llvm::BasicBlock *> blocks_;
+};
+
+} // namespace
+
+bool generate(Program &p, const CodeGenOptions &o, const std::string &out) { return CodeGen(p, o).run(out); }
+
+} // namespace c30

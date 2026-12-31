@@ -1,0 +1,8 @@
+module main;
+import other;
+
+fn main() {
+    other::hidden(); //~ E0602
+    other::visible();
+    printf("%d\n", other::absent); //~ E0319
+}

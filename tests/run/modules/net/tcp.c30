@@ -1,0 +1,13 @@
+module net.tcp;
+
+import config;
+
+export comptime string NAME = "tcp";
+
+init {
+    printf("init net\n");
+}
+
+export fn connect() -> u16 { return helper(); }
+
+fn helper() -> u16 { return config::port(); }

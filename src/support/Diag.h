@@ -1,0 +1,74 @@
+// Source files, locations and diagnostics.
+#pragma once
+#include <cstdint>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace c30 {
+
+struct Loc {
+  uint32_t file = 0, begin = 0, end = 0;
+  // Smallest range covering both locations (they must share a file).
+  Loc to(Loc o) const { return {file, begin, o.end > end ? o.end : end}; }
+};
+
+struct SourceFile {
+  std::string path, text;
+  std::vector<uint32_t> lineStarts;
+};
+
+struct Note {
+  std::string kind; // "note" or "help"
+  std::string text;
+  Loc loc;
+  bool hasLoc = false;
+};
+
+// Handle returned by Diag::error/warn so that callers can chain notes.
+struct DiagRecord {
+  bool isError = true;
+  std::string code, message, label;
+  Loc loc;
+  std::vector<Note> notes;
+  DiagRecord &note(Loc l, std::string t) {
+    notes.push_back({"note", std::move(t), l, true});
+    return *this;
+  }
+  DiagRecord &note(std::string t) {
+    notes.push_back({"note", std::move(t), {}, false});
+    return *this;
+  }
+  DiagRecord &help(std::string t) {
+    notes.push_back({"help", std::move(t), {}, false});
+    return *this;
+  }
+};
+
+class Diag {
+public:
+  bool warningsAsErrors = false;
+
+  uint32_t addFile(std::string path, std::string text);
+  const SourceFile &file(uint32_t id) const { return *files_[id]; }
+  void lineCol(Loc l, unsigned &line, unsigned &col) const;
+  // "path:line:col", used in diagnostics and trap messages.
+  std::string str(Loc l) const;
+
+  DiagRecord &error(Loc l, std::string code, std::string msg);
+  DiagRecord &warn(Loc l, std::string code, std::string msg);
+  // Prints everything reported since the last flush, dropping duplicates
+  // (each instance of a generic function repeats the errors in its body).
+  void flush();
+  unsigned errors() const { return errors_; }
+
+private:
+  void snippet(std::string &out, Loc l, const std::string &label, char mark) const;
+  std::vector<std::unique_ptr<SourceFile>> files_;
+  std::vector<std::unique_ptr<DiagRecord>> pending_;
+  std::set<std::string> seen_;
+  unsigned errors_ = 0;
+};
+
+} // namespace c30
