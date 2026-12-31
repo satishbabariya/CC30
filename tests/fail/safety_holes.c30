@@ -1,0 +1,65 @@
+// Programs that were once accepted although they break memory safety.
+struct R { @borrowed i32* r; }
+struct H { @mut @borrowed R* v; }
+struct S { @owned i32*? p; }
+enum NoZero : u8 { A = 1, B = 2 }
+fn eat(@owned i32* p) { free(p); }
+
+fn through_two_borrows() {
+    let i32 a = 1;
+    var r = R { .r = &a };
+    {
+        let i32 b = 2;
+        var h = H { .v = &mut r };
+        let hh = &mut h;
+        hh->v->r = &b; //~ E0406
+    }
+    printf("%d\n", *r.r);
+}
+
+fn put(H h, @borrowed i32* x) { h.v->r = x; }
+fn through_a_struct_argument() {
+    let i32 a = 1;
+    var r = R { .r = &a };
+    {
+        let i32 b = 2;
+        put(H { .v = &mut r }, &b); //~ E0406
+    }
+    printf("%d\n", *r.r);
+}
+fn escapes_through_a_struct(H h) { let i32 b = 2; put(h, &b); } //~ E0406
+
+fn in_the_heap() -> Result<(), MemError> {
+    let p = alloc<@borrowed i32*?>(1)?;
+    { var i32 x = 3; *p = &x; } //~ E0406
+    guard q = *p else { panic("null"); }
+    printf("%d\n", *q);
+    free(p);
+    return Ok(());
+}
+
+fn null_reference() -> Result<(), MemError> { let p = alloc<@borrowed i32*>(1)?; free(p); return Ok(()); } //~ E0354
+fn bad_enum() -> Result<(), MemError> { let p = alloc<NoZero>(1)?; free(p); return Ok(()); } //~ E0354
+fn too_big() -> Result<(), MemError> { let p = alloc<u64[2305843009213693952]>(1)?; free(p); return Ok(()); } //~ E0353
+
+fn overwrite(@mut @borrowed S* s) { s->p = null; } //~ E0417
+fn overwrite_element(@mut array<S> xs) { xs[0] = S { .p = null }; } //~ E0417
+fn free_with_contents(@owned S* s) { free(s); } //~ E0422
+
+fn freed_before_defer(@owned i32* p) { free(p); defer free(p); } //~ E0420
+fn two_scopes(@owned i32* p) { { defer free(p); } { defer free(p); } } //~ E0420
+fn defer_in_loop(@owned i32* p) { for (var i32 i = 0; i < 2; i++) { defer free(p); } } //~ E0420 E0422
+
+fn raw_pattern(@raw i32* p) -> i32 { return match p { &n => n }; } //~ E0801
+
+struct Seq { i32 x; }
+impl Seq { unsafe fn as_slice(@borrowed Self* self) -> @borrowed array<i32> { return &[1]; } }
+fn hidden_unsafe_call(Seq s) -> i32 { return s[0]; } //~ E0801
+struct Odd { i32 x; }
+impl Odd { fn as_slice(@borrowed Self* self) -> Odd { return *self; } }
+fn bad_adapter(Odd s) -> i32 { return s[0]; } //~ E0326
+
+@packed struct Tight { u8 pad; i64 x; }
+fn misaligned(Tight t) -> @borrowed i64* { let p = &t.x; return p; } //~ E0355
+
+fn null_is_not_a_reference(@borrowed i32*? p) -> i32 { return match p { &_ => 1 }; } //~ E1801

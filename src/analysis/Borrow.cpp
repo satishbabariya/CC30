@@ -182,13 +182,26 @@ private:
   }
   // Something carrying `l` was written into memory reached through `via`.
   void storeBehind(std::map<int, Loans> &s, const Loans &via, const Loans &l, Loc loc) {
-    for (int x : Loans(via)) {
-      Loan &t = loans_[x];
-      if (!t.param) {
-        if (carries_[t.place.local])
-          s[t.place.local].insert(l.begin(), l.end());
+    // `via` may lead to a variable that holds further mutable borrows, whose
+    // targets are then within reach as well.
+    std::vector<int> work(via.begin(), via.end());
+    Loans seen = via;
+    std::set<int> targets;
+    for (size_t i = 0; i < work.size(); i++) {
+      Loan &t = loans_[work[i]];
+      if (t.param || !carries_[t.place.local])
         continue;
-      }
+      targets.insert(t.place.local);
+      for (int y : s[t.place.local])
+        if ((loans_[y].param || loans_[y].mut) && seen.insert(y).second)
+          work.push_back(y);
+    }
+    for (int v : targets)
+      s[v].insert(l.begin(), l.end());
+    for (int x : work) {
+      Loan &t = loans_[x];
+      if (!t.param || !tc.stores(B.locals[t.place.local].ty))
+        continue;
       for (int y : l)
         if (!loans_[y].param && !route(loans_[y].place).foreign && report_ && !unsafe_)
           P.diag.error(loc, "E0406", "borrow of '" + rootName(loans_[y].place) + "' escapes through a parameter")
@@ -321,7 +334,7 @@ private:
         access(s, post, x.dest, Access::Dead, x.loc, b, i + 1);
         s.erase(x.dest.local);
         break;
-      case Inst::Zero:
+      case Inst::Zero: case Inst::Live:
         break;
       case Inst::Assert:
         operand(x.args[0]);
@@ -368,8 +381,7 @@ private:
         // A callee may store what it was given behind any mutable borrow
         // whose target can hold borrows.
         for (auto &o : x.args) {
-          Type *t = tc.strip(o.ty);
-          if (o.k != Operand::Const && t->isPtrLike() && t->own == Own::Borrowed && t->mut && tc.hasBorrow(t->elem))
+          if (o.k != Operand::Const && tc.stores(o.ty))
             storeBehind(s, s[o.place.local], l, x.loc);
         }
         access(s, post, x.dest, Access::Write, x.loc, b, i + 1);

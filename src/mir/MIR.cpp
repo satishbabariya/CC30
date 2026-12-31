@@ -1,4 +1,5 @@
 #include "mir/MIR.h"
+#include <cstring>
 
 namespace c30 {
 using namespace mir;
@@ -15,8 +16,12 @@ std::string Value::key() const {
     while (u /= 10);
     return (neg ? "-" : "") + s;
   }
-  case Float: return std::to_string(f);
-  case Str: return "\"" + s + "\"";
+  case Float: {
+    uint64_t bits;
+    memcpy(&bits, &f, 8);
+    return "f" + std::to_string(bits);
+  }
+  case Str: return std::to_string(s.size()) + "\"" + s;
   case Null: return "null";
   case Unit: return "()";
   case Fn: return fn->linkName;
@@ -138,6 +143,7 @@ std::string dump(TypeCtx &tc, const FnInst &f) {
       switch (x.k) {
       case Inst::Assign: s += d.place(x.dest) + " = " + d.rv(x.rv); break;
       case Inst::Dead: s += "dead " + d.place(x.dest); break;
+      case Inst::Live: s += "live " + d.place(x.dest); break;
       case Inst::Zero: s += "zero " + d.place(x.dest); break;
       case Inst::Assert: s += "assert " + d.op(x.args[0]) + ", \"" + x.msg + "\""; break;
       case Inst::Call: {

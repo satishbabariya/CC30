@@ -62,6 +62,7 @@ private:
     int local = -1;
     const Stmt *defer = nullptr;
     size_t vars = 0;
+    std::vector<std::pair<std::string, std::pair<Value, Type *>>> consts; // visible to `defer`
     std::vector<int> guards;
     int unsafeDepth = 0;
   };
@@ -116,6 +117,10 @@ private:
   int lookupVar(const std::string &n) const;
   bool inUnsafe() const { return unsafe_ > 0; }
   void needUnsafe(Loc l, const std::string &what);
+  void setFlag(int flag, Loc l);
+  void checkStorage(Type *t, Loc l, bool bounds = true);
+  bool checkAllocation(const mir::Inst &s);
+  void checkAlignment(const mir::Inst &s);
 
   // statements
   void block(const Stmt &s);

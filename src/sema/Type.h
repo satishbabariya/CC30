@@ -62,6 +62,8 @@ struct Type {
   }
 };
 
+const uint64_t kMaxSize = 1ull << 47; // no object may be larger
+
 struct Layout {
   uint64_t size = 0, align = 1;
 };
@@ -100,7 +102,9 @@ public:
   // Does a value of this type hold @owned pointers that must be released?
   bool needsFree(Type *t);
   bool hasBorrow(Type *t); // does it contain borrowed pointers?
-  bool zeroable(Type *t);  // is all-zero a valid value?
+  bool zeroValid(Type *t); // is all-zero a valid value?
+  bool zeroable(Type *t);  // ... that also owns nothing?
+  bool stores(Type *t);    // can a borrow be stored through a value of this type?
   Layout layout(Type *t);
   Type *strip(Type *t); // Alias -> underlying type
   std::string str(Type *t);

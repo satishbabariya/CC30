@@ -303,7 +303,7 @@ private:
         bad = true;
       if (t.kind == Tok::Int && fs && base == 10) {
         t.kind = Tok::Float;
-        t.fval = (double)t.ival;
+        t.fval = strtod(s_.substr(digits, sb - digits).c_str(), nullptr);
       } else if (t.kind == Tok::Int && fs) {
         bad = true;
       }

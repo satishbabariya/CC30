@@ -1,4 +1,6 @@
 #include "sema/Program.h"
+#include "analysis/Analysis.h"
+#include <cerrno>
 #include "syntax/Parser.h"
 #include <algorithm>
 #include <filesystem>
@@ -399,6 +401,15 @@ bool Program::containsByValue(Type *in, Type *what, std::set<Type *> &seen) {
 
 void Program::completeType(Type *t) {
   Decl *d = t->decl;
+  struct Depth {
+    int &n;
+    ~Depth() { n--; }
+  } depth{++completing_};
+  if (completing_ > 64) {
+    diag.error(d->nameLoc, "E0317", "'" + d->name + "' contains an endless series of larger types");
+    t->base = tc.error; // for aliases
+    return;
+  }
   GenericEnv env;
   for (size_t i = 0; i < d->generics.size(); i++)
     env.types.push_back({d->generics[i].name, t->args[i]});
@@ -544,6 +555,9 @@ bool Program::implements(Type *t, const std::string &protocol, Module *from) {
     Type *target = resolveType(*impl->type, {m, &env, PtrDefault::Raw, false});
     size_t mark = tc.mark();
     bool ok = target->k != TK::Error && tc.unify(target, t);
+    for (auto &g : impl->generics)
+      for (auto &b : g.bounds)
+        ok = ok && (tc.hasInfer(env.findType(g.name)) || implements(env.findType(g.name), b, m));
     tc.rollback(mark);
     if (ok)
       return true;
@@ -618,8 +632,31 @@ FnInst *Program::instance(const FnRef &f) {
       m = "main";
     inst->linkName = (m.empty() ? "" : m + sep) + (f.env.self ? tc.mangle(f.env.self) + sep : "") + f.decl->name + link;
   }
+  if (inst->linkName == "main") // the name of the generated entry point
+    inst->linkName = "main.main";
+  if (f.decl->exported && !f.mod->isPrelude && !f.decl->isExtern) {
+    static const std::set<std::string> kRuntime = {"abort", "atoi", "calloc", "dprintf", "fflush", "free",
+                                                   "memcmp", "memcpy", "memset", "printf", "realloc", "write"};
+    if (kRuntime.count(inst->linkName) && !opts.freestanding)
+      diag.error(f.decl->nameLoc, "E0610", "exporting '" + inst->linkName + "' would replace a C function that the compiler relies on")
+          .help("give the file a 'module' name");
+    auto [it, fresh] = exports_.insert({inst->linkName, f.decl});
+    if (!fresh && it->second != f.decl)
+      diag.error(f.decl->nameLoc, "E0610", "the symbol '" + inst->linkName + "' is exported twice").note(it->second->nameLoc, "also here");
+  }
   insts_.push_back(std::move(inst));
   return slot;
+}
+
+bool Program::analyze(FnInst &f) {
+  if (!f.checked && !f.failed && f.decl->body) {
+    f.checked = true;
+    unsigned before = diag.errors();
+    checkOwnership(*this, f);
+    checkBorrows(*this, f);
+    f.failed = diag.errors() != before;
+  }
+  return !f.failed;
 }
 
 bool Program::lower(FnInst *f) {
@@ -662,10 +699,12 @@ std::pair<Value, Type *> Program::constant(Decl *d, Module *m) {
       r.first = Value::integer(s == "true");
     } else if (b->k == TK::Int) {
       char *end = nullptr;
+      errno = 0;
       bool neg = s[0] == '-';
       unsigned long long v = strtoull(s.c_str() + neg, &end, 0);
-      ok = !s.empty() && *end == 0 && isdigit((unsigned char)s[neg]);
       r.first = Value::integer(neg ? -(__int128)v : (__int128)v);
+      __int128 hi = ((__int128)1 << (b->bits - b->isSigned)) - 1, lo = b->isSigned ? -hi - 1 : 0;
+      ok = isdigit((unsigned char)s[neg]) && *end == 0 && errno != ERANGE && r.first.i >= lo && r.first.i <= hi;
     } else if (b->k == TK::String) {
       r.first = Value::str(s);
     } else if (b->k == TK::Enum) {
@@ -705,7 +744,12 @@ std::unique_ptr<FnInst> Program::synthetic(Module *m, const GenericEnv &env, Typ
   return f;
 }
 
-bool Program::runSynthetic(FnInst &f, Value &out) { return interpret(*this, f, out); }
+bool Program::runSynthetic(FnInst &f, Value &out) {
+  unsigned before = diag.errors();
+  checkOwnership(*this, f);
+  checkBorrows(*this, f);
+  return diag.errors() == before && interpret(*this, f, out);
+}
 
 bool Program::eval(const Expr &e, Type *want, Module *m, const GenericEnv &env, Value &out, Type **ty,
                    const std::set<std::string> *hidden) {
@@ -849,6 +893,11 @@ void Program::checkDecl(Module *m, Decl *d) {
       Type *t = nominalType(d, m, {}, {m, nullptr, PtrDefault::Raw, false}, d->loc);
       if (t->isNominal())
         tc.complete(t);
+      if (auto *a = d->attr("aligned")) {
+        uint64_t n = a->args.size() == 1 && a->args[0].value->kind == Expr::Int ? a->args[0].value->ival : 0;
+        if (!n || (n & (n - 1)) || n > 65536)
+          diag.error(a->loc, "E0356", "@aligned needs a power of two, at most 65536");
+      }
     }
     break;
   case Decl::Const:

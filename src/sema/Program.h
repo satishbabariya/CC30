@@ -86,6 +86,7 @@ public:
   bool checkBounds(const std::vector<GenericParam> &gs, const GenericEnv &env, Module *m, Loc loc);
 
   FnInst *instance(const FnRef &f);
+  bool analyze(FnInst &f); // ownership and borrow checks, once per function
   bool lower(FnInst *f); // false when the body has errors
   std::pair<Value, Type *> constant(Decl *d, Module *m);
 
@@ -106,6 +107,8 @@ private:
   void collect(Module *m, std::vector<DeclP> &decls);
   void resolveComptimeIfs(Module *m, std::vector<DeclP> &decls);
   void completeType(Type *t);
+  int completing_ = 0;
+  std::map<std::string, Decl *> exports_; // by symbol name
   bool containsByValue(Type *in, Type *what, std::set<Type *> &seen);
   void checkImpl(Module *m, Decl *d);
   void checkDecl(Module *m, Decl *d);

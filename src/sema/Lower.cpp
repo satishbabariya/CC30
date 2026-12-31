@@ -84,7 +84,19 @@ void Lowerer::assign(Place dst, Rvalue r, Loc l) {
   i.loc = l;
   i.dest = std::move(dst);
   i.rv = std::move(r);
+  auto flag = i.dest.proj.empty() ? flags_.find(i.dest.local) : flags_.end();
   emit(std::move(i));
+  if (flag != flags_.end()) // a new value for the deferred cleanup
+    setFlag(flag->second, l);
+}
+
+void Lowerer::setFlag(int flag, Loc l) {
+  Rvalue r;
+  r.a = constant(Value::integer(1), tc.boolT);
+  r.ty = tc.boolT;
+  Place p;
+  p.local = flag;
+  assign(p, r, l);
 }
 
 void Lowerer::assertion(Operand cond, std::string msg, Loc l) {
@@ -211,6 +223,8 @@ void Lowerer::runAction(Action a, Exit e, Loc l) {
     setBlock(run);
   }
   auto vars = vars_;
+  auto consts = env.consts;
+  env.consts = a.consts;
   auto loops = std::move(loops_);
   loops_.clear();
   vars_.resize(std::min(vars_.size(), a.vars));
@@ -224,6 +238,7 @@ void Lowerer::runAction(Action a, Exit e, Loc l) {
   inDefer_ = id;
   unsafe_ = us;
   vars_ = std::move(vars);
+  env.consts = std::move(consts);
   loops_ = std::move(loops);
   jump(done, l);
   setBlock(done);
@@ -352,6 +367,53 @@ void lowerStepBody(Program &p, FnInst &f, const std::string &name, Type *t, cons
   Lowerer(p, f).stepBody(name, t, v, step);
 }
 
+void Lowerer::checkStorage(Type *t, Loc l, bool bounds) {
+  if (tc.layout(t).size > kMaxSize)
+    d.error(l, "E0353", tc.str(t) + " is too large to exist in memory");
+  if (bounds && t->isNominal() && !t->decl->generics.empty()) {
+    GenericEnv e;
+    for (size_t i = 0; i < t->args.size(); i++)
+      e.types.push_back({t->decl->generics[i].name, t->args[i]});
+    P.checkBounds(t->decl->generics, e, t->mod, l);
+  }
+}
+
+// The allocation functions hand out zeroed memory from calloc().
+bool Lowerer::checkAllocation(const Inst &s) {
+  auto &c = s.callee;
+  bool vec = c.env.self && c.env.self->isNominal() && c.env.self->decl->name == "Vec" && c.decl->name == "push";
+  if (!vec && (c.env.self || (c.decl->name != "alloc" && c.decl->name != "alloc_array")))
+    return true;
+  unsigned before = d.errors();
+  Type *t = c.env.types.at(0).second;
+  checkStorage(t, s.loc);
+  if (tc.layout(t).align > 16)
+    d.error(s.loc, "E0100", "allocating types aligned to more than 16 bytes is not implemented yet (RFC-0009)");
+  if (!vec && c.decl->name == "alloc" && !tc.zeroValid(t))
+    d.error(s.loc, "E0354", "alloc() returns zeroed memory, which is not a valid " + tc.str(t))
+        .help("make pointers inside it nullable with '*?', or give its enums a variant with value 0");
+  return d.errors() == before;
+}
+
+// A pointer promises an aligned address, which packed fields do not have.
+void Lowerer::checkAlignment(const Inst &s) {
+  const Place &p = s.rv.place;
+  bool packed = false;
+  for (size_t i = 0; i < p.proj.size(); i++) {
+    Type *t = tc.strip(placeType(tc, B, p, i));
+    if (p.proj[i].k == Proj::Deref)
+      packed = false;
+    else if (p.proj[i].k == Proj::Field && t->k == TK::Struct && t->decl->attr("packed"))
+      packed = true;
+  }
+  Type *t = tc.strip(placeType(tc, B, p));
+  if (t->k == TK::Error || t->k == TK::Unsized)
+    return;
+  if (packed && tc.layout(t).align > 1)
+    d.error(s.loc, "E0355", "cannot borrow '" + placeName(tc, B, p) + "', which may be misaligned in a @packed struct")
+        .help("copy it into a variable first");
+}
+
 // Replaces inference variables by their solutions and settles which uses are
 // copies and which are moves.
 void Lowerer::finalize() {
@@ -377,8 +439,12 @@ void Lowerer::finalize() {
     if (o.k == Operand::Consume)
       o.k = tc.isCopy(placeType(tc, B, o.place)) ? Operand::Copy : Operand::Move;
   };
+  for (auto &l : B.locals)
+    checkStorage(l.ty, l.loc, l.name.empty()); // a variable's initializer is checked already
   for (auto &b : B.blocks) {
     for (auto &s : b.stmts) {
+      if (s.k == Inst::Assign && (s.rv.k == Rvalue::Ref || s.rv.k == Rvalue::RefRange))
+        checkAlignment(s);
       op(s.rv.a);
       op(s.rv.b);
       fix(s.rv.ty);
@@ -401,6 +467,8 @@ void Lowerer::finalize() {
         fix(s.callee.env.self);
         if (!P.checkBounds(s.callee.decl->generics, s.callee.env, s.callee.mod, s.loc))
           continue; // its body would only repeat the problem
+        if (s.callee.mod->isPrelude && !checkAllocation(s))
+          continue;
         size_t known = P.instances().size();
         s.callee.inst = P.instance({s.callee.decl, s.callee.mod, s.callee.impl, s.callee.env});
         if (P.instances().size() > known) {
@@ -531,8 +599,10 @@ void Lowerer::stmt(const Stmt &s) {
   case Stmt::ForIn:
     return forIn(s);
   case Stmt::Return:
-    if (inDefer_)
+    if (inDefer_) {
       d.error(s.loc, "E0403", "'return' is not allowed in deferred code");
+      return;
+    }
     return returnValue(s.e.get(), s.loc);
   case Stmt::Break: case Stmt::Continue: {
     bool brk = s.kind == Stmt::Break;
@@ -802,6 +872,7 @@ void Lowerer::deferStmt(const Stmt &s) {
   Action a;
   a.defer = &s;
   a.vars = vars_.size();
+  a.consts = env.consts;
   a.unsafeDepth = unsafe_;
   // Owned variables handed to the deferred call are only cleaned up if they
   // have not been moved elsewhere by then.
@@ -816,12 +887,12 @@ void Lowerer::deferStmt(const Stmt &s) {
       if (!flags_.count(v))
         flags_[v] = rawLocal(tc.boolT, s.loc);
       a.guards.push_back(v);
-      Rvalue r;
-      r.a = constant(Value::integer(1), tc.boolT);
-      r.ty = tc.boolT;
-      Place p;
-      p.local = flags_[v];
-      assign(p, r, s.loc);
+      Inst live{};
+      live.k = Inst::Live;
+      live.loc = arg.value->loc;
+      live.dest.local = v;
+      emit(std::move(live));
+      setFlag(flags_[v], s.loc);
     }
   scopes_.back().actions.push_back(std::move(a));
 }
@@ -912,7 +983,9 @@ void Lowerer::returnValue(const Expr *e, Loc l) {
   if (e) {
     push();
     Val v = exprTo(*e, ret, "return value");
-    if (e->kind == Expr::Call && e->a->kind == Expr::Path && e->a->path.size() == 1) {
+    Module *owner = nullptr;
+    if (e->kind == Expr::Call && e->a->kind == Expr::Path && e->a->path.size() == 1 &&
+        lookupVar(e->a->path[0].name) < 0 && !P.lookup(mod, e->a->path[0].name, owner, e->loc)) {
       if (e->a->path[0].name == "Ok")
         how = Exit::Ok;
       if (e->a->path[0].name == "Err")
@@ -1163,6 +1236,8 @@ Pat Lowerer::pattern(const Pattern &p, Type *type) {
   case Pattern::Ref:
     if (t->k != TK::Ptr)
       return wrong("a '&' pattern");
+    if (t->own == Own::Raw)
+      needUnsafe(p.loc, "dereferencing a raw pointer");
     r.k = Pat::Deref;
     r.subs.push_back(pattern(*p.subs[0], t->elem));
     return r;
@@ -1323,6 +1398,25 @@ void Lowerer::testPattern(const Pat &p, const Place &at, int fail) {
       testPattern(p.subs[i], at.with(Proj::Field, i), fail);
     return;
   case Pat::Deref:
+    if (Type *pt = tc.strip(p.ty); pt->nullable && pt->own != Own::Raw) { // null has no contents to match
+      int t = rawLocal(tc.boolT, p.loc), ok = newBlock();
+      Rvalue r;
+      r.k = Rvalue::Bin;
+      r.op = "==";
+      r.a.k = Operand::Copy;
+      r.a.place = at;
+      r.a.ty = p.ty;
+      r.b = constant(Value::of(Value::Null), p.ty);
+      r.ty = tc.boolT;
+      Place tp;
+      tp.local = t;
+      assign(tp, r, p.loc);
+      branch(copyOf(t), fail, ok, p.loc);
+      Term &x = B.blocks[cur_].term;
+      x.onNull = true;
+      x.place = at;
+      setBlock(ok);
+    }
     return testPattern(p.subs[0], at.with(Proj::Deref), fail);
   case Pat::Variant: {
     Type *t = tc.strip(p.ty);

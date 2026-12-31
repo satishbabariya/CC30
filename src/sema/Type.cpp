@@ -256,21 +256,52 @@ bool TypeCtx::isCopy(Type *t) {
 bool TypeCtx::needsFree(Type *t) {
   return anyPart(*this, t, [](Type *x) { return x->isPtrLike() && x->own == Own::Owned; });
 }
+// Borrows may also sit in memory that the value owns.
 bool TypeCtx::hasBorrow(Type *t) {
-  return anyPart(*this, t, [](Type *x) { return x->isPtrLike() && x->own == Own::Borrowed; });
-}
-bool TypeCtx::zeroable(Type *t) {
-  return !anyPart(*this, t, [&](Type *x) {
-    if (x->k == TK::Enum) {
-      complete(x);
-      return std::none_of(x->variants.begin(), x->variants.end(), [](VariantT &v) { return v.value == 0; });
-    }
-    return x->k == TK::Fn || x->k == TK::Infer || (x->k == TK::Ptr && !x->nullable) ||
-           (x->k == TK::Slice && x->own == Own::Owned);
+  return anyPart(*this, t, [&](Type *x) {
+    return x->isPtrLike() && (x->own == Own::Borrowed || (x->own == Own::Owned && hasBorrow(x->elem)));
   });
 }
+bool TypeCtx::stores(Type *t) {
+  return anyPart(*this, t, [&](Type *x) {
+    return x->isPtrLike() && ((x->own == Own::Borrowed && x->mut && hasBorrow(x->elem)) ||
+                              (x->own == Own::Owned && stores(x->elem)));
+  });
+}
+bool TypeCtx::zeroValid(Type *t) {
+  t = strip(t);
+  complete(t);
+  if (t->completing)
+    return true;
+  t->completing = true;
+  bool r = true;
+  switch (t->k) {
+  case TK::Fn: case TK::Infer: r = false; break;
+  case TK::Ptr: r = t->nullable || t->own == Own::Raw; break;
+  case TK::Array: r = zeroValid(t->elem); break;
+  case TK::Enum:
+    r = std::any_of(t->variants.begin(), t->variants.end(), [](VariantT &v) { return v.value == 0; });
+    break;
+  case TK::Struct:
+    for (auto &f : t->fields)
+      r = r && zeroValid(f.type);
+    break;
+  case TK::Union: // zero selects the first variant
+    r = !t->variants.empty();
+    if (r)
+      for (auto *p : t->variants[0].payload)
+        r = r && zeroValid(p);
+    break;
+  default: break;
+  }
+  t->completing = false;
+  return r;
+}
+bool TypeCtx::zeroable(Type *t) { return !needsFree(t) && zeroValid(t); }
 
-static uint64_t alignTo(uint64_t n, uint64_t a) { return (n + a - 1) / a * a; }
+// Sizes saturate just above kMaxSize; lowering reports types that reach it.
+static uint64_t capped(unsigned __int128 n) { return n > kMaxSize ? kMaxSize + 1 : (uint64_t)n; }
+static uint64_t alignTo(uint64_t n, uint64_t a) { return n > kMaxSize ? n : (n + a - 1) / a * a; }
 
 Layout TypeCtx::layout(Type *t) {
   t = strip(t);
@@ -280,7 +311,7 @@ Layout TypeCtx::layout(Type *t) {
       Layout f = layout(get(i));
       if (packed)
         f.align = 1;
-      l.size = alignTo(l.size, f.align) + f.size;
+      l.size = capped((unsigned __int128)alignTo(l.size, f.align) + f.size);
       l.align = std::max(l.align, f.align);
     }
     return l;
@@ -292,7 +323,7 @@ Layout TypeCtx::layout(Type *t) {
   case TK::Ptr: case TK::Fn: return {8, 8};
   case TK::Array: {
     Layout e = layout(t->elem);
-    return {e.size * t->count, e.align};
+    return {capped((unsigned __int128)e.size * t->count), e.align};
   }
   case TK::Enum: return layout(complete(t)->base);
   case TK::Struct: {
@@ -324,7 +355,7 @@ Layout TypeCtx::layout(Type *t) {
     }
     Layout l;
     l.align = std::max<uint64_t>(4, p.align);
-    l.size = alignTo(alignTo(4, p.align) + p.size, l.align);
+    l.size = capped(alignTo(capped((unsigned __int128)alignTo(4, p.align) + p.size), l.align));
     return l;
   }
   default: return {0, 1};

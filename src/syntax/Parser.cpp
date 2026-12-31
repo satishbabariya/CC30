@@ -70,6 +70,7 @@ private:
   // Closes a generic argument list, splitting '>>' when lists nest.
   void expectGt() {
     if (at(">>")) {
+      splits_.push_back({p_, t_[p_]});
       t_[p_].text = ">";
       t_[p_].loc.begin++;
       return;
@@ -81,13 +82,21 @@ private:
       fail(cur().loc, std::string("expected ") + what + ", found " + describe(cur()));
     return t_[p_++].text;
   }
+  // Bounds the recursion of the parser and of everything that walks its trees.
+  struct Nest {
+    Parser &p;
+    Nest(Parser &q) : p(q) {
+      if (p.depth_ >= 256)
+        p.fail(p.cur().loc, "this is nested too deeply");
+      p.depth_++;
+    }
+    ~Nest() { p.depth_--; }
+  };
+
   // Runs f; on a syntax error rewinds and returns false.
   bool attempt(const std::function<bool()> &f) {
     size_t save = p_;
-    std::map<size_t, Token> undo; // '>>' tokens may be split while guessing
-    for (size_t i = p_; i < t_.size() && i < p_ + 64; i++)
-      if (t_[i].is(">>"))
-        undo[i] = t_[i];
+    size_t splits = splits_.size(); // '>>' tokens may be split while guessing
     bool ok = false, ns = noStruct_, arm = inArm_;
     try {
       ok = f();
@@ -97,8 +106,8 @@ private:
       noStruct_ = ns;
       inArm_ = arm;
       p_ = save;
-      for (auto &u : undo)
-        t_[u.first] = u.second;
+      for (; splits_.size() > splits; splits_.pop_back())
+        t_[splits_.back().first] = splits_.back().second;
     }
     return ok;
   }
@@ -145,8 +154,9 @@ private:
       return;
     }
     if (atIdent("version") && (cur(1).kind == Tok::Float || cur(1).kind == Tok::Int)) {
-      while (!accept(";")) // RFC-0014 §3; recorded once separate compilation exists
+      while (!at(";") && cur().kind != Tok::End) // RFC-0014 §3; recorded once separate compilation exists
         p_++;
+      expect(";");
       return;
     }
     if (accept("import")) {
@@ -496,6 +506,7 @@ private:
   }
 
   TypeExprP type() {
+    Nest n(*this);
     Loc l = cur().loc;
     Quals q;
     bool constPointee = false;
@@ -628,6 +639,7 @@ private:
   }
 
   StmtP stmt() {
+    Nest n(*this);
     Loc l = cur().loc;
     auto done = [&](StmtP s) {
       s->loc = l.to(prevLoc());
@@ -760,6 +772,7 @@ private:
   }
 
   StmtP ifStmt() {
+    Nest n(*this);
     Loc l = cur().loc;
     expect("if");
     StmtP s;
@@ -879,6 +892,7 @@ private:
     return p;
   }
   PatternP pattern() {
+    Nest n(*this);
     Loc l = cur().loc;
     auto p = pattern1();
     if (!at("|"))
@@ -1014,10 +1028,12 @@ private:
 
   ExprP binary(int min) {
     auto a = unary();
-    for (;;) {
+    for (int n = 0;;) {
       int p = cur().kind == Tok::Punct ? prec(cur().text) : 0;
       if (!p || p <= min)
         return a;
+      if (++n > 1000) // each operator is one more level of the tree
+        fail(cur().loc, "this expression is too long");
       auto e = mke(Expr::Binary, a->loc);
       e->op = t_[p_++].text;
       e->a = std::move(a);
@@ -1043,6 +1059,7 @@ private:
   }
 
   ExprP unary() {
+    Nest n(*this);
     Loc l = cur().loc;
     auto wrap = [&](Expr::Kind k, const std::string &op) {
       auto e = mke(k, l);
@@ -1078,8 +1095,9 @@ private:
       p_++;
       return wrap(Expr::Move, "move");
     }
-    if (at("(")) {
+    if (at("(") && !notCast_.count(p_)) {
       TypeExprP t;
+      size_t open = p_;
       if (attempt([&] {
             p_++;
             t = type();
@@ -1092,6 +1110,7 @@ private:
         e->loc = l.to(prevLoc());
         return e;
       }
+      notCast_.insert(open); // inner parentheses would be tried again and again
     }
     return postfix(primary());
   }
@@ -1119,7 +1138,9 @@ private:
   }
 
   ExprP postfix(ExprP a) {
-    for (;;) {
+    for (int n = 0;;) {
+      if (++n > 1000)
+        fail(cur().loc, "this expression is too long");
       ExprP e;
       if (at("(")) {
         e = mke(Expr::Call, a->loc);
@@ -1316,7 +1337,7 @@ private:
             as.push_back(type());
           while (accept(","));
           expectGt();
-          if (!at("(") && !at("::") && !(at("{") && cur(1).is(".")))
+          if (!at("(") && !at("::") && !(at("{") && (cur(1).is(".") || (cur(1).is("}") && isTypeish(s.name)))))
             return false;
           s.args = std::move(as);
           return true;
@@ -1344,6 +1365,9 @@ private:
   Diag &d_;
   std::vector<Token> t_;
   size_t p_ = 0;
+  std::vector<std::pair<size_t, Token>> splits_;
+  std::set<size_t> notCast_; // '(' tokens already known not to start a cast
+  int depth_ = 0;
 };
 
 } // namespace

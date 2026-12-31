@@ -1,4 +1,5 @@
 // Compile-time execution (RFC-0016): a direct interpreter for MIR.
+#include "analysis/Analysis.h"
 #include "sema/Program.h"
 #include <cmath>
 #include <cstring>
@@ -84,7 +85,22 @@ bool foldBinary(TypeCtx &, const std::string &op, const Value &a, const Value &b
       trap = "division by zero";
       return false;
     }
+    if (op == "%" && b.i == -1 && mode == Overflow::Trap) { // traps like the matching division
+      __int128 lo, hi;
+      range(t, lo, hi);
+      if (a.i == lo) {
+        trap = "integer overflow";
+        return false;
+      }
+    }
     return fit(t, op == "/" ? a.i / b.i : a.i % b.i, mode, out, trap);
+  }
+  if (op == "*" && !t->isSigned) { // may not fit in a signed __int128
+    unsigned __int128 p = (unsigned __int128)a.i * (unsigned __int128)b.i;
+    __int128 lo, hi;
+    range(t, lo, hi);
+    out = Value::integer(p <= (unsigned __int128)hi ? (__int128)p : mode == Overflow::Saturate ? hi : wrap(t, (__int128)p));
+    return true;
   }
   return fit(t, op == "+" ? a.i + b.i : op == "-" ? a.i - b.i : a.i * b.i, mode, out, trap);
 }
@@ -149,6 +165,8 @@ bool foldCast(TypeCtx &tc, const Value &a, Type *from, Type *to, CastK k, Value 
   }
   if (to->k == TK::Float) {
     double v = a.k == Value::Float ? a.f : (double)a.i;
+    if (a.k != Value::Float && to->bits == 32)
+      v = (float)a.i; // rounding twice could give another result
     out = Value::real(to->bits == 32 ? (double)(float)v : v);
     return true;
   }
@@ -227,6 +245,13 @@ private:
       v = Value::str("");
     } else if (t->k == TK::Ptr) {
       v = Value::of(Value::Null);
+    } else if (t->k == TK::Slice) {
+      v = slice(nullptr, 0, 0);
+    } else if (t->k == TK::Union) {
+      v = Value::of(Value::Agg);
+      v.variant = 0;
+      for (auto *p : tc.complete(t)->variants[0].payload)
+        v.elems.push_back(zero(p));
     } else {
       v = Value::integer(0);
     }
@@ -257,6 +282,8 @@ private:
             fail(l, "E1609", "raw pointers are not available in compile-time code");
             return nullptr;
           }
+          if (v->k == Value::Undef || (t->k == TK::Slice && v->elems.size() != 3))
+            return undefined(l);
           scratch_.push_back(std::make_unique<Value>(t->k == TK::String ? Value::integer(v->s.size()) : v->elems.at(2)));
           v = scratch_.back().get();
           continue;
@@ -390,6 +417,8 @@ private:
         Value *v = place(f, q, l);
         if (!v)
           return false;
+        if (v->elems.size() != 3)
+          return undefined(l) != nullptr;
         out = slice(v->elems[0].ref, v->elems[1].i + a.i, b.i - a.i);
         return true;
       }
@@ -465,7 +494,7 @@ private:
       return fail(s.loc, "E1601", "cannot call non-comptime function '" + fn->decl->name + "' in comptime context");
     if (fn->lowering && !fn->lowered)
       return fail(s.loc, "E1605", "'" + fn->name + "' needs its own result to compile");
-    if (!P.lower(fn))
+    if (!P.lower(fn) || !P.analyze(*fn) || !step(s.loc))
       return false;
     Value out;
     if (!run(*fn, std::move(args), out, s.loc))
@@ -482,7 +511,7 @@ private:
       Block &b = f.b.blocks[bb];
       for (auto &s : b.stmts) {
         switch (s.k) {
-        case Inst::Dead:
+        case Inst::Dead: case Inst::Live:
           break;
         case Inst::Zero:
           f.locals[s.dest.local] = zero(f.b.locals[s.dest.local].ty);

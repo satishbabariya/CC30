@@ -64,7 +64,7 @@ public:
     }
     if (O.emit == CodeGenOptions::LLVMIR) {
       M.print(os, nullptr);
-      return true;
+      return written(os, out);
     }
     llvm::legacy::PassManager pm;
     auto ft = O.emit == CodeGenOptions::Asm ? llvm::CodeGenFileType::AssemblyFile : llvm::CodeGenFileType::ObjectFile;
@@ -73,10 +73,19 @@ public:
       return false;
     }
     pm.run(M);
-    return true;
+    return written(os, out);
   }
 
 private:
+  static bool written(llvm::raw_fd_ostream &os, const std::string &out) {
+    os.flush();
+    if (!os.has_error())
+      return true;
+    fprintf(stderr, "error: cannot write '%s': %s\n", out.c_str(), os.error().message().c_str());
+    os.clear_error();
+    return false;
+  }
+
   void optimize(llvm::TargetMachine &tm) {
     llvm::PassBuilder pb(&tm);
     llvm::LoopAnalysisManager lam;
@@ -392,7 +401,7 @@ private:
       Type *t = B->locals[i].ty;
       LV v = fn_->getArg(arg++);
       if (isMem(t))
-        copy({slots_[i], t, align(t)}, {v, t, align(t)});
+        copy({slots_[i], t, align(t)}, {v, t, Align(1)}); // may come from a packed struct
       else
         ir.CreateAlignedStore(v, slots_[i], align(t));
     }
@@ -456,7 +465,7 @@ private:
         if (t->k == TK::Slice || t->k == TK::String) {
           a.p = ir.CreateStructGEP(pair_, a.p, x.i);
           a.ty = x.i ? tc.usize : tc.ptr(t->k == TK::String ? tc.u8 : t->elem, Own::Raw, false, true);
-          a.a = Align(8);
+          a.a = std::min(a.a, Align(8));
         } else if (t->k == TK::RawUnion) {
           a.ty = tc.complete(t)->fields[x.i].type;
           a.a = std::min(a.a, align(a.ty));
@@ -777,19 +786,31 @@ private:
         continue;
       }
       char c = s.msg[++i];
+      if (c == '\1') { // the byte itself
+        f += c;
+        continue;
+      }
       const Operand &o = s.args[n++];
       Type *t = tc.strip(o.ty);
       LV v = value(o);
       if (t->k == TK::Enum)
         t = tc.strip(t->base);
       if (c == 's') {
+        // An explicit precision can only shorten the text.
+        size_t pct = f.rfind('%'), dot = f.find('.', pct);
+        uint64_t most = INT32_MAX;
+        if (dot != std::string::npos) {
+          most = std::min<uint64_t>(most, strtoull(f.c_str() + dot + 1, nullptr, 10));
+          f.erase(dot);
+        }
+        auto width = [&](LV n) { return ir.CreateTrunc(ir.CreateBinaryIntrinsic(llvm::Intrinsic::umin, n, ir.getInt64(most)), ir.getInt32Ty()); };
         f += ".*s";
         if (t->k == TK::Bool) {
           LV on = ir.CreateICmpNE(v, ir.getInt8(0));
-          args.push_back(ir.CreateSelect(on, ir.getInt32(4), ir.getInt32(5)));
+          args.push_back(width(ir.CreateSelect(on, ir.getInt64(4), ir.getInt64(5))));
           args.push_back(ir.CreateSelect(on, text("true"), text("false")));
         } else {
-          args.push_back(ir.CreateTrunc(ir.CreateExtractValue(v, 1), ir.getInt32Ty()));
+          args.push_back(width(ir.CreateExtractValue(v, 1)));
           args.push_back(ir.CreateExtractValue(v, 0));
         }
       } else if (t->k == TK::Float) {
@@ -864,7 +885,8 @@ private:
     }
     llvm::CallInst *ci;
     if (c.k == Callee::Fn) {
-      ci = ir.CreateCall(function(c.inst), args);
+      // By this declaration's own type: two modules may declare one C function differently.
+      ci = ir.CreateCall(fnType(params, ret, c.inst->decl->variadic), function(c.inst), args);
       extend(ci, params, ret);
     } else {
       Type *ft = tc.strip(c.ptr.ty);
@@ -879,7 +901,7 @@ private:
     switch (s.k) {
     case Inst::Assign: return assign(s);
     case Inst::Call: return call(s);
-    case Inst::Dead: return;
+    case Inst::Dead: case Inst::Live: return;
     case Inst::Zero: {
       Addr d = addr(s.dest);
       ir.CreateMemSet(d.p, ir.getInt8(0), tc.layout(d.ty).size, d.a);

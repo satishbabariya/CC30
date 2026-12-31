@@ -14,7 +14,7 @@ tests/fail  programs that must be rejected. `//~ E0401` on a line expects that
             error there, `//~^ E0401` on the line above. Several may share a
             line. Anything reported but not expected fails the test.
 """
-import os, re, subprocess, sys
+import os, re, signal, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,11 +35,23 @@ def directives(path):
     return d
 
 
+def run(cmd, timeout=60):
+    """subprocess.run, except that a timeout also kills the compiled program."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
 def run_test(c30c, path):
     main = os.path.join(path, "main.c30") if os.path.isdir(path) else path
     d = directives(main)
     for opt in ("-O0", "-O2"):
-        p = subprocess.run([c30c, d["mode"], main, opt, *d["flags"]], capture_output=True, text=True, timeout=60)
+        p = run([c30c, d["mode"], main, opt, *d["flags"]])
         want = "".join(l + "\n" for l in d["out"]).replace("$TEST", main)
         code = 134 if d["exit"] == "trap" else int(d["exit"])
         got = re.sub(r"\(\d+(\.\d+)?m?s\)", "(time)", p.stdout) if d["mode"] == "test" else p.stdout
@@ -60,11 +72,15 @@ def fail_test(c30c, path):
         for up, codes in re.findall(r"//~(\^*) ([^/]*)", line):
             want += [(n - len(up), c) for c in codes.split()]
     d = directives(main)
-    p = subprocess.run([c30c, "check", main, *d["flags"]], capture_output=True, text=True, timeout=60)
-    got = [(int(l), c) for c, l in
-           re.findall(r"^(?:error|warning)\[([\w-]+)\]: .*\n +--> [^\n]*?:(\d+):\d+$", p.stderr, re.M)]
-    if p.returncode not in (0, 1):
-        return f"exit status {p.returncode}\n{p.stderr}"
+    p = run([c30c, "check", main, *d["flags"]])
+    got = []
+    for severity, c, file, l in re.findall(r"^(error|warning)\[([\w-]+)\]: .*\n +--> ([^\n]*?):(\d+):\d+$", p.stderr, re.M):
+        # Codes starting with W or DEPR are warnings; anything out of place cannot match.
+        ok = file == main and (severity == "warning") == c.startswith(("W", "DEPR"))
+        got.append((int(l), c if ok else f"{severity} {c} in {file}"))
+    failing = any(not c.startswith(("W", "DEPR")) for _, c in want)
+    if p.returncode != int(failing):
+        return f"exit status {p.returncode}, expected {int(failing)}\n{p.stderr}"
     if sorted(want) != sorted(got) or not want:
         missing = sorted(set(want) - set(got))
         extra = sorted(set(got) - set(want))

@@ -1,0 +1,102 @@
+//! flags: -D SMALL=255
+//! out: 1 2
+//! out: a","b a
+//! out: 7 freed
+//! out: const 1
+//! out: cleanup
+//! out: null 5
+//! out: ab|tr|abcd
+//! out: [] 9
+//! out: 4 4
+//! out: 3 255
+//! out: 1 0
+//! out: true taken 1
+comptime u8 SMALL = 1;
+enum E : u8 { Bad }
+union U { A(i32), B }
+struct S { @owned i32*? p; i32 n; }
+@packed struct Tight { u8 pad; string s; Pair pair; }
+struct Pair { i64 a; i64 b; }
+struct Empty<T> {}
+
+fn tiny(comptime f64 x) -> i32 { return (i32)(x * 10000000.0); }
+fn first(comptime string a, comptime string b) -> string { return a; }
+
+fn eat(@owned i32* p) { printf("%d ", *p); free(p); }
+
+fn refill() -> Result<(), MemError> {
+    var p = alloc<i32>(1)?;
+    defer free(p);
+    *p = 7;
+    eat(p);
+    p = alloc<i32>(1)?; // the deferred free takes this one
+    printf("freed\n");
+    return Ok(());
+}
+
+fn constants() {
+    const n = 1;
+    defer printf("const %d\n", n);
+    const n = 2;
+}
+
+fn Fail() -> Result<i32, E> { return Err(E::Bad); }
+fn cleanup() -> Result<i32, E> {
+    defer_on_err printf("cleanup\n");
+    return Fail();
+}
+
+fn describe(@borrowed i32*? p) {
+    match p { &n => printf("%d\n", n), null => printf("null "), }
+}
+
+comptime fn zeroed() -> i32 {
+    var U[1] u;
+    var @borrowed array<i32>[1] s;
+    return match u[0] { U::A(n) => n + (i32)s[0].length + 9, U::B => 0 };
+}
+comptime i32 ZEROED = zeroed();
+
+@saturate comptime fn mul(u64 a, u64 b) -> u64 { return a * b; }
+comptime {
+    static_assert(mul(18446744073709551615, 18446744073709551615) == 18446744073709551615);
+    static_assert(18446744073709551616f64 == 18446744073709551616.0f64);
+}
+
+fn add(Pair p) -> i64 { return p.a + p.b; }
+
+fn owner() -> Result<(), MemError> {
+    let q = alloc<i32>(1)?;
+    defer_on_err free(q);
+    let s = alloc<S>(1)?;
+    *s = S { .p = q, .n = 1 };
+    printf("%s ", s->p != null);
+    free(replace(&mut s->p, null));
+    printf("taken %d\n", s->n);
+    let p = move(s->p);
+    free(p);
+    free(s);
+    return Ok(());
+}
+
+fn main() {
+    printf("%d %d\n", tiny(0.0000001), tiny(0.0000002));
+    printf("%s %s\n", first("a\",\"b", "c"), first("a", "b\",\"c"));
+    assert_ok(refill());
+    constants();
+    assert_err(cleanup());
+    let i32 five = 5;
+    describe(null);
+    describe(&five);
+    printf("%.2s|%.2s|%.9s\n", "abcd", true, "abcd");
+    printf("[] %d\n", ZEROED);
+    let t = Tight { .pad = 1, .s = "four", .pair = Pair { .a = 1, .b = 3 } };
+    printf("%zu %lld\n", t.s.length, add(t.pair));
+    let e = Empty<i32> {};
+    let i32[4] xs = [8, 16, 24, 32];
+    printf("%d %u\n", xs[0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+2] >> 3, SMALL);
+    let a = 1; let i32[1] one = [0];
+    printf("%s", "");
+    printf("%d %d\n", (i32)(a < xs[0] >> 1), (i32)("\x01s" == "x"));
+    assert_ok(owner());
+}

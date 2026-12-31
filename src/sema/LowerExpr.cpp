@@ -200,6 +200,9 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
       for (size_t i = r.fn.impl->generics.size(); i < r.fn.env.types.size(); i++)
         own.push_back(r.fn.env.types[i].second);
       explicitArgs(own, seg.args, seg.name);
+      if (!quiet && r.fn.impl->protocol.empty() && !r.fn.decl->exported && r.fn.mod != mod && !r.fn.mod->isPrelude)
+        d.error(e.loc, "E0602", "method '" + seg.name + "' is private to module '" + r.fn.mod->name + "'")
+            .help("mark it 'export' to use it from other modules");
       r.k = PathRes::Fn;
       return r;
     }
@@ -438,8 +441,16 @@ Lowerer::PlaceV Lowerer::sliceable(PlaceV b, bool forWrite, Loc l) {
   if (t->k != TK::Struct)
     return b;
   FnRef f;
-  if (!P.findMethod(b.ty, forWrite ? "as_mut_slice" : "as_slice", f))
+  const char *adapter = forWrite ? "as_mut_slice" : "as_slice";
+  if (!P.findMethod(b.ty, adapter, f))
     return b;
+  Type *ret = P.signature(f).ret;
+  if (f.decl->params.size() != 1 || f.decl->params[0].name != "self" || tc.strip(ret)->k != TK::Slice) {
+    d.error(l, "E0326", std::string("'") + adapter + "' must take only 'self' and return an array<T> to be used for indexing");
+    return {b.p, tc.error};
+  }
+  if (f.decl->isUnsafe)
+    needUnsafe(l, "calling an unsafe function");
   if (forWrite && !checkWritable(b, l, true))
     return {b.p, tc.error};
   Val self = refTo(b, forWrite, l);
@@ -451,7 +462,6 @@ Lowerer::PlaceV Lowerer::sliceable(PlaceV b, bool forWrite, Loc l) {
   i.callee.impl = f.impl;
   i.callee.env = f.env;
   i.args.push_back(self.op);
-  Type *ret = P.signature(f).ret;
   int id = temp(ret, l);
   i.dest.local = id;
   emit(std::move(i));
@@ -903,7 +913,7 @@ static bool isComparison(const std::string &op) {
 Lowerer::Val Lowerer::binary(const Expr &e, Type *want) {
   const std::string &op = e.op;
   if (op == "&&" || op == "||" ||
-      ((op == "==" || op == "!=") && (e.a->kind == Expr::Null || e.b->kind == Expr::Null)))
+      ((op == "==" || op == "!=") && (e.a->kind == Expr::Null) != (e.b->kind == Expr::Null)))
     return boolValue(e);
   bool shift = op == "<<" || op == ">>";
   Type *w = isComparison(op) ? nullptr : want;
@@ -1256,8 +1266,10 @@ Lowerer::Val Lowerer::tryExpr(const Expr &e) {
     d.error(e.loc, "E0702", "'?' needs a Result, found " + tc.str(v.ty));
     return errorVal();
   }
-  if (inDefer_)
+  if (inDefer_) {
     d.error(e.loc, "E0403", "'?' is not allowed in deferred code");
+    return errorVal();
+  }
   if (ret->k != TK::Union || ret->decl != P.resultDecl()) {
     d.error(e.loc, "E0702", "'?' can only be used in a function that returns Result");
     return errorVal();
@@ -1587,6 +1599,8 @@ Lowerer::Val Lowerer::formatted(const Expr &e, size_t from, Callee::Kind k) {
   size_t arg = from + 1;
   for (size_t i = 0; i < fmt.size(); i++) {
     if (fmt[i] != '%') {
+      if (fmt[i] == '\1') // a marker of our own, see below
+        inst.msg += '\1';
       inst.msg += fmt[i];
       continue;
     }
@@ -1612,7 +1626,10 @@ Lowerer::Val Lowerer::formatted(const Expr &e, size_t from, Callee::Kind k) {
       return unit;
     }
     const Expr &ae = *e.args[arg++].value;
-    Val v = pinned(expr(ae), ae.loc);
+    Val v = expr(ae);
+    if (v.op.k == Operand::Consume) // formatting only looks at the value
+      v.op.k = Operand::Copy;
+    v = pinned(v, ae.loc);
     Type *t = tc.strip(v.ty);
     if (t->k == TK::Infer && tc.unify(t, tc.i32))
       t = tc.i32;
@@ -1661,7 +1678,7 @@ void Lowerer::panicWith(std::string fmt, std::vector<Operand> args, Loc l) {
 static std::string escapePercent(const std::string &s) {
   std::string r;
   for (char c : s)
-    r += c == '%' ? std::string("%%") : std::string(1, c);
+    r += c == '%' || c == '\1' ? std::string(2, c) : std::string(1, c);
   return r;
 }
 
@@ -1736,17 +1753,15 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
       return unit;
     const Expr &ae = *e.args[0].value, &be = *e.args[1].value;
     bool swap = isLiteral(ae) && !isLiteral(be);
-    Val x = pinned(expr(swap ? be : ae), e.loc);
-    Val y = pinned(expr(swap ? ae : be, x.ty), e.loc);
-    if (swap)
-      std::swap(x, y);
     auto copy = [](Val v) {
       if (v.op.k == Operand::Consume)
         v.op.k = Operand::Copy;
       return v;
     };
-    x = copy(x);
-    y = copy(y);
+    Val x = copy(pinned(copy(expr(swap ? be : ae)), e.loc));
+    Val y = copy(pinned(copy(expr(swap ? ae : be, x.ty)), e.loc));
+    if (swap)
+      std::swap(x, y);
     Val c = binaryVals(n == "assert_eq" ? "==" : "!=", x, y, e.loc);
     if (tc.shallow(c.ty)->k == TK::Error)
       return unit;
@@ -1923,6 +1938,10 @@ Lowerer::Val Lowerer::expr1(const Expr &e, Type *want) {
       return errorVal();
     }
     Layout l = tc.layout(t);
+    if (l.size > kMaxSize) {
+      d.error(e.loc, "E0353", tc.str(t) + " is too large to exist in memory");
+      return errorVal();
+    }
     return constVal(Value::integer(e.kind == Expr::SizeOf ? l.size : l.align), tc.usize);
   }
   case Expr::Closure:

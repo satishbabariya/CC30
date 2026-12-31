@@ -32,9 +32,15 @@ to the language, so the RFC in question should be amended once it is confirmed.
   initializer. Fields, union payloads and statics must say it (RFC-0004).
 - Taking an owned value out of a borrow is an error. `replace(&mut place, v)`
   is the way to do it.
-- Freeing a pointer does not check that what it points to has released its own
-  contents. `free(list)` compiles even if `list->next` still owns a node. Every
-  other leak of a named value is an error.
+- `free(p)` is an error while something `p` points to may still own memory, and
+  so is overwriting an owned value behind a pointer or in an array.
+- Owning values that `replace` puts into the elements of a fixed array are not
+  tracked, so those can leak without an error.
+- `alloc<T>` is rejected if zeroed memory is not a valid `T`, for example when
+  `T` holds a pointer that cannot be null.
+- `Vec.push` leaks the new element if it fails for lack of memory. Its signature
+  in RFC-0009 has no way to hand the element back.
+- Fields of `@packed` structs that need alignment cannot be borrowed.
 
 **Statements**
 - `defer free(p)` is cancelled if `p` was moved before the scope ends.
@@ -57,6 +63,7 @@ to the language, so the RFC in question should be amended once it is confirmed.
 **Functions and modules**
 - `impl Type { ... }` without a protocol defines methods. Those not marked
   `export` are private to the module.
+- `(name)(x)` is a cast. Call a function held in a variable as `name(x)`.
 - Members of a module are reached with `::`, as in `config::port()`.
 - The body of a generic function is checked for each instance, so mistakes in
   one that is never used are not reported.

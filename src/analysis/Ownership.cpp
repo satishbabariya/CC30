@@ -2,6 +2,8 @@
 //   gone     it may be uninitialized or moved out
 //   owing    it may hold an @owned pointer that nobody has released
 //   nonnull  it is certainly not null
+//   blank    it certainly holds nothing that needs releasing: moved out, null,
+//            or fresh from alloc(). Unlike `owing`, also known behind pointers.
 #include "analysis/Analysis.h"
 #include <algorithm>
 #include <deque>
@@ -25,8 +27,16 @@ struct Reason {
 struct State {
   bool reached = false;
   std::map<Path, Reason> gone;
-  std::set<Path> owing, nonnull;
+  std::set<Path> owing, nonnull, blank;
 };
+
+// Is p inside one of the paths in `c`?
+bool covered(const std::set<Path> &c, const Path &p) {
+  for (size_t n = 1; n <= p.size(); n++)
+    if (c.count(Path(p.begin(), p.begin() + n)))
+      return true;
+  return false;
+}
 
 template <class C> void erasePrefix(C &c, const Path &p) {
   for (auto it = c.lower_bound(p); it != c.end();) {
@@ -98,6 +108,15 @@ private:
       } else {
         ++it;
       }
+    std::set<Path> both;
+    for (auto &p : a.blank)
+      if (covered(b.blank, p))
+        both.insert(p);
+    for (auto &p : b.blank)
+      if (covered(a.blank, p))
+        both.insert(p);
+    ch |= both != a.blank;
+    a.blank = std::move(both);
     return ch;
   }
 
@@ -142,6 +161,48 @@ private:
     } else {
       f(p);
     }
+  }
+
+  static Place unpath(const Path &q) {
+    Place p;
+    p.local = q[0];
+    for (size_t k = 1; k < q.size(); k++)
+      p.proj.push_back({(Proj::Kind)((q[k] >> 24) - 1), q[k] & 0xFFFFFF});
+    return p;
+  }
+
+  // The first part of a `t` at q that may still own something.
+  bool settled(State &s, const Path &q, Type *t, Path *where = nullptr) {
+    bool ok = true;
+    leaves(q, t, [&](Path p) {
+      if (ok && !covered(s.blank, p)) {
+        ok = false;
+        if (where)
+          *where = p;
+      }
+    });
+    return ok;
+  }
+
+  // Something is about to be stored at q: only its siblings stay blank.
+  void unblank(State &s, const Path &q) {
+    for (size_t n = 1; n < q.size(); n++) {
+      Path up(q.begin(), q.begin() + n);
+      if (!s.blank.erase(up))
+        continue;
+      Type *t = tc.strip(placeType(tc, B, unpath(up)));
+      if (t->k == TK::Struct)
+        for (size_t i = 0; i < tc.complete(t)->fields.size(); i++) {
+          up.push_back(code({Proj::Field, (int)i}));
+          s.blank.insert(up);
+          up.pop_back();
+        }
+      else if (t->k == TK::Ptr && q[n] == kDeref) {
+        up.push_back(kDeref);
+        s.blank.insert(up);
+      }
+    }
+    erasePrefix(s.blank, q);
   }
 
   std::string name(const Place &p) { return "'" + placeName(tc, B, p) + "'"; }
@@ -235,11 +296,13 @@ private:
     s.gone[q] = {isFree ? Reason::Freed : Reason::Moved, l};
     erasePrefix(s.owing, q);
     erasePrefix(s.nonnull, q);
+    erasePrefix(s.blank, q);
+    s.blank.insert(q);
   }
 
   // Facts about the parts of a value, relative to the value itself.
   struct Facts {
-    std::set<Path> owing, nonnull;
+    std::set<Path> owing, nonnull, blank;
   };
   static Path tail(const Path &p, size_t n) { return Path(p.begin() + n, p.end()); }
 
@@ -247,6 +310,8 @@ private:
   Facts facts(State &s, const Operand &o) {
     Facts f;
     if (o.k == Operand::Const) {
+      if (o.cv.k == Value::Null)
+        f.blank.insert(Path{});
       if (o.cv.k != Value::Null)
         leaves({}, o.ty, [&](Path q) { f.owing.insert(q); });
       if (o.cv.k == Value::Agg)
@@ -263,6 +328,11 @@ private:
     for (auto &n : s.nonnull)
       if (prefix(q, n))
         f.nonnull.insert(tail(n, q.size()));
+    for (auto &n : s.blank)
+      if (prefix(q, n))
+        f.blank.insert(tail(n, q.size()));
+      else if (prefix(n, q))
+        f.blank.insert(Path{});
     if (o.k == Operand::Move) {
       bool tracked = std::find(q.begin() + 1, q.end(), kDeref) == q.end();
       if (tracked) {
@@ -285,6 +355,7 @@ private:
     };
     add(into.owing, f.owing);
     add(into.nonnull, f.nonnull);
+    add(into.blank, f.blank);
   }
 
   void write(State &s, const Place &p, const Facts &f, Loc l) {
@@ -301,6 +372,11 @@ private:
         break;
       }
     }
+    bool behind = std::find(q.begin() + 1, q.end(), kDeref) != q.end();
+    if ((behind || !exact) && !unsafe_ && !settled(s, q, placeType(tc, B, p)))
+      if (auto *e = error(l, "E0417", "assigning to " + name(p) + " may leak the value it owns"))
+        e->help("take the old value out with 'replace(&mut place, new_value)'");
+    unblank(s, q);
     if (!exact)
       return;
     auto o = s.owing.lower_bound(q);
@@ -336,6 +412,7 @@ private:
     if (tracked)
       s.owing.insert(n.owing.begin(), n.owing.end());
     s.nonnull.insert(n.nonnull.begin(), n.nonnull.end());
+    s.blank.insert(n.blank.begin(), n.blank.end());
   }
 
   void assign(State &s, const Inst &i) {
@@ -397,6 +474,7 @@ private:
         Path q = path(r.place);
         for (auto it = s.nonnull.begin(); it != s.nonnull.end();)
           it = prefix(q, *it) && (*it).size() >= q.size() ? s.nonnull.erase(it) : std::next(it);
+        unblank(s, q);
       }
       break;
     }
@@ -432,6 +510,24 @@ private:
     }
   }
 
+  // free(p) releases p itself; what it points to must own nothing by then.
+  void checkContents(State &s, const Operand &a, Loc l) {
+    bool exact;
+    Path q = path(a.place, &exact), bad;
+    Type *t = tc.strip(a.ty);
+    if (!exact || t->k != TK::Ptr || unsafe_ || covered(s.blank, q))
+      return;
+    q.push_back(kDeref);
+    if (settled(s, q, t->elem, &bad))
+      return;
+    auto from = origin_.find(a.place.local);
+    Path shown = from == origin_.end() ? Path{a.place.local} : from->second;
+    size_t base = from == origin_.end() ? 1 : q.size() - 1;
+    shown.insert(shown.end(), bad.begin() + base, bad.end());
+    if (auto *e = error(l, "E0422", "this frees memory while " + name(unpath(shown)) + " may still own a value"))
+      e->help("move that value out and release it first");
+  }
+
   void dead(State &s, const Inst &i) {
     Path q = {i.dest.local};
     auto o = s.owing.lower_bound(q);
@@ -456,6 +552,7 @@ private:
     }
     erasePrefix(s.owing, q);
     erasePrefix(s.nonnull, q);
+    erasePrefix(s.blank, q);
     erasePrefix(s.gone, q);
     s.gone[q] = {Reason::Uninit, B.locals[i.dest.local].loc};
   }
@@ -467,7 +564,11 @@ private:
       switch (i.k) {
       case Inst::Assign: assign(s, i); break;
       case Inst::Dead: dead(s, i); break;
-      case Inst::Zero: erasePrefix(s.gone, {i.dest.local}); break;
+      case Inst::Zero:
+        erasePrefix(s.gone, {i.dest.local});
+        s.blank.insert({i.dest.local});
+        break;
+      case Inst::Live: checkPresent(s, i.dest, i.loc, true); break;
       case Inst::Assert: read(s, i.args[0], i.loc); break;
       case Inst::Call: {
         auto &c = i.callee;
@@ -476,6 +577,8 @@ private:
         if (c.k == Callee::Pointer)
           read(s, c.ptr, i.loc);
         for (auto &a : i.args) {
+          if (isFree && a.k == Operand::Move)
+            checkContents(s, a, i.loc);
           read(s, a, i.loc, isFree);
           if (isFree && a.k == Operand::Move)
             if (auto from = origin_.find(a.place.local); from != origin_.end())
@@ -484,6 +587,8 @@ private:
         }
         Facts f;
         leaves({}, B.locals[i.dest.local].ty, [&](Path q) { f.owing.insert(q); });
+        if (c.k == Callee::Fn && c.mod->isPrelude && !c.env.self && c.decl->name == "alloc")
+          f.blank.insert({code({Proj::Downcast, 0}), code({Proj::Field, 0}), kDeref});
         write(s, i.dest, f, i.loc);
         break;
       }
@@ -502,11 +607,18 @@ private:
       if (exact && t.onNull) {
         erasePrefix(s.owing, q); // null owns nothing
         erasePrefix(s.nonnull, q);
+        s.blank.insert(q);
         y.nonnull.insert(q);
       }
       if (exact && t.onFlag) {
         s.gone.erase(q);
-        erasePrefix(y.owing, q);
+        // The flag is only cleared by moving the whole variable. If parts were
+        // put back since, they still count.
+        bool refilled = false;
+        for (auto &g : y.gone)
+          refilled |= g.first.size() > q.size() && prefix(q, g.first) && g.first[q.size()] != kDeref;
+        if (!refilled || y.gone.count(q))
+          erasePrefix(y.owing, q);
       }
       out(t.t, std::move(s));
       out(t.f, std::move(y));

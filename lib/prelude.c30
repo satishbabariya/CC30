@@ -229,7 +229,7 @@ impl<T> Vec<T> {
     // Releases the buffer. Elements that own memory must be popped first.
     export fn drop(Self self) {
         assert(!needs_free<T>() || self.length == 0, "dropping a Vec whose elements still own memory");
-        free(self.ptr);
+        unsafe { free(self.ptr); } // checked above: there is nothing left inside
     }
 }
 

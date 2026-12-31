@@ -54,7 +54,7 @@ struct Checker {
     if (t->k == TK::Struct)
       for (auto &f : t->fields)
         r.push_back(f.type);
-    if (t->k == TK::Ptr)
+    if (t->k == TK::Ptr && variant == 0) // variant 1 is null
       r.push_back(t->elem);
     return r;
   }
@@ -74,7 +74,7 @@ struct Checker {
       ok = h.variant == variant;
       n = h.subs;
     } else {
-      ok = h.k == Pat::Struct || h.k == Pat::Deref;
+      ok = h.k == Pat::Null ? variant == 1 : h.k == Pat::Struct || (h.k == Pat::Deref && variant == 0);
       n = h.subs;
     }
     n.insert(n.end(), r.begin() + 1, r.end());
@@ -113,7 +113,7 @@ struct Checker {
         domain(t, a, b);
         s = lo == a && hi == b ? "_" : lo == hi ? show(lo) : show(lo) + ".." + show(hi);
       } else if (t->k == TK::Ptr) {
-        s = "&" + sub[0];
+        s = variant ? "null" : "&" + sub[0];
       } else if (t->k == TK::Struct) {
         s = t->decl->name + " { " + join() + " }";
       } else {
@@ -166,6 +166,8 @@ struct Checker {
     bool structured = q[0].k == Pat::Struct || q[0].k == Pat::Deref;
     for (auto &r : rows)
       structured |= r[0].k == Pat::Struct || r[0].k == Pat::Deref;
+    if (structured && t->k == TK::Ptr && t->nullable && t->own != Own::Raw && tryCtor(rows, q, 1, 0, 0, w))
+      return true;
     if (structured)
       return tryCtor(rows, q, 0, 0, 0, w);
     // Strings, floats, pointers: an open domain, so only wildcards cover it.

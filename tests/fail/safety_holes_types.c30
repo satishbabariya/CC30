@@ -1,0 +1,21 @@
+@aligned(3) struct Three { u8 x; } //~ E0356
+struct Grow<T> { Grow<Option<T>> next; } //~ E0317
+fn use_grow(Grow<i32> g) {}
+struct Num<T: Numeric> { T value; }
+fn bad_bound() { let n = Num { .value = "bad" }; } //~ E0502
+fn good_bound() { let n = Num { .value = 1 }; }
+protocol Mark {}
+struct Box<T> { T value; }
+impl<T: Numeric> Mark for Box<T> {}
+fn require<T: Mark>(T x) {}
+fn f() { require(Box<string> { .value = "bad" }); require(Box<i32> { .value = 1 }); } //~ E0502
+comptime fn dangling() -> @borrowed i32* { var i32 a = 42; return &a; } //~ E0406
+comptime i32 X = *dangling();
+comptime fn unset() -> usize { var @borrowed array<i32> s; return s.length; } //~ E0418
+comptime usize Y = unset();
+comptime fn twice(i32 n) -> i32 { if (n == 0) return 0; return twice(n - 1) + twice(n - 1); } //~ E1603
+comptime i32 Z = twice(60);
+comptime fn rem(i32 a, i32 b) -> i32 { return a % b; } //~ E1613
+comptime i32 W = rem(i32::MIN, -1);
+export fn printf_() {}
+export fn write() {} //~ E0610

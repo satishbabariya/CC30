@@ -41,3 +41,7 @@ fn reassigned(@borrowed i32*? a, @borrowed i32*? b) -> i32 {
     p = b;
     return *p; //~ E0405
 }
+
+fn null_with_null() { while (null != null) {} } //~ E0333
+fn return_in_defer() { defer { return; } } //~ E0403
+fn try_in_defer() -> Result<(), MemError> { var p = alloc<i32>(1)?; defer p = alloc<i32>(1)?; free(p); return Ok(()); } //~ E0403

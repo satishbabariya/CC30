@@ -1,3 +1,8 @@
 module other;
 fn hidden() {}
 export fn visible() {}
+export struct S { i32 x; }
+impl S {
+    fn secret() -> i32 { return 1; }
+    export fn open() -> i32 { return 2; }
+}

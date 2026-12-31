@@ -1,5 +1,4 @@
 // c30c: command line driver (RFC-0021 §4).
-#include "analysis/Analysis.h"
 #include "codegen/CodeGen.h"
 #include "sema/Program.h"
 #include <chrono>
@@ -104,7 +103,7 @@ static int runTests(Program &p, const std::string &exe, const std::string &filte
 }
 
 int main(int argc, char **argv) {
-  std::vector<std::string> files, link;
+  std::vector<std::string> files, inputs, link;
   std::string out, root, stdlib, filter, mode = "compile", emit = "obj";
   CodeGenOptions cg;
   Options opt;
@@ -152,8 +151,8 @@ int main(int argc, char **argv) {
     else if (starts("--comptime-recursion-limit=")) opt.recursionLimit = strtoul(val().c_str(), nullptr, 10);
     else if (starts("--comptime-iteration-limit=")) opt.iterationLimit = strtoull(val().c_str(), nullptr, 10);
     else if (a[0] == '-') return usage("unknown option '" + a + "'");
-    else if (fs::path(a).extension() == ".o" || fs::path(a).extension() == ".a" || fs::path(a).extension() == ".so")
-      link.insert(link.begin(), a);
+    else if (fs::path(a).extension() == ".o" || fs::path(a).extension() == ".c30o" || fs::path(a).extension() == ".a" || fs::path(a).extension() == ".so")
+      inputs.push_back(a); // archives resolve in the order given
     else files.push_back(a);
   }
   if (files.empty())
@@ -185,10 +184,7 @@ int main(int argc, char **argv) {
     prog.check();
     // The checks below assume well-typed code.
     for (auto &f : prog.instances())
-      if (!f->failed && f->decl->body) {
-        checkOwnership(prog, *f);
-        checkBorrows(prog, *f);
-      }
+      prog.analyze(*f);
   }
   bool needMain = (mode == "run") || (mode == "compile" && emit == "obj" && !objOnly);
   if (ok && !diag.errors() && needMain && !opt.freestanding && !prog.mainFn()) {
@@ -234,7 +230,8 @@ int main(int argc, char **argv) {
   int rc = 1;
   if (generate(prog, cg, obj)) {
     const char *cc = getenv("CC");
-    std::vector<std::string> cmd = {cc && *cc ? cc : "cc", obj, "-o", exe};
+    std::vector<std::string> cmd = {cc && *cc ? cc : "cc", "-o", exe, obj};
+    cmd.insert(cmd.end(), inputs.begin(), inputs.end());
     cmd.insert(cmd.end(), link.begin(), link.end());
     if (opt.freestanding)
       cmd.insert(cmd.end(), {"-nostdlib", "-static"});

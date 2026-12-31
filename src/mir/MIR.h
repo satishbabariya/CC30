@@ -112,7 +112,7 @@ struct Callee {
 };
 
 struct Inst {
-  enum Kind : uint8_t { Assign, Call, Dead, Assert, Zero } k;
+  enum Kind : uint8_t { Assign, Call, Dead, Assert, Zero, Live /* dest must hold a value */ } k;
   Loc loc;
   bool isUnsafe = false;
   Place dest;
