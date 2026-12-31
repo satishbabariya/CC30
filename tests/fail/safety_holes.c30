@@ -49,6 +49,10 @@ fn free_with_contents(@owned S* s) { free(s); } //~ E0422
 fn freed_before_defer(@owned i32* p) { free(p); defer free(p); } //~ E0420
 fn two_scopes(@owned i32* p) { { defer free(p); } { defer free(p); } } //~ E0420
 fn defer_in_loop(@owned i32* p) { for (var i32 i = 0; i < 2; i++) { defer free(p); } } //~ E0420 E0422
+fn defer_and_loop(@owned i32* p) { defer free(p); for (var i32 i = 0; i < 2; i++) { defer free(p); } } //~ E0420
+fn maybe_freed(bool c, @owned i32* p) { if (c) free(p); defer free(p); } //~ E0420
+fn never_set() { var @owned i32* p; defer free(p); } //~ E0418
+fn freed_after_defer(bool c, @owned i32* p) { defer free(p); if (c) free(p); } // fine
 
 fn raw_pattern(@raw i32* p) -> i32 { return match p { &n => n }; } //~ E0801
 
