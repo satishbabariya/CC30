@@ -77,6 +77,9 @@ public:
   // Fills in the fields/variants/base of a nominal type; set by Program.
   std::function<void(Type *)> completer;
 
+  // What @aligned(n) asks for, or 0 when it is not valid.
+  static uint64_t alignment(const Attr &a);
+
   Type *prim(const std::string &name) const; // null when unknown
   Type *ptr(Type *elem, Own own, bool mut, bool nullable);
   Type *slice(Type *elem, Own own, bool mut);

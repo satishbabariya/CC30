@@ -889,15 +889,12 @@ void Program::checkDecl(Module *m, Decl *d) {
     if (d->kind == Decl::Enum && !d->type)
       diag.warn(d->nameLoc, "W0301", "enum '" + d->name + "' does not specify its underlying type; using i32")
           .help("RFC-0003 §8 requires one: 'enum " + d->name + " : u8 { ... }'");
+    if (auto *a = d->attr("aligned"); a && !TypeCtx::alignment(*a))
+      diag.error(a->loc, "E0356", "@aligned needs a power of two, at most 65536");
     if (d->generics.empty()) {
       Type *t = nominalType(d, m, {}, {m, nullptr, PtrDefault::Raw, false}, d->loc);
       if (t->isNominal())
         tc.complete(t);
-      if (auto *a = d->attr("aligned")) {
-        uint64_t n = a->args.size() == 1 && a->args[0].value->kind == Expr::Int ? a->args[0].value->ival : 0;
-        if (!n || (n & (n - 1)) || n > 65536)
-          diag.error(a->loc, "E0356", "@aligned needs a power of two, at most 65536");
-      }
     }
     break;
   case Decl::Const:

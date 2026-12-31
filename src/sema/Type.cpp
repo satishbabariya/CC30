@@ -303,6 +303,11 @@ bool TypeCtx::zeroable(Type *t) { return !needsFree(t) && zeroValid(t); }
 static uint64_t capped(unsigned __int128 n) { return n > kMaxSize ? kMaxSize + 1 : (uint64_t)n; }
 static uint64_t alignTo(uint64_t n, uint64_t a) { return n > kMaxSize ? n : (n + a - 1) / a * a; }
 
+uint64_t TypeCtx::alignment(const Attr &a) {
+  uint64_t n = a.args.size() == 1 && a.args[0].value->kind == Expr::Int ? a.args[0].value->ival : 0;
+  return (n & (n - 1)) || n > 65536 ? 0 : n;
+}
+
 Layout TypeCtx::layout(Type *t) {
   t = strip(t);
   auto seq = [&](auto &items, auto get, bool packed) {
@@ -330,8 +335,7 @@ Layout TypeCtx::layout(Type *t) {
     complete(t);
     Layout l = seq(t->fields, [](FieldT &f) { return f.type; }, t->decl->attr("packed"));
     if (auto *a = t->decl->attr("aligned"))
-      if (!a->args.empty() && a->args[0].value->kind == Expr::Int)
-        l.align = std::max<uint64_t>(l.align, a->args[0].value->ival);
+      l.align = std::max(l.align, alignment(*a));
     l.size = alignTo(l.size, l.align);
     return l;
   }

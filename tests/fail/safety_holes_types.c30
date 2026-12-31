@@ -1,4 +1,5 @@
 @aligned(3) struct Three { u8 x; } //~ E0356
+@aligned(18446744073709551615) struct Wrapping<T> { T a; u8 b; } //~ E0356
 struct Grow<T> { Grow<Option<T>> next; } //~ E0317
 fn use_grow(Grow<i32> g) {}
 struct Num<T: Numeric> { T value; }
