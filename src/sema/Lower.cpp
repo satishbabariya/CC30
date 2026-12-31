@@ -263,6 +263,16 @@ int Lowerer::lookupVar(const std::string &n) const {
   return -1;
 }
 
+// Safe code relies on what the prelude's structs promise (a Vec's length never
+// exceeds its buffer), so only the prelude itself may touch their fields.
+bool Lowerer::fieldsVisible(Type *t, Loc l) {
+  if (!t->mod || !t->mod->isPrelude || mod->isPrelude)
+    return true;
+  d.error(l, "E0602", "the fields of '" + t->decl->name + "' are private to the standard library")
+      .help("use its methods instead");
+  return false;
+}
+
 void Lowerer::needUnsafe(Loc l, const std::string &what) {
   if (!inUnsafe())
     d.error(l, "E0801", what + " requires 'unsafe'").help("wrap the operation in 'unsafe { ... }'");
@@ -1321,6 +1331,7 @@ Pat Lowerer::pattern(const Pattern &p, Type *type) {
   case Pattern::Struct: {
     if (t->k != TK::Struct || t->decl->name != p.path.back())
       return wrong("struct pattern '" + p.path.back() + "'");
+    fieldsVisible(t, p.loc);
     r.k = Pat::Struct;
     std::vector<bool> seen(t->fields.size());
     for (auto &f : t->fields) {

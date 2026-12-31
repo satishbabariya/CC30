@@ -117,6 +117,7 @@ private:
   int lookupVar(const std::string &n) const;
   bool inUnsafe() const { return unsafe_ > 0; }
   void needUnsafe(Loc l, const std::string &what);
+  bool fieldsVisible(Type *t, Loc l);
   void setFlag(int flag, Loc l);
   void checkStorage(Type *t, Loc l, bool bounds = true);
   bool checkAllocation(const mir::Inst &s);
