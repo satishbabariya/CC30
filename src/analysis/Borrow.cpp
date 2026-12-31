@@ -181,7 +181,16 @@ private:
       storeBehind(s, s[v], l, loc);
   }
   // Something carrying `l` was written into memory reached through `via`.
-  void storeBehind(std::map<int, Loans> &s, const Loans &via, const Loans &l, Loc loc) {
+  // `own` are loans that may have been written there too, but only where the
+  // types allow it: a call can store an argument behind itself.
+  void storeBehind(std::map<int, Loans> &s, const Loans &via, const Loans &l, Loc loc, const Loans &own = {}) {
+    auto stored = [&](Type *into) {
+      Loans r = l;
+      for (int y : own)
+        if (loans_[y].param || tc.canPointInto(into, placeType(tc, B, loans_[y].place, loans_[y].place.proj.size())))
+          r.insert(y);
+      return r;
+    };
     // `via` may lead to a variable that holds further mutable borrows, whose
     // targets are then within reach as well.
     std::vector<int> work(via.begin(), via.end());
@@ -196,13 +205,15 @@ private:
         if ((loans_[y].param || loans_[y].mut) && seen.insert(y).second)
           work.push_back(y);
     }
-    for (int v : targets)
-      s[v].insert(l.begin(), l.end());
+    for (int v : targets) {
+      Loans add = stored(B.locals[v].ty);
+      s[v].insert(add.begin(), add.end());
+    }
     for (int x : work) {
       Loan &t = loans_[x];
       if (!t.param || !tc.stores(B.locals[t.place.local].ty))
         continue;
-      for (int y : l)
+      for (int y : stored(B.locals[t.place.local].ty))
         if (!loans_[y].param && !route(loans_[y].place).foreign && report_ && !unsafe_)
           P.diag.error(loc, "E0406", "borrow of '" + rootName(loans_[y].place) + "' escapes through a parameter")
               .note(loans_[y].loc, "borrowed here")
@@ -380,9 +391,18 @@ private:
         }
         // A callee may store what it was given behind any mutable borrow
         // whose target can hold borrows.
-        for (auto &o : x.args) {
-          if (o.k != Operand::Const && tc.stores(o.ty))
-            storeBehind(s, s[o.place.local], l, x.loc);
+        std::vector<Loans> given;
+        for (auto &o : x.args)
+          given.push_back(held(s, o));
+        for (size_t n = 0; n < x.args.size(); n++) {
+          auto &o = x.args[n];
+          if (o.k == Operand::Const || !tc.stores(o.ty))
+            continue;
+          Loans others;
+          for (size_t m = 0; m < given.size(); m++)
+            if (m != n)
+              others.insert(given[m].begin(), given[m].end());
+          storeBehind(s, s[o.place.local], others, x.loc, given[n]);
         }
         access(s, post, x.dest, Access::Write, x.loc, b, i + 1);
         store(s, x.dest, l, x.loc); // the result may borrow from any argument

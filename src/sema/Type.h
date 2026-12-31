@@ -107,6 +107,8 @@ public:
   bool hasBorrow(Type *t); // does it contain borrowed pointers?
   bool zeroValid(Type *t); // is all-zero a valid value?
   bool zeroable(Type *t);  // ... that also owns nothing?
+  // Can memory of type `to` hold a borrow of something inside a `from`?
+  bool canPointInto(Type *to, Type *from);
   bool stores(Type *t);    // can a borrow be stored through a value of this type?
   Layout layout(Type *t);
   Type *strip(Type *t); // Alias -> underlying type

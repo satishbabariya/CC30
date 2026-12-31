@@ -268,6 +268,37 @@ bool TypeCtx::stores(Type *t) {
                               (x->own == Own::Owned && stores(x->elem)));
   });
 }
+// Adds the types found inside t, following owned pointers and, when `borrows`
+// is set, borrowed ones. `pointees` receives what those pointers lead to.
+static void collect(TypeCtx &c, Type *t, bool borrows, std::set<Type *> &seen, std::set<Type *> *pointees) {
+  t = c.strip(t);
+  if (!seen.insert(t).second)
+    return;
+  if (t->isPtrLike()) {
+    if (t->own == Own::Owned || (borrows && t->own == Own::Borrowed)) {
+      if (pointees)
+        pointees->insert(c.strip(t->elem));
+      collect(c, t->elem, borrows, seen, pointees);
+    }
+    return;
+  }
+  if (t->k == TK::Array)
+    return collect(c, t->elem, borrows, seen, pointees);
+  if (!t->isNominal())
+    return;
+  c.complete(t);
+  for (auto &f : t->fields)
+    collect(c, f.type, borrows, seen, pointees);
+  for (auto &v : t->variants)
+    for (auto *p : v.payload)
+      collect(c, p, borrows, seen, pointees);
+}
+bool TypeCtx::canPointInto(Type *to, Type *from) {
+  std::set<Type *> seen, pointees, inside;
+  collect(*this, to, true, seen, &pointees);
+  collect(*this, from, false, inside, nullptr);
+  return std::any_of(pointees.begin(), pointees.end(), [&](Type *t) { return inside.count(t) || t->k == TK::Infer; });
+}
 bool TypeCtx::zeroValid(Type *t) {
   t = strip(t);
   complete(t);

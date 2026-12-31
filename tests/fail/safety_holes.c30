@@ -27,6 +27,26 @@ fn through_a_struct_argument() {
     }
     printf("%d\n", *r.r);
 }
+fn put_deep(@mut @borrowed H* h, @borrowed i32* x) { h->v->r = x; }
+fn through_a_borrowed_struct() {
+    let i32 a = 1;
+    var r = R { .r = &a };
+    {
+        let i32 b = 2;
+        var h = H { .v = &mut r };
+        put_deep(&mut h, &b); //~ E0406
+    }
+    printf("%d\n", *r.r);
+}
+struct Inner { @mut @borrowed R* v; i32 own; }
+fn points_at_itself(@mut @borrowed Inner* h) { h->v->r = &h->own; }
+fn through_its_own_argument() {
+    let i32 a = 1;
+    var r = R { .r = &a };
+    { var h = Inner { .v = &mut r, .own = 5 }; points_at_itself(&mut h); } //~ E0406
+    printf("%d\n", *r.r);
+}
+fn escapes_from_itself(@mut @borrowed R* p) { var h = Inner { .v = p, .own = 5 }; points_at_itself(&mut h); } //~ E0406
 fn escapes_through_a_struct(H h) { let i32 b = 2; put(h, &b); } //~ E0406
 
 fn in_the_heap() -> Result<(), MemError> {

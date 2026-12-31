@@ -1,0 +1,18 @@
+//! out: 2
+// `h` ends before `r` is used. That is fine: `put` cannot store a pointer to
+// `h` in `r`, which only holds pointers to i32.
+struct R { @borrowed i32* r; }
+struct H { @mut @borrowed R* v; }
+
+fn put(@mut @borrowed H* h, @borrowed i32* x) { h->v->r = x; }
+
+fn main() {
+    let i32 a = 1;
+    let i32 b = 2;
+    var r = R { .r = &a };
+    {
+        var h = H { .v = &mut r };
+        put(&mut h, &b);
+    }
+    printf("%d\n", *r.r);
+}
