@@ -83,8 +83,10 @@ void Diag::flush() {
         s += "    = " + n.kind + ": " + n.text + "\n";
       }
     }
-    if (seen_.insert(s).second)
-      fprintf(stderr, "%s\n", s.c_str());
+    if (!seen_.insert(s).second)
+      continue; // the same mistake seen from several generic instances
+    printed_ += r->isError;
+    fprintf(stderr, "%s\n", s.c_str());
   }
   pending_.clear();
 }

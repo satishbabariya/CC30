@@ -198,7 +198,8 @@ int main(int argc, char **argv) {
   }
   diag.flush();
   if (diag.errors()) {
-    fprintf(stderr, "%u error%s\n", diag.errors(), diag.errors() == 1 ? "" : "s");
+    unsigned n = diag.printedErrors();
+    fprintf(stderr, "%u error%s\n", n, n == 1 ? "" : "s");
     return 1;
   }
   if (!ok)

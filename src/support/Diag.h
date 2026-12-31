@@ -62,13 +62,14 @@ public:
   // (each instance of a generic function repeats the errors in its body).
   void flush();
   unsigned errors() const { return errors_; }
+  unsigned printedErrors() const { return printed_; }
 
 private:
   void snippet(std::string &out, Loc l, const std::string &label, char mark) const;
   std::vector<std::unique_ptr<SourceFile>> files_;
   std::vector<std::unique_ptr<DiagRecord>> pending_;
   std::set<std::string> seen_;
-  unsigned errors_ = 0;
+  unsigned errors_ = 0, printed_ = 0;
 };
 
 } // namespace c30

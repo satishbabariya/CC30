@@ -197,10 +197,28 @@ private:
       fn->addFnAttr(llvm::Attribute::NoInline);
     if (f->decl->attr("inline"))
       fn->addFnAttr(llvm::Attribute::InlineHint);
+    extend(fn, f->params, f->ret);
     slot = fn;
     if (f->decl->body)
       queue_.push_back(f);
     return fn;
+  }
+
+  // The C ABI widens small integers in registers. `F` is a function or a call.
+  template <class F> void extend(F *f, const std::vector<Type *> &params, Type *ret) {
+    auto attr = [&](Type *t) {
+      t = tc.strip(t);
+      if (t->k == TK::Enum)
+        t = tc.strip(tc.complete(t)->base);
+      return t->k == TK::Bool || (t->k == TK::Int && t->bits < 32)
+                 ? (t->k == TK::Int && t->isSigned ? llvm::Attribute::SExt : llvm::Attribute::ZExt)
+                 : llvm::Attribute::None;
+    };
+    for (size_t i = 0; i < params.size(); i++)
+      if (auto a = attr(params[i]); a != llvm::Attribute::None)
+        f->addParamAttr(i + isMem(ret), a);
+    if (auto a = attr(ret); a != llvm::Attribute::None)
+      f->addRetAttr(a);
   }
 
   llvm::FunctionCallee libc(const char *name, LT ret, std::vector<LT> ps, bool va = false) {
@@ -271,8 +289,13 @@ private:
         ts.push_back(f.type);
       return seq(v.elems, ts, t->decl->attr("packed"), 0, tc.layout(t).size, {});
     }
-    case TK::Union:
-      return seq(v.elems, tc.complete(t)->variants[v.variant].payload, false, 4, tc.layout(t).size, {ir.getInt32(v.variant)});
+    case TK::Union: {
+      std::vector<llvm::Constant *> head = {ir.getInt32(v.variant)};
+      uint64_t start = payloadOffset(t);
+      if (start > 4)
+        head.push_back(pad(start - 4));
+      return seq(v.elems, t->variants[v.variant].payload, false, start, tc.layout(t).size, head);
+    }
     case TK::RawUnion:
       return seq(v.elems, {tc.complete(t)->fields[v.variant].type}, false, 0, tc.layout(t).size, {});
     default:
@@ -825,7 +848,15 @@ private:
     for (size_t i = 0; i < s.args.size(); i++) {
       Type *t = s.args[i].ty;
       if (!isMem(t)) {
-        args.push_back(value(s.args[i]));
+        LV v = value(s.args[i]);
+        if (c.k == Callee::Fn && i >= params.size()) { // C's default promotions
+          Type *u = tc.strip(t);
+          if (u->k == TK::Float)
+            v = ir.CreateFPExt(v, ir.getDoubleTy());
+          else if (v->getType()->isIntegerTy() && v->getType()->getIntegerBitWidth() < 32)
+            v = ir.CreateIntCast(v, ir.getInt32Ty(), u->k == TK::Int && u->isSigned);
+        }
+        args.push_back(v);
         continue;
       }
       // The callee copies aggregates on entry, so passing the address is safe.
@@ -834,9 +865,11 @@ private:
     llvm::CallInst *ci;
     if (c.k == Callee::Fn) {
       ci = ir.CreateCall(function(c.inst), args);
+      extend(ci, params, ret);
     } else {
       Type *ft = tc.strip(c.ptr.ty);
       ci = ir.CreateCall(fnType(ft->args, ft->elem, false), value(c.ptr), args);
+      extend(ci, ft->args, ret);
     }
     if (!isMem(ret) && !isVoid(ret))
       ir.CreateAlignedStore(ci, d.p, d.a);

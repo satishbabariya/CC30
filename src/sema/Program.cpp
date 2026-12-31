@@ -245,6 +245,10 @@ Type *Program::nominalType(Decl *d, Module *m, const std::vector<TypeExprP> &arg
   // their definition throughout the RFCs.
   if (t->k == TK::Alias) {
     Type *b = tc.complete(t)->base;
+    if (!b) { // still being resolved
+      diag.error(loc, "E0351", "type '" + d->name + "' is defined in terms of itself").help("use a struct");
+      return tc.error;
+    }
     if (b->k != TK::Int && b->k != TK::Float && b->k != TK::Bool)
       return b;
   }
@@ -880,6 +884,14 @@ void Program::checkDecl(Module *m, Decl *d) {
     if (generic)
       break;
     FnInst *f = instance({d, m, nullptr, {}});
+    if (d->isExtern) { // these are passed by address, unlike in the C ABI
+      std::vector<Type *> all = f->params;
+      all.push_back(f->ret);
+      for (auto *t : all)
+        if (auto k = tc.strip(t)->k; k == TK::Struct || k == TK::Union || k == TK::RawUnion || k == TK::Array)
+          diag.error(d->loc, "E0100", "passing " + tc.str(t) + " by value to a foreign function is not implemented yet (RFC-0012)")
+              .help("pass a pointer");
+    }
     lower(f);
     f->usedAtRuntime = !d->isComptime && !m->isPrelude;
     if (d->name == "main" && !m->isPrelude) {

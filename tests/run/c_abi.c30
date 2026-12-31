@@ -1,0 +1,24 @@
+//! out: -7 200 1
+//! out: 1.5 -3 x
+//! out: 12 exported
+extern fn toupper(i32 c) -> i32;
+extern fn snprintf(@raw u8* out, usize size, @raw u8* format, ...) -> i32;
+@link_name("abs") extern fn magnitude(i32 v) -> i32;
+
+export fn narrow(i8 a, u8 b, bool c) {
+    printf("%d %u %d\n", a, b, (i32)c);
+}
+
+struct Buffer { u8[32] bytes; }
+
+fn main() {
+    narrow(-7, 200, true);
+    var b = Buffer { .bytes = [0] };
+    unsafe {
+        let n = snprintf((@raw u8*)&mut b.bytes[0], 32, "%g %d %c\0".data, 1.5_f32, (i16)-3, 'x');
+        let array<u8> all = &b.bytes;
+        printf("%s\n", all[0..(usize)n]);
+        assert(toupper(97) == 65);
+        printf("%d exported\n", magnitude(-12));
+    }
+}

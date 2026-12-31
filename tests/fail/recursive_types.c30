@@ -1,0 +1,12 @@
+type Loop = fn(Loop) -> i32; //~ E0351
+type A = B;
+type B = A; //~ E0351
+struct Inf { Inf next; } //~ E0317
+struct P { Q q; }
+struct Q { P p; } //~ E0317
+struct Fine { @owned Fine*? next; }
+fn f(Inf i, P p) {}
+fn grow<T>(T v) { grow(Some(v)); } //~ E0352
+fn g() { grow(1); }
+fn count(comptime u32 N) -> u32 { if (N == 0) return 0; return count(N - 1); } //~ E0352
+fn h() { count(1); }

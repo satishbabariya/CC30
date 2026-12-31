@@ -168,6 +168,7 @@ struct FnInst {
   std::vector<Type *> params; // runtime parameters only
   Type *ret = nullptr;
   mir::Body body;
+  int generation = 0; // length of the chain of generic calls that led here
   bool lowering = false, lowered = false, failed = false, checked = false;
   bool usedAtRuntime = false;
 };

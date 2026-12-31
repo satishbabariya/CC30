@@ -401,7 +401,16 @@ void Lowerer::finalize() {
         fix(s.callee.env.self);
         if (!P.checkBounds(s.callee.decl->generics, s.callee.env, s.callee.mod, s.loc))
           continue; // its body would only repeat the problem
+        size_t known = P.instances().size();
         s.callee.inst = P.instance({s.callee.decl, s.callee.mod, s.callee.impl, s.callee.env});
+        if (P.instances().size() > known) {
+          s.callee.inst->generation = F.generation + 1;
+          if (s.callee.inst->generation > (int)P.opts.recursionLimit) {
+            d.error(s.loc, "E0352", "'" + s.callee.decl->name + "' needs an endless series of generic instances")
+                .help("stop the recursion with 'comptime if'");
+            s.callee.inst->lowered = s.callee.inst->failed = true;
+          }
+        }
       }
     }
     op(b.term.cond);
@@ -412,7 +421,8 @@ void Lowerer::finalize() {
 
 void Lowerer::block(const Stmt &s) {
   push();
-  bool warned = false;
+  // In a generic function this may be true of one instance only.
+  bool warned = !env.types.empty() || !env.consts.empty();
   for (auto &x : s.body) {
     if (!reachable() && !warned) {
       warned = true;
@@ -569,11 +579,14 @@ Type *Lowerer::adoptOwnership(Type *want, Type *init) {
   want = tc.shallow(want);
   init = tc.shallow(init);
   if (want->isPtrLike()) {
-    Type *e = adoptOwnership(want->elem, init->isPtrLike() ? init->elem : tc.error);
+    Type *from = init->isPtrLike() ? tc.shallow(init->elem) : tc.error;
+    if (want->k == TK::Slice && init->k == TK::Ptr && from->k == TK::Array) // `array<T> s = &fixed;`
+      from = from->elem;
+    Type *e = adoptOwnership(want->elem, from);
     Type *r = want->k == TK::Slice ? tc.slice(e, want->own, want->mut) : tc.ptr(e, want->own, want->mut, want->nullable);
     if (want->own != Own::Unspec)
       return r;
-    bool raw = inUnsafe() && init->k == TK::Ptr && init->own != Own::Owned; // RFC-0020 §13
+    bool raw = inUnsafe() && want->k == TK::Ptr && init->k == TK::Ptr && init->own != Own::Owned; // RFC-0020 §13
     if (init->isPtrLike())
       return raw ? tc.withOwn(r, Own::Raw, false) : tc.withOwn(r, init->own, init->mut);
     return inUnsafe() ? tc.withOwn(r, Own::Raw, false) : r;

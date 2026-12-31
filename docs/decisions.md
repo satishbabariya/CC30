@@ -1,0 +1,89 @@
+# Decisions where the RFCs are silent or disagree
+
+The compiler has to pick one behavior wherever two RFCs contradict each other or
+none says what should happen. This lists each choice. Changing one is a change
+to the language, so the RFC in question should be amended once it is confirmed.
+
+## Contradictions
+
+| # | Question | What the RFCs say | What the compiler does |
+|---|---|---|---|
+| 1 | Do moves need `move(x)`? | RFC-0004 §6.1: transfer must be explicit. RFC-0019: `let b = a;` moves. Many examples pass owned values plainly. | Using an owned value where ownership is required moves it. `move(x)` is accepted and means the same. |
+| 2 | Are containers dropped automatically? | RFC-0004: release is explicit. RFC-0009: containers drop on scope exit, yet its example writes `defer drop(v)`. | Never automatic. Forgetting to release is a compile error (`E0422`). |
+| 3 | Do deferred statements run on panic? | RFC-0004 §8.2: yes, during unwinding. RFC-0001 and RFC-0007: there is no unwinding. | No. A panic or trap prints a message and aborts. |
+| 4 | Is a trailing expression the return value? | RFC-0009, 0010 and 0012 end functions with `Ok(())`. RFC-0019 and others require `return`. | `return` is required. |
+| 5 | How are exported symbols named? | RFC-0006: module prefix only. RFC-0012: a signature hash is appended. | `net_tcp_connect` for `connect` in `net.tcp`, no hash. `@link_name("x")` overrides the name of an `extern` function. |
+| 6 | `@attr` or `#[attr]`? | RFC-0002 has `@packed` and `@aligned(8)`; RFC-0012, 0013 and 0014 use `#[align(8)]`. | Only `@attr`. |
+| 7 | Is `let v = Vec::new(); v.push(1);` valid? | RFC-0019 §6 uses it. RFC-0015 and RFC-0020 say `let` cannot be borrowed mutably. | No. It has to be `var`. |
+| 8 | Are uninitialized variables allowed? | RFC-0005 forbids reading them. RFC-0016 fills `T[N] a;` element by element. | Reading one is an error. Arrays of plain data start out zeroed, because element-wise initialization cannot be tracked. |
+| 9 | Do conditions have to be `bool`? | RFC-0003 has no implicit conversions; RFC-0007 and 0016 test integers directly. | Conditions also accept integers and nullable pointers. |
+| 10 | Does `?` convert errors? | RFC-0019 §10.3 says error types "must convert", but no RFC defines how. | Both error types must be identical. |
+| 11 | Are ranges inclusive? | RFC-0018 patterns include both ends. Slices are not specified. | Patterns include both ends. `a[lo..hi]` excludes `hi`. |
+| 12 | Rust-style syntax in some examples | `let mut`, `static mut` and `[u8; N]` in RFC-0009. | Rejected in favor of the grammar in RFC-0002 and 0015. |
+
+## Gaps
+
+**Pointers**
+- There was no way to spell a raw pointer where the default is `@borrowed` or
+  `@owned`, so there is a `@raw` qualifier. Dereferencing, indexing and casting
+  raw pointers needs `unsafe`. Raw pointers are not checked for null.
+- Defaults without a qualifier: parameters are `@borrowed`, return types are
+  `@owned`, casts are `@raw`, and a local takes its ownership from its
+  initializer. Fields, union payloads and statics must say it (RFC-0004).
+- Taking an owned value out of a borrow is an error. `replace(&mut place, v)`
+  is the way to do it.
+- Freeing a pointer does not check that what it points to has released its own
+  contents. `free(list)` compiles even if `list->next` still owns a node. Every
+  other leak of a named value is an error.
+
+**Statements**
+- `defer free(p)` is cancelled if `p` was moved before the scope ends.
+- `guard name = place else {...}` moves a whole variable and borrows a field.
+- `match` borrows what it inspects. `match move x` consumes it.
+- An arm written as a block has no value.
+
+**Types and values**
+- `type X = f64` creates a distinct type for numbers and `bool`. For anything
+  else it is another name for the same type.
+- `i32[3][2]` reads left to right: two arrays of three.
+- An enum needs an underlying type; without one it is `i32`, with a warning.
+- A tagged union is a 32 bit tag followed by the payload.
+- Signed overflow, division by zero, oversized shifts and invalid enum values
+  trap. Unsigned arithmetic wraps. Float to integer casts saturate. `@wrap` and
+  `@saturate` change this for a whole function.
+- Array indexing accepts any integer type and is bounds checked.
+- `alloc` returns zeroed memory.
+
+**Functions and modules**
+- `impl Type { ... }` without a protocol defines methods. Those not marked
+  `export` are private to the module.
+- Members of a module are reached with `::`, as in `config::port()`.
+- The body of a generic function is checked for each instance, so mistakes in
+  one that is never used are not reported.
+- `Numeric` and `Copy` are built-in protocols.
+- `init` blocks run in dependency order before `main`. Calling a foreign
+  function and touching a mutable `static` both need `unsafe`.
+- CC30 functions pass structs by address. Passing one by value to or from C is
+  rejected for `extern` functions, but C code calling an exported function has
+  to know about it.
+
+## Not implemented yet
+
+Using any of these reports `E0100` with the RFC that defines it, or an unknown
+name for library parts.
+
+- closures (RFC-0017)
+- threads, atomics, channels, `thread_local` (RFC-0008)
+- `@dynamic` protocols (RFC-0015 §5.5)
+- legacy C mode, `import legacy`, opaque structs, conditional imports, `.c30i`
+  interface files (RFC-0006, RFC-0010)
+- arenas, other allocators, `HashMap`, files and strings (RFC-0009)
+- `c30.toml`, incremental builds, `fmt`, `doc`, cross compilation, sanitizers
+  (RFC-0021), DWARF debug information (RFC-0013)
+
+## Error codes
+
+`E01xx` syntax, `E02xx` tokens, `E03xx` types and names, `E04xx` ownership,
+`E05xx` protocols, `E06xx` modules, `E07xx` functions and `Result`, `E08xx`
+unsafe, `E16xx` compile-time code, `E18xx` patterns, `E20xx` borrows. Warnings
+start with `W`.

@@ -444,6 +444,8 @@ private:
   }
 
   void fieldList(Decl &d) {
+    if (at(";"))
+      unsupported(d.nameLoc, "opaque struct declarations", "RFC-0006");
     expect("{");
     while (!accept("}")) {
       Field f;
