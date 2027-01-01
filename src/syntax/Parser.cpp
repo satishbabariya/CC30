@@ -208,6 +208,26 @@ private:
     return as;
   }
 
+  // `fn $release(@owned Self* self);` is implemented by the compiler.
+  static DeclP releaseMember(const Decl &protocol) {
+    auto f = std::make_unique<Decl>();
+    f->kind = Decl::Fn;
+    f->loc = f->nameLoc = protocol.nameLoc;
+    f->name = kRelease;
+    Param p;
+    p.name = "self";
+    p.loc = f->loc;
+    p.type = std::make_unique<TypeExpr>();
+    p.type->kind = TypeExpr::Ptr;
+    p.type->quals.owned = true;
+    p.type->elem = std::make_unique<TypeExpr>();
+    p.type->elem->kind = TypeExpr::Path;
+    p.type->elem->path = {"Self"};
+    p.type->loc = p.type->elem->loc = f->loc;
+    f->params.push_back(std::move(p));
+    return f;
+  }
+
   DeclP decl() {
     auto d = std::make_unique<Decl>();
     d->attrs = attributes();
@@ -287,13 +307,14 @@ private:
       expect(";");
     } else if (accept("protocol")) {
       d->kind = Decl::Protocol;
-      if (d->attr("dynamic"))
-        unsupported(d->attr("dynamic")->loc, "@dynamic protocols", "RFC-0015 §5.5");
       nameAndGenerics(*d);
       expect("{");
+      if (d->attr("dynamic"))
+        d->members.push_back(releaseMember(*d));
       while (!accept("}")) {
         auto f = std::make_unique<Decl>();
         f->loc = cur().loc;
+        f->isUnsafe = accept("unsafe");
         fnDecl(*f);
         d->members.push_back(std::move(f));
       }

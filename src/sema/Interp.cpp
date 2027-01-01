@@ -387,6 +387,11 @@ private:
       }
       if (r.cast == CastK::Ptr)
         return fail(l, "E1609", "pointer casts are not available in compile-time code");
+      if (r.cast == CastK::Dynamic) {
+        out = std::move(a);
+        out.type = tc.shallow(tc.strip(r.a.ty)->elem);
+        return true;
+      }
       if (r.cast == CastK::Closure) {
         out = std::move(a);
         return true;

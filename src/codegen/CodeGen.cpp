@@ -24,7 +24,7 @@ class CodeGen {
 public:
   CodeGen(Program &p, const CodeGenOptions &o)
       : P(p), tc(p.tc), O(o), M("c30", C), ir(C), ptr_(llvm::PointerType::get(C, 0)),
-        pair_(llvm::StructType::get(C, {ptr_, llvm::Type::getInt64Ty(C)})) {}
+        pair_(llvm::StructType::get(C, {ptr_, llvm::Type::getInt64Ty(C)})), fat_(llvm::StructType::get(C, {ptr_, ptr_})) {}
 
   bool run(const std::string &out) {
     llvm::InitializeNativeTarget();
@@ -180,7 +180,8 @@ private:
     case TK::Int: return ir.getIntNTy(t->bits);
     case TK::Float: return t->bits == 32 ? ir.getFloatTy() : ir.getDoubleTy();
     case TK::String: case TK::Slice: return pair_;
-    case TK::Ptr: case TK::Fn: return ptr_;
+    case TK::Ptr: return tc.isFat(t) ? (LT)fat_ : ptr_;
+    case TK::Fn: return ptr_;
     case TK::Array: return llvm::ArrayType::get(type(t->elem), t->count);
     case TK::Enum: return type(tc.complete(t)->base);
     case TK::Struct: return structInfo(t).ty;
@@ -237,6 +238,11 @@ private:
       return true;
     case TK::String: case TK::Slice:
       c[0] = c[1] = Integer;
+      return true;
+    case TK::Ptr:
+      add(Integer);
+      if (l.size > 8)
+        c[1] = Integer;
       return true;
     case TK::Array:
       for (uint64_t i = 0, n = tc.layout(t->elem).size; i < t->count; i++)
@@ -317,7 +323,7 @@ private:
     if (t->k == TK::Void)
       return p;
     if (!isMem(t)) {
-      (t->k == TK::Float ? sses : ints) -= type(t) == pair_ ? 2 : 1;
+      (t->k == TK::Float ? sses : ints) -= tc.layout(t).size > 8 ? 2 : 1;
       return p;
     }
     uint64_t size = tc.layout(t).size;
@@ -576,6 +582,8 @@ private:
     case TK::String:
       return llvm::ConstantStruct::get(pair_, {text(v.s), ir.getInt64(v.s.size())});
     case TK::Ptr:
+      if (tc.isFat(t))
+        return v.k == Value::Global ? llvm::ConstantStruct::get(fat_, {global(v.global), vtable(v.type, t)}) : llvm::Constant::getNullValue(fat_);
       return v.k == Value::Global ? (llvm::Constant *)global(v.global) : llvm::ConstantPointerNull::get(ptr_);
     case TK::Fn:
       return function(v.fn);
@@ -608,6 +616,23 @@ private:
     default:
       return llvm::Constant::getNullValue(type(t));
     }
+  }
+
+  // The functions of type t for a pointer of type `fat`.
+  llvm::Constant *vtable(Type *t, Type *fat) {
+    Decl *protocol = tc.shallow(tc.strip(fat)->elem)->decl;
+    auto &slot = vtables_[{t, protocol}];
+    if (slot)
+      return slot;
+    std::vector<llvm::Constant *> fs;
+    for (auto *f : P.vtable(t, protocol))
+      fs.push_back(f ? (llvm::Constant *)function(f) : llvm::ConstantPointerNull::get(ptr_));
+    auto *init = llvm::ConstantArray::get(llvm::ArrayType::get(ptr_, fs.size()), fs);
+    slot = new llvm::GlobalVariable(M, init->getType(), true, llvm::GlobalValue::PrivateLinkage, init,
+                                    "vtable." + tc.mangle(t) + "." + protocol->name);
+    slot->setAlignment(Align(8));
+    slot->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    return slot;
   }
 
   llvm::GlobalVariable *global(Decl *d) {
@@ -895,6 +920,10 @@ private:
       LV n = ir.CreateIntCast(b, ir.getInt64Ty(), tb->isSigned);
       return ir.CreateGEP(isVoid(e) ? ir.getInt8Ty() : type(e), a, op == "-" ? ir.CreateNeg(n) : n);
     }
+    if (tc.isFat(t)) {
+      a = ir.CreateExtractValue(a, 0);
+      b = ir.CreateExtractValue(b, 0);
+    }
     bool sg = t->k == TK::Enum ? t->base->isSigned : t->isSigned;
     if (cmp) {
       auto p = op == "==" ? llvm::CmpInst::ICMP_EQ : op == "!=" ? llvm::CmpInst::ICMP_NE
@@ -961,7 +990,11 @@ private:
       LV s = llvm::ConstantStruct::get(pair_, {llvm::ConstantPointerNull::get(ptr_), ir.getInt64(tc.strip(f->elem)->count)});
       return ir.CreateInsertValue(s, v, 0);
     }
+    case CastK::Dynamic:
+      return ir.CreateInsertValue(llvm::ConstantStruct::get(fat_, {llvm::ConstantPointerNull::get(ptr_), vtable(tc.shallow(f->elem), t)}), v, 0);
     case CastK::Ptr:
+      if (tc.isFat(f) && !tc.isFat(t))
+        v = ir.CreateExtractValue(v, 0);
       if (f->k == TK::Int)
         return ir.CreateIntToPtr(v, to);
       if (t->k == TK::Int)
@@ -1178,7 +1211,7 @@ private:
         args.push_back(ir.CreateFPExt(v, ir.getDoubleTy()));
       } else if (t->k == TK::Ptr) {
         f += c;
-        args.push_back(v);
+        args.push_back(tc.isFat(t) ? ir.CreateExtractValue(v, 0) : v);
       } else {
         bool dec = c == 'd' || c == 'i' || c == 'u';
         if (dec)
@@ -1297,7 +1330,15 @@ private:
       }
       args.push_back(memory(s.args[i]));
     }
-    if (c.k == Callee::Fn) {
+    if (c.k == Callee::Fn && Program::isDynamic(*c.inst)) {
+      auto &all = c.impl->members;
+      size_t slot = std::find_if(all.begin(), all.end(), [&](DeclP &m) { return m.get() == c.decl; }) - all.begin();
+      LV fat = args[0].p;
+      LV code = ir.CreateAlignedLoad(ptr_, part(ir.CreateExtractValue(fat, 1), 8 * slot), Align(8));
+      types[0] = tc.ptr(tc.voidT, Own::Raw, false, true);
+      args[0] = {ir.CreateExtractValue(fat, 0), types[0], Align(8)};
+      invoke(abi(types, ret, false), code, types, args, ret, d, false);
+    } else if (c.k == Callee::Fn) {
       // By this declaration's own type: two modules may declare one C function differently.
       Abi a = abi(params, ret, c.inst->decl->variadic, c.inst->captures, extra);
       invoke(a, function(c.inst), types, args, ret, d, c.inst->decl->isExtern);
@@ -1425,10 +1466,12 @@ private:
   bool arm_ = false;
   llvm::PointerType *ptr_;
   llvm::StructType *pair_; // string and array<T>: { data, length }
+  llvm::StructType *fat_;  // pointer to a @dynamic protocol: { address, functions }
   llvm::Function *trap_ = nullptr, *onPanic_ = nullptr;
   std::map<Type *, StructInfo> structs_;
   std::map<FnInst *, llvm::Function *> fns_;
   std::map<Decl *, llvm::GlobalVariable *> globals_;
+  std::map<std::pair<Type *, Decl *>, llvm::GlobalVariable *> vtables_;
   std::map<std::string, llvm::Constant *> strings_;
   std::deque<FnInst *> queue_;
   // current function

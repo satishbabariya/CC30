@@ -338,7 +338,8 @@ bool Lowerer::release(const Place &p, Type *t, Loc l, int depth) {
     return true;
   }
   if (t->isPtrLike()) {
-    if (tc.needsFree(t->elem)) {
+    bool fat = tc.isFat(t);
+    if (tc.needsFree(t->elem) || (fat && t->nullable)) {
       if (t->k == TK::Slice)
         return false;
       int null = rawLocal(tc.boolT, l), some = newBlock(), done = newBlock();
@@ -356,11 +357,26 @@ bool Lowerer::release(const Place &p, Type *t, Loc l, int depth) {
       B.blocks[cur_].term.onNull = true;
       B.blocks[cur_].term.place = p;
       setBlock(some);
-      bool ok = release(p.with(Proj::Deref), t->elem, l, depth + 1);
+      bool ok = true;
+      if (fat) {
+        FnRef f;
+        P.findMethod(t->elem, kRelease, f);
+        call(f, coerce({v, t}, tc.withNull(t, false), l).op);
+      } else {
+        ok = release(p.with(Proj::Deref), t->elem, l, depth + 1);
+      }
       jump(done, l);
       setBlock(done);
       if (!ok)
         return false;
+      if (fat)
+        return true;
+    }
+    if (fat) {
+      FnRef f;
+      P.findMethod(t->elem, kRelease, f);
+      call(f, v);
+      return true;
     }
     FnRef f = P.genericRef(P.prelude()->symbols.at(t->k == TK::Slice ? "free_array" : "free"), P.prelude());
     call(f, coerce({v, t}, P.signature(f).params[0], l).op);

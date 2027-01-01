@@ -12,7 +12,8 @@ namespace c30 {
 
 enum class TK : uint8_t {
   Error, Infer, Never, Void, Bool, Int, Float, String, Null, Meta,
-  Struct, Union, RawUnion, Enum, Alias, Ptr, Slice, Array, Unsized, Fn, Closure
+  Struct, Union, RawUnion, Enum, Alias, Ptr, Slice, Array, Unsized, Fn, Closure,
+  Dynamic // some type that implements a @dynamic protocol; only exists behind pointers
 };
 
 // `Unspec` only appears while a local declaration such as `i32* p = ...` is
@@ -117,6 +118,8 @@ public:
   size_t mark() const { return trail_.size(); }
   void rollback(size_t mark);
 
+  // A pointer to a @dynamic protocol: { address, table of functions }.
+  bool isFat(Type *t) { return strip(t)->k == TK::Ptr && shallow(strip(t)->elem)->k == TK::Dynamic; }
   bool isAtomic(Type *t) const { return shallow(t)->k == TK::Struct && shallow(t)->decl == atomicDecl; }
   // Can threads use a variable of this type at the same time?
   bool isShared(Type *t);

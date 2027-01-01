@@ -150,6 +150,9 @@ struct Field { // struct field, raw union member, enum or tagged union variant
   Loc loc;
 };
 
+// The function of every @dynamic protocol that releases an owned value.
+inline const char *const kRelease = "$release";
+
 struct Decl {
   enum Kind {
     Fn, Struct, Enum, Union, RawUnion, Alias, Const, Static, Protocol, Impl,

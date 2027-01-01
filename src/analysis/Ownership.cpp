@@ -563,6 +563,7 @@ private:
           e->help(t->closure() == ClosureKind::Once ? "call it or move it" : "release it with 'drop(...)', or add 'defer drop(...)' after creating it");
         else
           e->help(t->k == TK::Array ? "move it, or release its elements with 'drop(" + v.name + ")'"
+                  : tc.isFat(v.ty) ? "drop it, move it, or add 'defer drop(...)' after creating it"
                   : tc.strip(v.ty)->isPtrLike() ? "free it, move it, or add 'defer free(...)' after creating it"
                                             : "consume it, or add 'defer drop(...)' after creating it");
       }

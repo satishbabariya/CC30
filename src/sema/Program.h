@@ -73,6 +73,8 @@ public:
   const std::vector<std::unique_ptr<FnInst>> &instances() const { return insts_; }
   const std::vector<std::pair<Module *, FnInst *>> &inits() const { return inits_; }
   const std::vector<FnInst *> &tests() const { return tests_; }
+  // Is f the function of a @dynamic protocol itself, and not of a type?
+  static bool isDynamic(const FnInst &f) { return f.impl && f.impl->kind == Decl::Protocol; }
   FnInst *mainFn() const { return main_; }
   Module *prelude() const { return prelude_; }
   FnInst *panicHook() const { return panicHook_; } // null if no threads are started
@@ -93,6 +95,10 @@ public:
   // After findMethod() failed: the bound that ruled out a method of that name.
   const std::string &unmetBound() const { return unmet_; }
   bool implements(Type *t, const std::string &protocol, Module *from);
+  bool implements(Type *t, Decl *protocol, FnRef *impl = nullptr); // impl: everything but the function
+  // The functions behind a pointer of type `protocol` that points to a t, in
+  // the order of the protocol's members. Filled in by the first conversion.
+  std::vector<FnInst *> &vtable(Type *t, Decl *protocol) { return vtables_[{t, protocol}]; }
   bool checkBounds(const std::vector<GenericParam> &gs, const GenericEnv &env, Module *m, Loc loc);
 
   FnInst *instance(const FnRef &f);
@@ -128,6 +134,7 @@ private:
   std::map<std::string, Decl *> exports_; // by symbol name
   bool containsByValue(Type *in, Type *what, std::set<Type *> &seen);
   void checkImpl(Module *m, Decl *d);
+  void checkDynamic(Decl *d);
   void checkDecl(Module *m, Decl *d);
   std::unique_ptr<FnInst> synthetic(Module *m, const GenericEnv &env, Type *ret);
   bool runSynthetic(FnInst &f, Value &out);
@@ -144,6 +151,7 @@ private:
   std::unordered_map<std::string, FnInst *> instMap_;
   std::vector<std::unique_ptr<Decl>> captureDecls_;
   std::map<std::pair<Type *, Type *>, FnInst *> forwarders_;
+  std::map<std::pair<Type *, Decl *>, std::vector<FnInst *>> vtables_;
   std::map<Decl *, std::pair<Value, Type *>> consts_;
   std::set<Decl *> constActive_;
   std::vector<std::pair<Module *, FnInst *>> inits_;

@@ -329,7 +329,10 @@ bool TypeCtx::canPointInto(Type *to, Type *from) {
   std::set<Type *> seen, pointees, inside;
   collect(*this, to, true, seen, &pointees);
   collect(*this, from, false, inside, nullptr);
-  return std::any_of(pointees.begin(), pointees.end(), [&](Type *t) { return inside.count(t) || t->k == TK::Infer; });
+  auto any = [](Type *t) { return t->k == TK::Infer || t->k == TK::Dynamic; }; // may be or contain anything
+  if (!pointees.empty() && std::any_of(inside.begin(), inside.end(), any))
+    return true;
+  return std::any_of(pointees.begin(), pointees.end(), [&](Type *t) { return inside.count(t) || any(t); });
 }
 bool TypeCtx::zeroValid(Type *t) {
   t = strip(t);
@@ -388,7 +391,8 @@ Layout TypeCtx::layout(Type *t) {
   case TK::Bool: return {1, 1};
   case TK::Int: case TK::Float: return {t->bits / 8u, t->bits / 8u};
   case TK::String: case TK::Slice: return {16, 8};
-  case TK::Ptr: case TK::Fn: return {8, 8};
+  case TK::Ptr: return {isFat(t) ? 16u : 8u, 8};
+  case TK::Fn: return {8, 8};
   case TK::Closure: return {kCaptureOffset + kCaptureSize, 8};
   case TK::Array: {
     Layout e = layout(t->elem);

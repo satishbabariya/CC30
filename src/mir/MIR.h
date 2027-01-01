@@ -19,7 +19,7 @@ struct Value {
   std::vector<Value> elems;  // struct fields, array elements, variant payload
   int variant = -1;          // tagged unions
   FnInst *fn = nullptr;
-  Type *type = nullptr;      // TypeV
+  Type *type = nullptr;      // TypeV; for a pointer to a @dynamic protocol, what it really points to
   Value *ref = nullptr;      // Ref: only while evaluating
   Decl *global = nullptr;
   static Value integer(__int128 v) { Value r; r.k = Int; r.i = v; return r; }
@@ -80,6 +80,7 @@ enum class CastK : uint8_t {
   ToEnum,  // checked integer to enum
   Ptr,     // reinterpretation of a pointer
   Closure, // closure to a less capable kind
+  Dynamic, // pointer to a value to a pointer to a @dynamic protocol
   ToNullable,
   ToNonNull, // must be proven non-null by the ownership pass
   ArrayToSlice,
