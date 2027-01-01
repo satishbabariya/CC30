@@ -1,0 +1,5 @@
+// Mistakes in generic parameter lists (RFC-0015).
+struct Late<T = i32, U> { T t; U u; } //~ E0101
+struct Signed<comptime i32 N> { i32 x; } //~ E0101
+fn pick<T, U = i32>(T x) -> T { return x; } //~ E0101
+fn main() {}

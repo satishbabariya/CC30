@@ -85,14 +85,34 @@ dealloc(buffer, 1024);
 Custom allocators implement:
 
 ```c
-interface Allocator {
-    fn alloc<T>(usize count) -> Result<@owned T*, MemError>;
-    fn dealloc<T>(@owned T* ptr, usize count);
+protocol Allocator {
+    unsafe fn alloc<T>(@borrowed Self* self, usize count) -> Result<@raw T*, MemError>;
+    unsafe fn resize<T>(@borrowed Self* self, @raw T* ptr, usize old, usize count) -> Result<@raw T*, MemError>;
+    unsafe fn dealloc<T>(@borrowed Self* self, @raw T* ptr, usize count);
 }
 ```
 
 * Users may provide **arena allocators**, **pools**, or **bump allocators**
-* Default allocator uses system heap (`malloc`/`free`)
+* The default allocator `Heap` uses the system heap (`malloc`/`free`)
+* The functions work with raw memory that is not initialized, so they are
+  `unsafe` and return `@raw` pointers. `free` releases only what the global
+  `alloc` returned
+* `count` is never 0. Memory has to be aligned for `T`, and `dealloc` and
+  `resize` get the `count` it was allocated with
+* If `resize` fails, the old memory stays valid
+* `move_to_new(allocator, ptr, old, count)` is a `resize` for allocators that
+  cannot grow memory in place
+* A container stores its allocator. An allocator that is shared, such as an
+  `Arena`, is implemented for the pointer: `impl Allocator for @borrowed Pool*`.
+  The container is then a borrow of the allocator and cannot outlive it
+
+```c
+let arena = Arena::new(4096)?;
+defer drop(arena);
+var v = Vec::new_in(&arena);      // Vec<i32, @borrowed Arena*>
+defer drop(v);
+v.push(1)?;
+```
 
 ---
 
@@ -125,14 +145,17 @@ C 2030 provides **ownership-aware containers**.
 ### 5.1 Dynamic Array
 
 ```c
-struct Vec<T> {
-    @owned T* ptr;
+struct Vec<T, A: Allocator = Heap> {
+    @owned T*? ptr;
     usize length;
     usize capacity;
+    A allocator;
 }
 ```
 
-* Automatically resizes using `alloc`
+* `Vec::new()` uses the system heap and `Vec::new_in(allocator)` any other
+  allocator
+* Automatically resizes using the allocator
 * `drop` releases the elements and the memory. As for every owned value, the
   compiler reports a vector that goes out of scope without it
 * `push`, `pop`, `get` enforce lifetime and ownership rules
@@ -152,10 +175,14 @@ drop(v);
 ### 5.2 Hash Map
 
 ```c
-struct HashMap<K, V> { ... }
+struct HashMap<K, V, A: Allocator = Heap> { ... }
 
 impl<K: Hashable + Comparable, V> HashMap<K, V> {
     fn new() -> HashMap<K, V>;
+}
+
+impl<K: Hashable + Comparable, V, A: Allocator> HashMap<K, V, A> {
+    fn new_in(A allocator) -> HashMap<K, V, A>;
     fn len(@borrowed Self* self) -> usize;
     fn is_empty(@borrowed Self* self) -> bool;
     fn insert(@mut @borrowed Self* self, K key, V value) -> Result<Option<V>, MemError>; // the old value
@@ -309,7 +336,9 @@ fn free(@owned u8* ptr);
 
 * All allocations can be statically sized or arena-backed
 * No hidden global state
-* Containers can be configured with **compile-time capacity**
+* `FixedVec<T, N>` is a vector with a **compile-time capacity**. Its elements are
+  stored in the struct itself, so it never allocates. It has the methods of
+  `Vec`; `push` and `extend` return `MemError::OutOfMemory` when it is full
 
 Example:
 
@@ -319,6 +348,11 @@ static u8[4096] arena_buf = [0];
 fn setup() {
     unsafe { let a = Arena::from_buf(&mut arena_buf); }   // nothing else may use arena_buf
 }
+```
+
+```c
+var events = FixedVec<Event, 32>::new();
+events.push(e)?;
 ```
 
 * Deterministic allocation and deallocation

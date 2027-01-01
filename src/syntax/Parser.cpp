@@ -433,14 +433,38 @@ private:
     do {
       GenericParam g;
       g.loc = cur().loc;
+      if (accept("comptime")) {
+        if (ident("'usize'") != "usize")
+          fail(prevLoc(), "a generic number has type usize");
+        g.isNumber = true;
+      }
       g.name = ident("a type parameter");
-      if (accept(":"))
+      if (!g.isNumber && accept(":"))
         do
           g.bounds.push_back(ident("a protocol name"));
         while (accept("+"));
+      if (at("=")) {
+        if (d.kind == Decl::Fn || d.kind == Decl::Impl || d.kind == Decl::Protocol)
+          fail(cur().loc, "only types can have default arguments");
+        p_++;
+        g.def = typeArg();
+      } else if (!d.generics.empty() && d.generics.back().def) {
+        fail(g.loc, "'" + g.name + "' needs a default, because the parameter before it has one");
+      }
       d.generics.push_back(std::move(g));
     } while (accept(","));
     expectGt();
+  }
+
+  // A type, or a number for a parameter such as `comptime usize N`.
+  TypeExprP typeArg() {
+    if (cur().kind != Tok::Int)
+      return type();
+    auto t = std::make_unique<TypeExpr>();
+    t->kind = TypeExpr::Number;
+    t->loc = cur().loc;
+    t->expr = primary();
+    return t;
   }
 
   void fnDecl(Decl &d) {
@@ -658,7 +682,7 @@ private:
       }
       if (accept("<")) {
         do
-          t->args.push_back(type());
+          t->args.push_back(typeArg());
         while (accept(","));
         expectGt();
       }
@@ -1291,7 +1315,7 @@ private:
             p_++;
             PathSeg s{e->op, {}};
             do
-              s.args.push_back(type());
+              s.args.push_back(typeArg());
             while (accept(","));
             expectGt();
             if (!at("("))
@@ -1484,10 +1508,15 @@ private:
         attempt([&] {
           p_++;
           std::vector<TypeExprP> as;
-          do
-            as.push_back(type());
-          while (accept(","));
+          bool number = false;
+          do {
+            as.push_back(typeArg());
+            number |= as.back()->kind == TypeExpr::Number;
+          } while (accept(","));
           expectGt();
+          // `f(i < 4, j > (k))` compares, `make<i32, 4>()` is a call.
+          if (number && !isTypeish(s.name) && (as.back()->kind != TypeExpr::Number || !at("(")))
+            return false;
           // After '>' these cannot continue a comparison.
           if (!at("(") && !at("::") && !at(",") && !at(")") && !at(";") && !(at("{") && (cur(1).is(".") || (cur(1).is("}") && isTypeish(s.name)))))
             return false;

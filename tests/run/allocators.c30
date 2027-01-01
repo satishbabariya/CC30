@@ -1,0 +1,172 @@
+//! out: heap 24 32
+//! out: pool 100 4950 live 1
+//! out: pool live 0 calls 6
+//! out: map 50 1225 live 2
+//! out: map live 0
+//! out: full OutOfMemory 10
+//! out: arena 10 45 used 64
+//! out: arena two 3 1
+//! out: arena map 3 20
+//! out: empty again 0
+//! out: aligned 1 1 1 1
+//! out: fixed 3 4 full OutOfMemory
+//! out: fixed sum 60 at 20
+//! out: fixed pop 30 1
+//! out: fixed owned 2
+//! out: dropped 3
+//! out: dropped 2
+//! out: dropped 1
+//! out: fixed size 24
+//! out: generic 5 of 8
+//! out: number 7 8
+// Containers with other allocators and with a fixed capacity (RFC-0009).
+
+// Counts what is in use. Containers borrow it.
+struct Pool { atomic<i32> live; atomic<i32> calls; i32 limit; }
+
+impl Allocator for @borrowed Pool* {
+    unsafe fn alloc<T>(@borrowed Self* self, usize count) -> Result<@raw T*, MemError> {
+        let pool = *self;
+        if (load(pool->live) == pool->limit) return Err(MemError::OutOfMemory);
+        let heap = Heap {};
+        let p = (&heap)->alloc<T>(count)?;
+        fetch_add(pool->live, 1);
+        fetch_add(pool->calls, 1);
+        return Ok(p);
+    }
+    unsafe fn resize<T>(@borrowed Self* self, @raw T* ptr, usize old, usize count) -> Result<@raw T*, MemError> {
+        fetch_add((*self)->calls, 1);
+        let heap = Heap {};
+        return (&heap)->resize<T>(ptr, old, count);
+    }
+    unsafe fn dealloc<T>(@borrowed Self* self, @raw T* ptr, usize count) {
+        fetch_sub((*self)->live, 1);
+        let heap = Heap {};
+        (&heap)->dealloc<T>(ptr, count);
+    }
+}
+
+@aligned(64) struct Line { i32 n; }
+struct Noisy { i32 id; @owned i32* n; }
+impl Noisy {
+    fn of(i32 id) -> Noisy { return Noisy { .id = id, .n = alloc<i32>(1).unwrap() }; }
+    fn drop(Self self) {
+        printf("dropped %d\n", self.id);
+        free(self.n);
+    }
+}
+
+struct Ring<T, comptime usize N = 8> { FixedVec<T, N> items; }
+impl<T: Copy, comptime usize N> Ring<T, N> {
+    fn of(@borrowed array<T> xs) -> Ring<T, N> {
+        var items = FixedVec<T, N>::new();
+        items.extend(xs).unwrap();
+        return Ring<T, N> { .items = items };
+    }
+}
+fn room<T, comptime usize N>(@borrowed Ring<T, N>* r) -> usize { return N; }
+const usize CAP = 7;
+
+fn sum<A: Allocator>(@borrowed Vec<i32, A>* v) -> i32 {
+    var s = 0;
+    for (let x in v->as_slice()) s += x;
+    return s;
+}
+
+fn main() {
+    printf("heap %zu %zu\n", sizeof(Vec<i32>), sizeof(Vec<i32, @borrowed Pool*>));
+    let pool = Pool { .live = 0, .calls = 0, .limit = 5 };
+    {
+        var v = Vec::new_in(&pool);
+        for (var i32 i = 0; i < 100; i++) v.push(i).unwrap();
+        printf("pool %zu %d live %d\n", v.len(), sum(&v), load(pool.live));
+        drop(v);
+        printf("pool live %d calls %d\n", load(pool.live), load(pool.calls));
+    }
+    {
+        var m = HashMap<i32, i32, @borrowed Pool*>::new_in(&pool);
+        var n = HashMap<u8, u8>::new_in(&pool);
+        n.insert(1, 2).unwrap();
+        for (var i32 i = 0; i < 50; i++) m.insert(i, i).unwrap();
+        var s = 0;
+        m.each(mut |k, v| { s += *v; });
+        printf("map %zu %d live %d\n", m.len(), s, load(pool.live));
+        drop(m);
+        drop(n);
+        printf("map live %d\n", load(pool.live));
+    }
+    {
+        let none = Pool { .live = 0, .calls = 0, .limit = 0 };
+        var v = Vec::new_in(&none);
+        match v.push(10) {
+            Ok(_) => printf("?\n"),
+            Err(e) => printf("full %s %d\n", match e { OutOfMemory => "OutOfMemory", _ => "?" }, 10 + (i32)v.len()),
+        }
+        drop(v);
+    }
+    var arena = Arena::new(4096).unwrap();
+    {
+        var v = Vec::new_in(&arena);
+        defer drop(v);
+        for (var i32 i = 0; i < 10; i++) v.push(i).unwrap(); // grows in place
+        printf("arena %zu %d used %zu\n", v.len(), sum(&v), arena.used());
+        var a = Vec<u8>::new_in(&arena);
+        var b = Vec<i64>::new_in(&arena);
+        defer drop(a);
+        defer drop(b);
+        for (var i32 i = 0; i < 3; i++) { a.push((u8)i).unwrap(); }
+        b.push(1).unwrap();
+        a.extend(&[1, 2, 3, 4, 5]).unwrap(); // has to move
+        a.pop();
+        printf("arena two %zu %lld\n", a.len() - 4, b[0]);
+        var m = HashMap<i32, string>::new_in(&arena);
+        defer drop(m);
+        for (var i32 i = 0; i < 20; i++) m.insert(i, "abc").unwrap();
+        match m.get(&19) { null => {} p => printf("arena map %zu %zu\n", p->length, m.len()), }
+    }
+    arena.reset();
+    printf("empty again %zu\n", arena.used());
+    drop(arena);
+    {
+        let p = alloc<Line>(3).unwrap();
+        var v = Vec<Line>::new();
+        for (var i32 i = 0; i < 9; i++) v.push(Line { .n = i }).unwrap();
+        var m = HashMap<i32, Line>::new();
+        for (var i32 i = 0; i < 9; i++) m.insert(i, Line { .n = i }).unwrap();
+        unsafe {
+            printf("aligned %d %d %d %d\n", (i32)((usize)(@raw Line*)&*p % 64 == 0), (i32)((usize)(@raw Line*)&v[8] % 64 == 0),
+                   (i32)((usize)(@raw Line*)m.get(&3) % 64 == 0), (i32)(p->n == 0));
+        }
+        free(p);
+        drop(v);
+        drop(m);
+    }
+    {
+        var f = FixedVec<i32, 3>::new();
+        f.push(10).unwrap();
+        f.extend(&[20, 30]).unwrap();
+        printf("fixed %zu %zu %s %s\n", f.len(), f.capacity() + 1, match f.is_full() { true => "full", false => "?" },
+               match f.push(4) { Ok(_) => "?", Err(_) => "OutOfMemory" });
+        var s = 0;
+        for (let x in f) s += x;
+        printf("fixed sum %d at %d\n", s, f[1]);
+        let last = f.pop().unwrap();
+        f.remove(0);
+        printf("fixed pop %d %zu\n", last, f.len());
+    }
+    {
+        var f = FixedVec<Noisy, 2>::new();
+        f.push(Noisy::of(2)).unwrap();
+        f.push(Noisy::of(1)).unwrap();
+        printf("fixed owned %zu\n", f.len());
+        assert(f.push(Noisy::of(3)).is_err());
+        f.as_mut_slice()[0].id = 1;
+        f.as_mut_slice()[1].id = 2;
+        drop(f);
+    }
+    printf("fixed size %zu\n", sizeof(FixedVec<u8, 16>));
+    let r = Ring<u8>::of(&[1, 2, 3, 4, 5]);
+    printf("generic %zu of %zu\n", r.items.len(), room(&r));
+    let Ring<u8, CAP> q = Ring::of(&[1]);
+    printf("number %zu %zu\n", room(&q), sizeof(u64));
+}

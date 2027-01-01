@@ -1,0 +1,57 @@
+// Numbers and defaults as generic arguments (RFC-0015 §7, RFC-0009 §5).
+struct Buf<T, comptime usize N> { T[N] items; }
+struct Two<T, U = T> { T t; U u; }
+protocol Shape { fn area(@borrowed Self* self) -> i32; }
+struct Needs<T: Shape> { T t; }
+struct Pool { i32 x; }
+struct Linear<A: Allocator = Heap> { A a; }
+
+fn length<T, comptime usize N>(@borrowed T[N]* a) -> usize { return N; }
+
+fn arguments() {
+    let Buf<i32> a = Buf { .items = [1] }; //~ E0310
+    let Buf<i32, i32> b = Buf { .items = [1] }; //~ E0310
+    let Buf<3, 3> c = Buf { .items = [1, 2, 3] }; //~ E0310
+    let Buf<i32, 2> d = Buf<i32, 3> { .items = [1, 2, 3] }; //~ E0304
+    let Two<i32, i32, i32> e = Two { .t = 1, .u = 1 }; //~ E0310
+    let Two<i32> f = Two { .t = 1, .u = "s" }; //~ E0304
+    let usize n = 2;
+    let Buf<i32, n> g = Buf { .items = [1, 2] }; //~ E0312
+    let h = length(&3); //~ E0304
+    let Linear<Pool> i = Linear { .a = Pool { .x = 1 } }; //~ E0502
+}
+
+fn full() -> i32 {
+    var v = FixedVec<i32, 2>::new();
+    let first = &v;
+    v.push(1).unwrap(); //~ E2001
+    return (i32)first->len();
+}
+
+fn arena_outlived() -> Vec<i32, @borrowed Arena*> {
+    let arena = Arena::new(64).unwrap();
+    defer drop(arena); //~ E2006
+    return Vec::new_in(&arena); //~ E0406
+}
+
+fn not_freed() {
+    var v = FixedVec<@owned i32*, 2>::new(); //~ E0422
+    v.push(alloc<i32>(1).unwrap()).unwrap();
+}
+
+fn main() {
+    let heap = Heap {};
+    let p = (&heap)->alloc<i32>(1); //~ E0801
+}
+
+fn twice<T: Copy, comptime usize N>(T[N] a, T[N + 1] b) -> usize { return N; }
+fn grow<comptime usize N>(u8[N] a) -> u8[N + 1] { return [0]; }
+fn odd<comptime usize N>(u8[N + 1] a) -> usize { return N; }
+fn make<comptime usize N>() -> u8[N] { return [0]; }
+fn computed() {
+    twice([1, 2], [1, 2]); //~ E0304
+    let u8[2] x = grow([1, 2]); //~ E0304
+    odd([1, 2]);
+    let m = make(); //~ E0301
+    let o = make<i32>(); //~ E0310
+}

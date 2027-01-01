@@ -13,7 +13,8 @@ namespace c30 {
 enum class TK : uint8_t {
   Error, Infer, Never, Void, Bool, Int, Float, String, Null, Meta,
   Struct, Union, RawUnion, Enum, Alias, Ptr, Slice, Array, Unsized, Fn, Closure,
-  Dynamic // some type that implements a @dynamic protocol; only exists behind pointers
+  Dynamic, // some type that implements a @dynamic protocol; only exists behind pointers
+  Number // the value of a generic parameter `comptime usize N`, in `count`
 };
 
 // `Unspec` only appears while a local declaration such as `i32* p = ...` is
@@ -52,7 +53,7 @@ struct Type {
   bool mut = false, nullable = false;
   Type *elem = nullptr; // Ptr, Slice, Array, Unsized; Fn and Closure return type
   uint64_t count = 0;   // Array
-  std::vector<Type *> args; // generic arguments, or Fn and Closure parameters
+  std::vector<Type *> args; // generic arguments, Fn and Closure parameters, or the length of an Array while it is unknown
   // Nominal types
   Decl *decl = nullptr;
   Module *mod = nullptr;
@@ -100,7 +101,9 @@ public:
   Type *ptr(Type *elem, Own own, bool mut, bool nullable);
   Type *slice(Type *elem, Own own, bool mut);
   Type *array(Type *elem, uint64_t n);
+  Type *array(Type *elem, Type *length); // `length` may still have to be inferred
   Type *unsized(Type *elem);
+  Type *number(uint64_t n);
   Type *fn(std::vector<Type *> params, Type *ret);
   Type *closure(std::vector<Type *> params, Type *ret, ClosureKind k);
   Type *nominal(TK k, Decl *d, Module *m, std::vector<Type *> args);
@@ -109,7 +112,7 @@ public:
   Type *withNull(Type *t, bool nullable);    // Ptr
 
   Type *complete(Type *t); // ensures fields/variants are present, returns t
-  Type *shallow(Type *t) const; // follows bound inference variables
+  Type *shallow(Type *t); // follows bound inference variables
   Type *resolve(Type *t);       // deep version of shallow
   bool hasInfer(Type *t);
 
@@ -120,7 +123,7 @@ public:
 
   // A pointer to a @dynamic protocol: { address, table of functions }.
   bool isFat(Type *t) { return strip(t)->k == TK::Ptr && shallow(strip(t)->elem)->k == TK::Dynamic; }
-  bool isAtomic(Type *t) const { return shallow(t)->k == TK::Struct && shallow(t)->decl == atomicDecl; }
+  bool isAtomic(Type *t) { return shallow(t)->k == TK::Struct && shallow(t)->decl == atomicDecl; }
   // Can threads use a variable of this type at the same time?
   bool isShared(Type *t);
   bool hasAtomic(Type *t); // by value
@@ -131,7 +134,7 @@ public:
   bool zeroValid(Type *t); // is all-zero a valid value?
   bool zeroable(Type *t);  // ... that also owns nothing?
   // Can memory of type `to` hold a borrow of something inside a `from`?
-  bool canPointInto(Type *to, Type *from);
+  bool canPointInto(Type *to, Type *from, bool through = false, bool other = false); // `through` also follows the borrows in `from`; `other`: closures can carry it
   bool stores(Type *t);    // can a borrow be stored through a value of this type?
   bool runs(Type *t);      // does it contain closures that may change what they captured?
   Layout layout(Type *t);

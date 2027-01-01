@@ -28,13 +28,13 @@ struct Quals {
 };
 
 struct TypeExpr {
-  enum Kind { Path, Ptr, Array, Slice, Fn, Closure, Unit, Computed } kind = Path;
+  enum Kind { Path, Ptr, Array, Slice, Fn, Closure, Unit, Computed, Number } kind = Path;
   Loc loc;
   Quals quals;
   std::vector<std::string> path;
   std::vector<TypeExprP> args; // generic arguments, or fn parameters
   TypeExprP elem;              // pointee, element, or fn return type
-  ExprP expr;                  // array size, or computed type (RFC-0016 §8)
+  ExprP expr;                  // array size, computed type (RFC-0016 §8), or Number
 };
 
 struct PathSeg {
@@ -132,6 +132,8 @@ struct Param {
 struct GenericParam {
   std::string name;
   std::vector<std::string> bounds;
+  bool isNumber = false; // `comptime usize N`
+  TypeExprP def;         // what it is when left out; types only
   Loc loc;
 };
 

@@ -472,6 +472,15 @@ private:
           for (size_t m = 0; m < given.size(); m++)
             if (m != n)
               others.insert(given[m].begin(), given[m].end());
+          // Safe code can only make pointers to what the arguments contain.
+          Loans usable;
+          for (int y : others)
+            for (int z : reach(s, {y}))
+              if (tc.canPointInto(o.ty, placeType(tc, B, loans_[z].place, loans_[z].place.proj.size()), loans_[z].param, true)) {
+                usable.insert(y);
+                break;
+              }
+          others = usable;
           storeBehind(s, s[o.place.local], others, x.loc, library ? Loans{} : reach(s, given[n]));
         }
         // A closure that runs can store one thing it captured in another.

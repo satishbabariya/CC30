@@ -1,0 +1,28 @@
+struct Node { i32 v; }
+struct Bag { i32 n; Vec<Node> nodes; }
+struct Holder { @borrowed Node* last; }
+fn keep(@mut @borrowed Holder* h, @borrowed Bag* b) { h->last = &b->nodes[0]; }
+fn from_arena(@mut @borrowed Holder* h, @borrowed Arena* a) { h->last = &a->alloc<Node>(1, Node { .v = 1 }).unwrap()[0]; }
+fn bytes(@mut @borrowed Vec<@borrowed array<u8>>* v, @borrowed string* s) { }
+fn indirect(@mut @borrowed Holder* h, @borrowed Holder* o) { h->last = o->last; }
+fn wrap(@mut @borrowed Vec<closure() -> i32>* v, @borrowed Bag* b) { v->push(|| b->n).unwrap(); } //~ E0406
+fn nope(@mut @borrowed Holder* h, @borrowed i32* o) { }
+fn main() {
+    let first = Node { .v = 0 };
+    var h = Holder { .last = &first };
+    { var b = Bag { .n = 1, .nodes = Vec::new() }; b.nodes.push(Node { .v = 1 }).unwrap(); keep(&mut h, &b); drop(b.nodes); } //~ E2006 E0406
+    printf("%d\n", h.last->v);
+    h.last = &first;
+    { let a = Arena::new(100).unwrap(); from_arena(&mut h, &a); drop(a); } //~ E2006 E0406
+    printf("%d\n", h.last->v);
+    h.last = &first;
+    { let n = Node { .v = 3 }; let o = Holder { .last = &n }; indirect(&mut h, &o); } //~ E0406
+    printf("%d\n", h.last->v);
+    h.last = &first;
+    { let n = 3; nope(&mut h, &n); }
+    printf("%d\n", h.last->v);
+    var fs = Vec<closure() -> i32>::new();
+    { let b = Bag { .n = 1, .nodes = Vec::new() }; wrap(&mut fs, &b); drop(b.nodes); } //~ E2006 E0406
+    printf("%zu\n", fs.len());
+    drop(fs);
+}

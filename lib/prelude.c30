@@ -251,14 +251,45 @@ fn hash_bytes(@borrowed array<u8> s) -> u64 {
 @link_name("realloc") extern fn c_realloc(@raw void* p, usize size) -> @raw void*;
 @link_name("free") extern fn c_free(@raw void* p);
 
+@link_name("malloc") extern fn c_malloc(usize size) -> @raw void*;
+@link_name("aligned_alloc") extern fn c_aligned_alloc(usize align, usize size) -> @raw void*;
+@link_name("memcpy") extern fn c_memcpy(@raw void* to, @raw void* from, usize size) -> @raw void*;
+@link_name("memset") extern fn c_memset(@raw void* to, i32 byte, usize size) -> @raw void*;
+
+// The size of `count` values, or 0 if no object can be that large.
+fn bytes_of<T>(usize count) -> usize {
+    let size = if_zero(sizeof(T));
+    if (count > 0x7FFFFFFFFFFFFF00_usize / size) return 0;
+    return if_zero(count) * size;
+}
+
+// Uninitialized memory of the C heap, or null.
+fn heap_alloc<T>(usize count) -> @raw void* {
+    let size = bytes_of<T>(count);
+    if (size == 0) return null;
+    unsafe {
+        comptime if (alignof(T) > 16) {
+            return c_aligned_alloc(alignof(T), (size + alignof(T) - 1) / alignof(T) * alignof(T));
+        } else {
+            return c_malloc(size);
+        }
+    }
+}
+
 // Room for `count` values. The memory is zeroed, so reading it is always
 // well defined.
 export fn alloc<T>(count: usize) -> Result<@owned T*, MemError> {
     unsafe {
-        let size = if_zero(sizeof(T));
-        let p = c_calloc(if_zero(count), size);
-        if (p == null) return Err(MemError::OutOfMemory);
-        return Ok((@owned T*)p);
+        comptime if (alignof(T) > 16) {
+            let p = heap_alloc<T>(count);
+            if (p == null) return Err(MemError::OutOfMemory);
+            c_memset(p, 0, bytes_of<T>(count));
+            return Ok((@owned T*)p);
+        } else {
+            let p = c_calloc(if_zero(count), if_zero(sizeof(T)));
+            if (p == null) return Err(MemError::OutOfMemory);
+            return Ok((@owned T*)p);
+        }
     }
 }
 
@@ -283,7 +314,7 @@ export fn dealloc<T>(@owned T*? ptr, usize count) {
 // An owned array of `count` copies of `fill`, with its length attached.
 export fn alloc_array<T: Copy>(usize count, T fill) -> Result<@owned array<T>, MemError> {
     unsafe {
-        let p = (@raw T*)c_calloc(if_zero(count), if_zero(sizeof(T)));
+        let p = (@raw T*)heap_alloc<T>(count);
         if (p == null) return Err(MemError::OutOfMemory);
         for (var usize i = 0; i < count; i++) {
             p[i] = fill;
@@ -300,17 +331,72 @@ export fn free_array<T>(@owned array<T> items) {
     }
 }
 
+// Where a container gets its memory (RFC-0009 §4.2). The functions are `unsafe`
+// because containers rely on them: the memory must be aligned for T, have room
+// for `count` of them, and not be used for anything else until it is given back.
+export protocol Allocator {
+    unsafe fn alloc<T>(@borrowed Self* self, usize count) -> Result<@raw T*, MemError>;
+    // Changes the room at `ptr` from `old` values to `count`. The values move
+    // along. On failure nothing happens.
+    unsafe fn resize<T>(@borrowed Self* self, @raw T* ptr, usize old, usize count) -> Result<@raw T*, MemError>;
+    unsafe fn dealloc<T>(@borrowed Self* self, @raw T* ptr, usize count);
+}
+
+// The default: malloc() and free() of C.
+export struct Heap { }
+
+impl Allocator for Heap {
+    unsafe fn alloc<T>(@borrowed Self* self, usize count) -> Result<@raw T*, MemError> {
+        let p = heap_alloc<T>(count);
+        if (p == null) return Err(MemError::OutOfMemory);
+        return Ok((@raw T*)p);
+    }
+
+    unsafe fn resize<T>(@borrowed Self* self, @raw T* ptr, usize old, usize count) -> Result<@raw T*, MemError> {
+        comptime if (alignof(T) > 16) {
+            return move_to_new<T, Heap>(self, ptr, old, count);
+        } else {
+            let size = bytes_of<T>(count);
+            if (size == 0) return Err(MemError::OutOfMemory);
+            let p = c_realloc((@raw void*)ptr, size);
+            if (p == null) return Err(MemError::OutOfMemory);
+            return Ok((@raw T*)p);
+        }
+    }
+
+    unsafe fn dealloc<T>(@borrowed Self* self, @raw T* ptr, usize count) {
+        c_free((@raw void*)ptr);
+    }
+}
+
+// Resizes by copying, for allocators that have no better way.
+export unsafe fn move_to_new<T, A: Allocator>(@borrowed A* allocator, @raw T* ptr, usize old, usize count) -> Result<@raw T*, MemError> {
+    let p = allocator->alloc<T>(count)?;
+    var n = old;
+    if (count < n) n = count;
+    c_memcpy((@raw void*)p, (@raw void*)ptr, n * sizeof(T));
+    allocator->dealloc<T>(ptr, old);
+    return Ok(p);
+}
+
 // --- Vec (RFC-0009 §5.1) ---
 
-export struct Vec<T> {
-    private @owned T*? ptr;
+export struct Vec<T, A: Allocator = Heap> {
+    private @owned T*? ptr; // belongs to the allocator, so never to free()
     private usize length;
     private usize capacity;
+    private A allocator;
 }
 
 impl<T> Vec<T> {
     export fn new() -> Vec<T> {
-        return Vec<T> { .ptr = null, .length = 0, .capacity = 0 };
+        return Vec<T>::new_in(Heap {});
+    }
+}
+
+impl<T, A: Allocator> Vec<T, A> {
+    export fn new_in(A allocator) -> Vec<T, A> {
+        return Vec<T, A> { .ptr = null, .length = 0, .capacity = 0, .allocator = move(allocator) };
     }
 
     export fn len(@borrowed Self* self) -> usize {
@@ -349,9 +435,14 @@ impl<T> Vec<T> {
         if (grown < 4) grown = 4;
         if (self->capacity <= most / 2 && grown < self->capacity * 2) grown = self->capacity * 2;
         unsafe {
-            let p = c_realloc((@raw void*)self->ptr, grown * size);
-            if (p == null) return Err(MemError::OutOfMemory);
-            self->ptr = (@owned T*)p;
+            let a = &self->allocator;
+            var @raw T* p = null;
+            if (self->capacity == 0) {
+                p = a->alloc<T>(grown)?;
+            } else {
+                p = a->resize<T>((@raw T*)&*self->ptr, self->capacity, grown)?;
+            }
+            forget(replace(&mut self->ptr, (@owned T*)p));
         }
         self->capacity = grown;
         return Ok(());
@@ -426,14 +517,148 @@ impl<T> Vec<T> {
     export fn drop(Self self) {
         var v = move(self);
         v.clear();
-        unsafe { free(v.ptr); } // there is nothing left inside
+        unsafe {
+            let a = move(v.allocator);
+            if (v.capacity != 0) (&a)->dealloc<T>((@raw T*)&*v.ptr, v.capacity);
+            forget(move(v.ptr));
+            discard(move(a));
+        }
     }
 }
 
-impl<T: Copy> Vec<T> {
+impl<T: Copy, A: Allocator> Vec<T, A> {
     // Adds copies of `items` at the end: all of them or, on failure, none.
     export fn extend(@mut @borrowed Self* self, @borrowed array<T> items) -> Result<(), MemError> {
         self->reserve(items.length)?;
+        for (let item in items) {
+            self->push(item)?;
+        }
+        return Ok(());
+    }
+}
+
+// --- FixedVec (RFC-0009 §11) ---
+
+union Slots<T, comptime usize N> {
+    u8 none;
+    T[N] items;
+}
+
+// Up to N elements, kept inside the struct itself. It never allocates.
+export struct FixedVec<T, comptime usize N> {
+    private usize length;
+    private Slots<T, N> slots;
+}
+
+impl<T, comptime usize N> FixedVec<T, N> {
+    export fn new() -> FixedVec<T, N> {
+        return FixedVec<T, N> { .length = 0, .slots = Slots<T, N> { .none = 0 } };
+    }
+
+    export fn len(@borrowed Self* self) -> usize {
+        return self->length;
+    }
+
+    export fn capacity(@borrowed Self* self) -> usize {
+        return N;
+    }
+
+    export fn is_empty(@borrowed Self* self) -> bool {
+        return self->length == 0;
+    }
+
+    export fn is_full(@borrowed Self* self) -> bool {
+        return self->length == N;
+    }
+
+    // Fails if there are N elements already, and releases the value then.
+    export fn push(@mut @borrowed Self* self, T value) -> Result<(), MemError> {
+        if (self->length == N) {
+            give_up(move(value));
+            return Err(MemError::OutOfMemory);
+        }
+        unsafe {
+            let base = (@raw T*)&self->slots;
+            base[self->length] = move(value);
+        }
+        self->length += 1;
+        return Ok(());
+    }
+
+    export fn pop(@mut @borrowed Self* self) -> Option<T> {
+        if (self->length == 0) return None;
+        self->length -= 1;
+        unsafe {
+            let base = (@raw T*)&self->slots;
+            return Some(move(base[self->length]));
+        }
+    }
+
+    // Null when `index` is out of range.
+    export fn get(@borrowed Self* self, usize index) -> @borrowed T*? {
+        if (index >= self->length) return null;
+        return &(*self)[index];
+    }
+
+    export fn get_mut(@mut @borrowed Self* self, usize index) -> @mut @borrowed T*? {
+        if (index >= self->length) return null;
+        return &mut (*self)[index];
+    }
+
+    export fn as_slice(@borrowed Self* self) -> @borrowed array<T> {
+        unsafe {
+            return (@borrowed array<T>)array<T> { .data = (@raw T*)&self->slots, .length = self->length };
+        }
+    }
+
+    export fn as_mut_slice(@mut @borrowed Self* self) -> @mut @borrowed array<T> {
+        unsafe {
+            return (@mut @borrowed array<T>)array<T> { .data = (@raw T*)&self->slots, .length = self->length };
+        }
+    }
+
+    // Takes out one element and moves the later ones down.
+    export fn remove(@mut @borrowed Self* self, usize index) -> Option<T> {
+        if (index >= self->length) return None;
+        unsafe {
+            let base = (@raw T*)&self->slots;
+            let taken = move(base[index]);
+            self->length -= 1;
+            for (var usize i = index; i < self->length; i++) {
+                base[i] = move(base[i + 1]);
+            }
+            return Some(move(taken));
+        }
+    }
+
+    // Releases every element.
+    export fn clear(@mut @borrowed Self* self) {
+        comptime if (needs_free<T>()) {
+            comptime if (can_drop<T>()) {
+                while (true) {
+                    match self->pop() {
+                        Some(item) => discard(move(item)),
+                        None => { return; }
+                    }
+                }
+            } else {
+                assert(self->length == 0, "these elements have to be taken out one by one");
+            }
+        }
+        self->length = 0;
+    }
+
+    export fn drop(Self self) {
+        var v = move(self);
+        v.clear();
+        unsafe { forget(move(v)); } // there is nothing left inside
+    }
+}
+
+impl<T: Copy, comptime usize N> FixedVec<T, N> {
+    // Adds copies of `items` at the end: all of them or, on failure, none.
+    export fn extend(@mut @borrowed Self* self, @borrowed array<T> items) -> Result<(), MemError> {
+        if (items.length > N - self->length) return Err(MemError::OutOfMemory);
         for (let item in items) {
             self->push(item)?;
         }
@@ -452,10 +677,11 @@ struct Entry<K, V> {
 // 0 for an empty one, otherwise the key's hash with the highest bit set. The
 // entries follow. The type of `table` names the entries, so that the map is known
 // to hold whatever they borrow.
-export struct HashMap<K, V> {
+export struct HashMap<K, V, A: Allocator = Heap> {
     private @owned Entry<K, V>*? table;
     private usize capacity; // zero or a power of two
     private usize length;
+    private A allocator;
 }
 
 fn same_key<K: Comparable>(@borrowed K* a, @borrowed K* b) -> bool {
@@ -468,7 +694,13 @@ fn tag_of<K: Hashable>(@borrowed K* key) -> u64 {
 
 impl<K: Hashable + Comparable, V> HashMap<K, V> {
     export fn new() -> HashMap<K, V> {
-        return HashMap<K, V> { .table = null, .capacity = 0, .length = 0 };
+        return HashMap<K, V>::new_in(Heap {});
+    }
+}
+
+impl<K: Hashable + Comparable, V, A: Allocator> HashMap<K, V, A> {
+    export fn new_in(A allocator) -> HashMap<K, V, A> {
+        return HashMap<K, V, A> { .table = null, .capacity = 0, .length = 0, .allocator = move(allocator) };
     }
 
     export fn len(@borrowed Self* self) -> usize {
@@ -480,7 +712,42 @@ impl<K: Hashable + Comparable, V> HashMap<K, V> {
     }
 
     fn entries(@raw u64* table, usize capacity) -> @raw Entry<K, V>* {
-        unsafe { return (@raw Entry<K, V>*)(table + capacity); }
+        let align = alignof(Entry<K, V>);
+        unsafe { return (@raw Entry<K, V>*)((@raw u8*)table + (capacity * sizeof(u64) + align - 1) / align * align); }
+    }
+
+    // The table is allocated as an array of whichever needs the higher alignment.
+    fn units(usize capacity) -> usize {
+        comptime if (alignof(Entry<K, V>) > alignof(u64)) {
+            return capacity + (capacity * sizeof(u64) + sizeof(Entry<K, V>) - 1) / sizeof(Entry<K, V>);
+        } else {
+            return capacity + (capacity * sizeof(Entry<K, V>) + sizeof(u64) - 1) / sizeof(u64);
+        }
+    }
+
+    fn new_table(@borrowed A* a, usize capacity) -> Result<@raw u64*, MemError> {
+        if (capacity > 0x3FFFFFFFFFFFFFFF_usize / (sizeof(u64) + sizeof(Entry<K, V>))) return Err(MemError::OutOfMemory);
+        unsafe {
+            comptime if (alignof(Entry<K, V>) > alignof(u64)) {
+                let p = (@raw u64*)a->alloc<Entry<K, V>>(Self::units(capacity))?;
+                c_memset((@raw void*)p, 0, capacity * sizeof(u64));
+                return Ok(p);
+            } else {
+                let p = a->alloc<u64>(Self::units(capacity))?;
+                c_memset((@raw void*)p, 0, capacity * sizeof(u64));
+                return Ok(p);
+            }
+        }
+    }
+
+    fn free_table(@borrowed A* a, @raw u64* table, usize capacity) {
+        unsafe {
+            comptime if (alignof(Entry<K, V>) > alignof(u64)) {
+                a->dealloc<Entry<K, V>>((@raw Entry<K, V>*)table, Self::units(capacity));
+            } else {
+                a->dealloc<u64>(table, Self::units(capacity));
+            }
+        }
     }
 
     // The slot of `key`, or the free one where it belongs.
@@ -497,13 +764,9 @@ impl<K: Hashable + Comparable, V> HashMap<K, V> {
     }
 
     fn grow(@mut @borrowed Self* self) -> Result<(), MemError> {
-        comptime {
-            static_assert(alignof(Entry<K, V>) <= 16, "keys and values aligned to more than 16 bytes are not supported");
-        }
         unsafe {
             let usize capacity = match self->capacity == 0 { true => 8, false => self->capacity * 2 };
-            let tags = (@raw u64*)c_calloc(capacity, sizeof(u64) + sizeof(Entry<K, V>));
-            if (tags == null) return Err(MemError::OutOfMemory);
+            let tags = Self::new_table(&self->allocator, capacity)?;
             let all = Self::entries(tags, capacity);
             if (self->capacity != 0) {
                 let old = (@raw u64*)&*self->table;
@@ -515,7 +778,7 @@ impl<K: Hashable + Comparable, V> HashMap<K, V> {
                     tags[i] = old[n];
                     all[i] = move(from[n]);
                 }
-                c_free((@raw void*)old);
+                Self::free_table(&self->allocator, old, self->capacity);
             }
             forget(replace(&mut self->table, (@owned Entry<K, V>*)tags));
             self->capacity = capacity;
@@ -650,7 +913,12 @@ impl<K: Hashable + Comparable, V> HashMap<K, V> {
     export fn drop(Self self) {
         var map = move(self);
         map.clear();
-        unsafe { free(map.table); } // there is nothing left inside
+        unsafe {
+            let a = move(map.allocator);
+            if (map.capacity != 0) Self::free_table(&a, (@raw u64*)&*map.table, map.capacity);
+            forget(move(map.table));
+            discard(move(a));
+        }
     }
 }
 
@@ -706,7 +974,7 @@ fn formatted(@raw array<u8> text) -> Result<String, StringError> {
             c_free((@raw void*)text.data);
             return Err(StringError::Invalid);
         }
-        return Ok(String { .bytes = Vec<u8> { .ptr = (@owned u8*)text.data, .length = text.length, .capacity = text.length + 1 } });
+        return Ok(String { .bytes = Vec<u8> { .ptr = (@owned u8*)text.data, .length = text.length, .capacity = text.length + 1, .allocator = Heap {} } });
     }
 }
 
@@ -883,21 +1151,23 @@ impl Arena {
     // `count` copies of `fill`.
     export fn alloc<T: Copy>(@borrowed Self* self, usize count, T fill) -> Result<@mut @borrowed array<T>, MemError> {
         unsafe {
-            let base = (usize)self->start;
-            var old = load(self->used, Relaxed);
-            while (true) {
-                let at = (base + old + alignof(T) - 1) / alignof(T) * alignof(T) - base;
-                if (at > self->size || count > (self->size - at) / if_zero(sizeof(T))) return Err(MemError::OutOfMemory);
-                match compare_exchange(self->used, old, at + count * sizeof(T)) {
-                    Ok(_) => {
-                        let items = (@raw T*)(self->start + at);
-                        for (var usize i = 0; i < count; i++) {
-                            items[i] = fill;
-                        }
-                        return Ok((@mut @borrowed array<T>)array<T> { .data = items, .length = count });
-                    }
-                    Err(now) => { old = now; }
-                }
+            let items = self->take<T>(count)?;
+            for (var usize i = 0; i < count; i++) {
+                items[i] = fill;
+            }
+            return Ok((@mut @borrowed array<T>)array<T> { .data = items, .length = count });
+        }
+    }
+
+    unsafe fn take<T>(@borrowed Self* self, usize count) -> Result<@raw T*, MemError> {
+        let base = (usize)self->start;
+        var old = load(self->used, Relaxed);
+        while (true) {
+            let at = (base + old + alignof(T) - 1) / alignof(T) * alignof(T) - base;
+            if (at > self->size || count > (self->size - at) / if_zero(sizeof(T))) return Err(MemError::OutOfMemory);
+            match compare_exchange(self->used, old, at + count * sizeof(T)) {
+                Ok(_) => { return Ok((@raw T*)(self->start + at)); }
+                Err(now) => { old = now; }
             }
         }
     }
@@ -913,6 +1183,35 @@ impl Arena {
 
     export fn drop(Self self) {
         free(self.memory);
+    }
+}
+
+// A borrowed arena serves as the allocator of a container.
+impl Allocator for @borrowed Arena* {
+    unsafe fn alloc<T>(@borrowed Self* self, usize count) -> Result<@raw T*, MemError> {
+        return (*self)->take<T>(count);
+    }
+
+    unsafe fn resize<T>(@borrowed Self* self, @raw T* ptr, usize old, usize count) -> Result<@raw T*, MemError> {
+        let arena = *self;
+        let size = bytes_of<T>(count);
+        if (size == 0) return Err(MemError::OutOfMemory);
+        // The latest block can change its size in place.
+        let at = (usize)ptr - (usize)arena->start;
+        if (size <= arena->size - at) {
+            match compare_exchange(arena->used, at + old * sizeof(T), at + size) {
+                Ok(_) => { return Ok(ptr); }
+                Err(_) => {}
+            }
+        }
+        return move_to_new<T, Self>(self, ptr, old, count);
+    }
+
+    // Only the latest block becomes available again before reset().
+    unsafe fn dealloc<T>(@borrowed Self* self, @raw T* ptr, usize count) {
+        let arena = *self;
+        let at = (usize)ptr - (usize)arena->start;
+        match compare_exchange(arena->used, at + count * sizeof(T), at) { _ => {} }
     }
 }
 

@@ -324,19 +324,59 @@ Module *Program::findImport(Module *from, const std::vector<PathSeg> &path, size
 
 // --- types ---
 
+bool Program::rightKind(const GenericParam &g, Type *t, Loc l) {
+  if (t->k == TK::Error || g.isNumber == (t->k == TK::Number))
+    return true;
+  diag.error(l, "E0310", "'" + g.name + "' stands for a " + (g.isNumber ? "number" : "type") + ", but " + tc.str(t) + " is a " +
+                             (g.isNumber ? "type" : "number"))
+      .note(g.loc, "declared here");
+  return false;
+}
+
+Type *Program::defaultArg(Decl *d, Module *m, const std::vector<Type *> &before, size_t i) {
+  GenericEnv env;
+  for (size_t k = 0; k < i; k++)
+    env.types.push_back({d->generics[k].name, before[k]});
+  TypeScope own{m, &env, PtrDefault::Required, false};
+  own.numbers = true;
+  return resolveType(*d->generics[i].def, own);
+}
+
+void Program::settle(Type *t) {
+  t = tc.shallow(t);
+  if (!tc.hasInfer(t))
+    return;
+  if (t->elem)
+    settle(t->elem);
+  for (size_t i = 0; i < t->args.size(); i++)
+    if (tc.shallow(t->args[i])->k == TK::Infer && t->isNominal() && t->decl->generics[i].def)
+      tc.unify(t->args[i], defaultArg(t->decl, t->mod, t->args, i));
+    else
+      settle(t->args[i]);
+}
+
 Type *Program::nominalType(Decl *d, Module *m, const std::vector<TypeExprP> &args, const TypeScope &s, Loc loc) {
   std::vector<Type *> as;
+  TypeScope in = s;
+  in.numbers = true;
   for (auto &a : args)
-    as.push_back(resolveType(*a, s));
-  size_t want = d->generics.size();
-  if (as.empty() && want && s.inferArgs)
+    as.push_back(resolveType(*a, in));
+  size_t want = d->generics.size(), need = 0;
+  while (need < want && !d->generics[need].def)
+    need++;
+  if (as.size() < want && ((as.empty() && s.inferArgs) || (s.inferRest && as.size() >= need)))
     while (as.size() < want)
       as.push_back(tc.infer());
-  if (as.size() != want) {
-    diag.error(loc, "E0310", "'" + d->name + "' takes " + std::to_string(want) + " generic argument" +
-                                 (want == 1 ? "" : "s") + ", but " + std::to_string(as.size()) + " given");
+  if (as.size() > want || as.size() < need) {
+    diag.error(loc, "E0310", "'" + d->name + "' takes " + (need < want ? std::to_string(need) + " to " : "") + std::to_string(want) +
+                                 " generic argument" + (want == 1 ? "" : "s") + ", but " + std::to_string(as.size()) + " given");
     return tc.error;
   }
+  while (as.size() < want)
+    as.push_back(defaultArg(d, m, as, as.size()));
+  for (size_t i = 0; i < want; i++)
+    if (Type *t = tc.shallow(as[i]); t->k != TK::Infer && !rightKind(d->generics[i], t, i < args.size() ? args[i]->loc : loc))
+      return tc.error;
   if (std::any_of(as.begin(), as.end(), [](Type *t) { return t->k == TK::Error; }))
     return tc.error;
   static const std::map<Decl::Kind, TK> k = {{Decl::Struct, TK::Struct},     {Decl::Union, TK::Union},
@@ -362,6 +402,16 @@ Type *Program::nominalType(Decl *d, Module *m, const std::vector<TypeExprP> &arg
       return b;
   }
   return t;
+}
+
+bool Program::waits(const Expr &e, const GenericEnv &env) {
+  if (e.kind == Expr::Path && e.path.size() == 1)
+    if (Type *n = env.findType(e.path[0].name); n && tc.shallow(n)->k == TK::Infer)
+      return true;
+  for (auto *x : {e.a.get(), e.b.get(), e.c.get()})
+    if (x && waits(*x, env))
+      return true;
+  return std::any_of(e.args.begin(), e.args.end(), [&](const Arg &a) { return waits(*a.value, env); });
 }
 
 Type *Program::resolveType(const TypeExpr &t, const TypeScope &s) {
@@ -405,6 +455,11 @@ Type *Program::resolveType(const TypeExpr &t, const TypeScope &s) {
   case TypeExpr::Array: {
     Type *e = resolveType(*t.elem, s);
     Value v;
+    if (t.expr->kind == Expr::Path && t.expr->path.size() == 1 && s.env)
+      if (Type *n = s.env->findType(t.expr->path[0].name); n && (tc.shallow(n)->k == TK::Infer || tc.shallow(n)->k == TK::Error))
+        return e->k == TK::Error ? e : tc.array(e, n);
+    if (s.env && waits(*t.expr, *s.env)) // as in `T[N + 1]`; the call checks it once N is known
+      return e->k == TK::Error ? e : tc.array(e, tc.infer());
     if (!eval(*t.expr, tc.usize, s.mod, s.env ? *s.env : GenericEnv(), v))
       return tc.error;
     if (e->k == TK::Void) {
@@ -440,6 +495,12 @@ Type *Program::resolveType(const TypeExpr &t, const TypeScope &s) {
       return tc.error;
     return v.type;
   }
+  case TypeExpr::Number: {
+    Value v;
+    if (!eval(*t.expr, tc.usize, s.mod, s.env ? *s.env : GenericEnv(), v))
+      return tc.error;
+    return tc.number((uint64_t)v.i);
+  }
   case TypeExpr::Path: break;
   }
 
@@ -452,6 +513,13 @@ Type *Program::resolveType(const TypeExpr &t, const TypeScope &s) {
     }
     if (s.env)
       r = n == "Self" && s.env->self ? s.env->self : s.env->findType(n);
+    if (!r && s.env && s.numbers)
+      if (auto *c = s.env->findConst(n); c && tc.strip(c->second) == tc.usize && t.args.empty())
+        return tc.number((uint64_t)c->first.i);
+    if (r && tc.shallow(r)->k == TK::Number && !s.numbers) {
+      diag.error(t.loc, "E0313", "'" + n + "' is a number, not a type");
+      return tc.error;
+    }
     if (!r)
       r = tc.prim(n);
     if (r && !t.args.empty()) {
@@ -478,8 +546,20 @@ Type *Program::resolveType(const TypeExpr &t, const TypeScope &s) {
     std::string full;
     for (auto &p : t.path)
       full += (full.empty() ? "" : "::") + p;
+    if (!d && s.numbers && std::islower((unsigned char)full[0])) {
+      diag.error(t.loc, "E0312", "'" + full + "' is neither a type nor a constant").help("a generic number has to be known at compile time");
+      return tc.error;
+    }
     if (!d) {
       explainMissing(diag.error(t.loc, "E0312", "unknown type '" + full + "'"), m ? m : s.mod, t.path.back());
+      return tc.error;
+    }
+    if (s.numbers && d->kind == Decl::Const && t.args.empty()) {
+      auto c = constant(d, m);
+      if (tc.strip(c.second) == tc.usize && c.first.k == Value::Int)
+        return tc.number((uint64_t)c.first.i);
+      if (c.second->k != TK::Error)
+        diag.error(t.loc, "E0304", "a generic number has type usize, but '" + full + "' has type " + tc.str(c.second));
       return tc.error;
     }
     if (d->kind != Decl::Struct && d->kind != Decl::Union && d->kind != Decl::RawUnion && d->kind != Decl::Enum &&
@@ -585,7 +665,7 @@ void Program::completeType(Type *t) {
       Type *ft = resolveType(*f.type, s);
       if (!checkComplete(ft, f.type->loc))
         ft = tc.error;
-      if (t->k == TK::RawUnion && ft->k != TK::Error && tc.needsFree(ft))
+      if (t->k == TK::RawUnion && !t->mod->isPrelude && ft->k != TK::Error && tc.needsFree(ft))
         diag.error(f.loc, "E0412", "raw union fields cannot be @owned")
             .help("use a tagged union, so that the compiler knows which field is live");
       t->fields.push_back({f.name, ft, f.isConst, f.isPrivate});
@@ -719,9 +799,12 @@ bool Program::implements(Type *t, Decl *p, FnRef *out) {
 bool Program::checkBounds(const std::vector<GenericParam> &gs, const GenericEnv &env, Module *m, Loc loc) {
   bool ok = true;
   for (auto &g : gs)
+    if (Type *t = env.findType(g.name); t && !rightKind(g, tc.shallow(t), loc))
+      ok = false;
+  for (auto &g : gs)
     for (auto &b : g.bounds) {
       Type *t = env.findType(g.name);
-      if (t && !implements(t, b, m)) {
+      if (t && tc.shallow(t)->k != TK::Number && !implements(t, b, m)) {
         ok = false;
         diag.error(loc, "E0502", "type '" + tc.str(t) + "' does not implement protocol '" + b + "'")
             .note(g.loc, "required by this bound");
@@ -787,7 +870,7 @@ FnInst *Program::instance(const FnRef &f) {
     inst->linkName = "main.main";
   if (f.decl->exported && !f.mod->isPrelude && !f.decl->isExtern) {
     static const std::set<std::string> kRuntime = {"abort", "atoi", "calloc", "dprintf", "fflush", "free",
-                                                   "memcmp", "memcpy", "memset", "printf", "realloc", "write",
+                                                   "memcmp", "memcpy", "memset", "malloc", "aligned_alloc", "printf", "realloc", "write",
                                                    "pthread_create", "pthread_join", "pthread_detach", "pthread_exit",
                                                    "sched_yield", "syscall", "usleep"};
     if (kRuntime.count(inst->linkName) && !opts.freestanding)
