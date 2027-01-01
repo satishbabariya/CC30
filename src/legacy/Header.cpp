@@ -595,8 +595,13 @@ private:
       return;
     }
     std::string why;
-    if (auto s = spell(t, Use::Param, why))
+    if (auto s = spell(t, Use::Param, why)) {
+      if (t.k != CType::Fn && *s != safe(name) && declared_.insert(safe(name)).second) {
+        H.source += "export type " + safe(name) + " = " + *s + ";\n";
+        return;
+      }
       why = "C's name for " + std::string(t.k == CType::Scalar ? "" : "@raw ") + *s;
+    }
     skip(name, why);
   }
 

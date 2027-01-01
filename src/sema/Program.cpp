@@ -440,7 +440,7 @@ Type *Program::nominalType(Decl *d, Module *m, const std::vector<TypeExprP> &arg
       diag.error(loc, "E0351", "type '" + d->name + "' is defined in terms of itself").help("use a struct");
       return tc.error;
     }
-    if (b->k != TK::Int && b->k != TK::Float && b->k != TK::Bool)
+    if (m->isLegacy || (b->k != TK::Int && b->k != TK::Float && b->k != TK::Bool)) // C's typedefs are weak
       return b;
   }
   return t;

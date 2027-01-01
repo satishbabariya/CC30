@@ -747,8 +747,8 @@ private:
       if (tc.isFat(t))
         return v.k == Value::Global ? llvm::ConstantStruct::get(fat_, {global(v.global), vtable(v.type, t)}) : llvm::Constant::getNullValue(fat_);
       return v.k == Value::Global ? (llvm::Constant *)global(v.global) : llvm::ConstantPointerNull::get(ptr_);
-    case TK::Fn:
-      return function(v.fn);
+    case TK::Fn: // null only for C
+      return v.k == Value::Null ? (llvm::Constant *)llvm::ConstantPointerNull::get(ptr_) : function(v.fn);
     case TK::Array: {
       std::vector<llvm::Constant *> e;
       bool same = true;
@@ -1075,7 +1075,7 @@ private:
     LV a = value(r.a), b = value(r.b);
     const std::string &op = r.op;
     bool cmp = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
-    if (t->k == TK::String) {
+    if (t->k == TK::String || t->k == TK::Slice) {
       LV la = ir.CreateExtractValue(a, 1), lb = ir.CreateExtractValue(b, 1);
       LV same = ir.CreateICmpEQ(la, lb);
       LV n = ir.CreateSelect(same, la, sizeOf(0));

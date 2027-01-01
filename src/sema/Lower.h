@@ -140,7 +140,8 @@ private:
   void finishClosure();
   void ownCaptures();
   bool release(const Place &p, Type *t, Loc l, int depth = 0);
-  bool canRelease(Type *t, int depth = 0);
+  bool canRelease(Type *t);
+  bool canRelease(Type *t, std::set<Type *> &seen);
   bool findDrop(Type *t, FnRef &m);
   void dropArray(Val items, Loc l);
   void privateField(Type *t, size_t field, Loc l);

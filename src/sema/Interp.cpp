@@ -363,6 +363,18 @@ private:
       Value a, b;
       if (!operand(f, r.a, a, l) || !operand(f, r.b, b, l))
         return false;
+      if (Type *t = tc.strip(r.a.ty); t->k == TK::Slice || (t->k == TK::String && b.k == Value::Agg)) {
+        auto text = [](const Value &v) {
+          if (v.k == Value::Str)
+            return v.s;
+          std::string s;
+          for (__int128 i = 0; i < v.elems.at(2).i; i++)
+            s += (char)v.elems.at(0).ref->elems.at((size_t)(v.elems.at(1).i + i)).i;
+          return s;
+        };
+        out = Value::integer((text(a) == text(b)) == (r.op == "=="));
+        return true;
+      }
       if (foldBinary(tc, r.op, a, b, tc.strip(r.a.ty), r.overflow, out, trap))
         return true;
       return fail(l, "E1613", trap.empty() ? "this operation is not available at compile time" : trap);

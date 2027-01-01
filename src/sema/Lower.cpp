@@ -1339,7 +1339,7 @@ Pat Lowerer::pattern(const Pattern &p, Type *type) {
     r.k = Pat::Deref;
     r.subs.push_back(pattern(*p.subs[0], t->elem));
     return r;
-  case Pattern::Lit: case Pattern::Range: {
+  case Pattern::Lit: case Pattern::Range: constantPattern: {
     auto value = [&](const Expr &e, Value &v) {
       Value x;
       Type *vt = nullptr;
@@ -1347,24 +1347,37 @@ Pat Lowerer::pattern(const Pattern &p, Type *type) {
         v = Value::of(Value::Null);
         return t->k == TK::Ptr && t->nullable;
       }
-      if (t->k != TK::Int && t->k != TK::Bool && t->k != TK::Float && t->k != TK::String)
+      if (t->k != TK::Int && t->k != TK::Bool && t->k != TK::Float && !tc.isBytes(t))
         return false;
-      if (!P.eval(e, nullptr, mod, env, x, &vt))
+      if (e.kind == Expr::Path) {
+        PathRes c = resolvePath(e, nullptr);
+        if (c.type && c.type->k == TK::Error) {
+          v = {};
+          return true;
+        }
+        if (c.k != PathRes::Const && c.k != PathRes::Global)
+          return false;
+        x = c.value;
+        vt = tc.strip(c.type);
+      } else if (!P.eval(e, nullptr, mod, env, x, &vt)) {
         return false;
-      bool lit = e.kind == Expr::Int || e.kind == Expr::Char || e.kind == Expr::Unary;
-      if (t->k == TK::Int && vt->k == TK::Int && (lit || vt == t)) {
+      }
+      if (t->k == TK::Int && vt->k == TK::Int) {
         __int128 hi = ((__int128)1 << (t->bits - t->isSigned)) - 1, lo = t->isSigned ? -hi - 1 : 0;
         if (x.i < lo || x.i > hi)
           d.error(e.loc, "E0309", "value does not fit in " + tc.str(t));
-      } else if (vt->k != t->k) {
+      } else if (vt->k != t->k && !(vt->k == TK::String && tc.isBytes(t))) {
         return false;
       }
       v = x;
       return true;
     };
     Value lo, hi;
+    bool lit = p.lo->kind != Expr::Path && (!p.hi || p.hi->kind != Expr::Path);
     if (t->k == TK::Error || !value(*p.lo, lo) || (p.hi && !value(*p.hi, hi)))
-      return wrong("this literal");
+      return wrong(lit ? "this literal" : "this constant");
+    if (lo.k == Value::Undef || (p.hi && hi.k == Value::Undef))
+      return r; // reported already
     if (lo.k == Value::Int) {
       r.k = Pat::IntRange;
       r.lo = lo.i;
@@ -1392,6 +1405,11 @@ Pat Lowerer::pattern(const Pattern &p, Type *type) {
     int v = t->k == TK::Enum || t->k == TK::Union ? findVariant(p.path.back()) : -1;
     if (v >= 0 && prefixOk() && !p.byRef)
       return variant(v);
+    if (p.lo && !p.byRef && t->k != TK::Error && !(p.path.size() == 1 && isVar(p.path[0]))) {
+      PathRes c = resolvePath(*p.lo, nullptr, true);
+      if (c.k == PathRes::Const || c.k == PathRes::Global)
+        goto constantPattern;
+    }
     if (p.path.size() == 1) {
       if (!p.byRef && (t->k == TK::Enum || t->k == TK::Union) && isupper((unsigned char)p.path[0][0]))
         d.warn(p.loc, "W1808", "'" + p.path[0] + "' is not a variant of " + tc.str(type) + "; this binds a new name");
@@ -1482,7 +1500,7 @@ void Lowerer::testPattern(const Pat &p, const Place &at, int fail) {
   case Pat::FloatLit:
     return compare("==", constant(Value::real(p.f), p.ty));
   case Pat::StrLit:
-    return compare("==", constant(Value::str(p.name), p.ty));
+    return compare("==", constant(Value::str(p.name), tc.string));
   case Pat::Null: {
     compare("==", constant(Value::of(Value::Null), p.ty));
     // compare() left the branch in the previous block; attach the null fact.

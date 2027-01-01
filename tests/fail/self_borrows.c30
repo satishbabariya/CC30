@@ -1,0 +1,20 @@
+struct In { Vec<i32> v; @borrowed i32*? r; }
+struct Out { @mut @borrowed In* m; }
+fn self1(@mut @borrowed In* m) { m->r = &m->v[0]; } //~ E0406
+fn self2(@mut @borrowed In* m) { let q = &mut *m; let x = &q->v[0]; q->r = x; } //~ E0406
+fn self3(@mut @borrowed Out* o) { o->m->r = &o->m->v[0]; } //~ E0406
+fn self4(Out o) { o.m->r = &o.m->v[0]; } //~ E0406
+fn put(@mut @borrowed In* m, @borrowed i32* x) { m->r = x; }
+fn self5(@mut @borrowed Out* o) { let x = &o->m->v[0]; put(o->m, x); } //~ E2001 E0406
+fn self6(@mut @borrowed In* m) { replace(&mut m->r, &m->v[0]); } //~ E2001 E0406
+fn self7(@mut @borrowed In* m) { let c = mut || { m->r = &m->v[0]; }; c(); } //~ E0406
+fn first(@borrowed Vec<i32>* v) -> @borrowed i32* { return &(*v)[0]; }
+fn self8(@mut @borrowed In* m) { m->r = first(&m->v); } //~ E0406
+fn self9(@mut @borrowed In* m) { m->r = m->v.get(0); } //~ E0406
+struct W { @borrowed i32*? r; }
+fn two(@mut @borrowed Vec<i32>* v, @mut @borrowed W* w) { w->r = &(*v)[0]; }
+fn caller(@mut @borrowed Vec<i32>* v) { var w = W { .r = null }; two(v, &mut w); v->clear(); if (w.r != null) printf("%d\n", *w.r); } //~ E2001
+struct Both { @mut @borrowed Vec<i32>* v; @borrowed i32*? r; }
+fn b1(@mut @borrowed Both* b) { b->r = &(*b->v)[0]; } //~ E0406
+fn b2(@mut @borrowed Both* b) { b->r = b->v->get(0); } //~ E0406
+fn main() {}

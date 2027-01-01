@@ -902,7 +902,27 @@ Lowerer::Val Lowerer::sliceExpr(const Expr &e, bool mut) {
   auto bound = [&](const Expr *x, Operand def) {
     if (!x)
       return def;
-    return pinned(exprTo(*x, tc.usize, "slice bound"), x->loc).op;
+    Val v = expr(*x, tc.usize);
+    Type *t = tc.strip(v.ty);
+    if (t->k != TK::Int || t == tc.usize || v.op.k == Operand::Const)
+      return pinned(coerce(v, tc.usize, x->loc, "slice bound"), x->loc).op;
+    // Like an index: negative values become huge and fail the bounds check.
+    auto cast = [&](Val from, Type *to) {
+      Rvalue r;
+      r.k = Rvalue::Cast;
+      r.a = from.op;
+      return fromRvalue(r, to, x->loc);
+    };
+    if (t->bits <= tc.usize->bits)
+      return cast(v, tc.usize).op;
+    Val wide = cast(v, tc.u64), low = cast(wide, tc.usize);
+    auto keep = [](Val v) {
+      v.op.k = Operand::Copy;
+      return v;
+    };
+    Val same = binaryVals("==", cast(keep(low), tc.u64), keep(wide), x->loc);
+    assertion(same.op, "slice out of bounds", x->loc);
+    return low.op;
   };
   r.a = bound(e.b.get(), constant(Value::integer(0), tc.usize));
   r.b = bound(e.c.get(), elementCount(b, e.loc));
@@ -997,6 +1017,11 @@ Lowerer::Val Lowerer::pinned(Val v, Loc l) {
 Lowerer::Val Lowerer::literalInt(const Expr &e, bool neg, Type *want) {
   Type *t = nullptr;
   Type *w = want ? tc.strip(want) : nullptr;
+  if (e.kind == Expr::Int && e.op.empty() && w && w->k == TK::Float) { // f64 x = 0;
+    double f = w->bits == 32 ? (double)(float)e.ival : (double)e.ival;
+    if (f < 0x1p127 && (unsigned __int128)f == (unsigned __int128)e.ival)
+      return constVal(Value::real(neg && f ? -f : f), tc.shallow(want));
+  }
   if (!e.op.empty())
     t = tc.prim(e.op);
   else if (w && w->k == TK::Int)
@@ -1139,6 +1164,8 @@ Lowerer::Val Lowerer::binaryVals(const std::string &op, Val a, Val b, Loc l) {
       return fromRvalue(r, a.ty, l);
     }
   }
+  if (eq && tc.isBytes(ta) && tc.isBytes(tb) && (ta->k == TK::Slice || tb->k == TK::Slice))
+    return fromRvalue(r, tc.boolT, l); // compares what they contain, as for strings
   if (!shift && tc.shallow(a.ty) != tc.shallow(b.ty) && !tc.unify(a.ty, b.ty)) {
     auto &x = d.error(l, "E0304", "mismatched types " + tc.str(a.ty) + " and " + tc.str(b.ty) + " for '" + op + "'");
     if (ta->k == TK::Int && tb->k == TK::Int)
@@ -1357,6 +1384,26 @@ Lowerer::Val Lowerer::structLit(const Expr &e, Type *want) {
     r.ops = {p.op, exprTo(*e.fields[1].value, tc.usize, "length").op};
     return fromRvalue(r, t, e.loc);
   }
+  // In a struct from a C header the rest is zero, as in C.
+  bool rest = s->mod && s->mod->isLegacy && tc.zeroable(s);
+  auto zeroed = [&] {
+    Inst i{};
+    i.k = Inst::Zero;
+    i.loc = e.loc;
+    i.dest.local = temp(t, e.loc);
+    Place p = i.dest;
+    emit(std::move(i));
+    return p;
+  };
+  auto value = [&](Place p) {
+    Operand o;
+    o.k = Operand::Consume;
+    o.place = p;
+    o.ty = t;
+    return Val{o, t};
+  };
+  if (s->k == TK::RawUnion && rest && e.fields.empty())
+    return value(zeroed());
   if (s->k == TK::RawUnion || s->k != TK::Struct) {
     if (s->k == TK::RawUnion && e.fields.size() == 1) {
       tc.complete(s);
@@ -1402,6 +1449,17 @@ Lowerer::Val Lowerer::structLit(const Expr &e, Type *want) {
   for (size_t i = 0; i < ops.size(); i++)
     if (!ops[i])
       missing += (missing.empty() ? "'" : ", '") + s->fields[i].name + "'";
+  if (!missing.empty() && !bad && rest) {
+    Place p = zeroed();
+    for (size_t i = 0; i < ops.size(); i++)
+      if (ops[i]) {
+        Rvalue x;
+        x.a = *ops[i];
+        x.ty = s->fields[i].type;
+        assign(p.with(Proj::Field, i), x, e.loc);
+      }
+    return value(p);
+  }
   if (!missing.empty() && !bad)
     d.error(e.loc, "E0338", "missing field " + missing + " in " + tc.str(t)).note("every field must be initialized");
   if (bad || !missing.empty())
@@ -1941,9 +1999,13 @@ Lowerer::Val Lowerer::finishCall(FnRef f, const Expr &e, const PlaceV *self, Typ
       }
       if (p.isComptime)
         continue;
-      Val v = exprTo(*a.value, sig.params[n + first], "argument");
+      // C may be told that there is no callback. CC30 never sees such a pointer.
+      Type *to = sig.params[n + first];
+      bool none = dc.isExtern && a.value->kind == Expr::Null && tc.strip(to)->k == TK::Fn;
+      Val v = none ? constVal(Value::of(Value::Null), to) : exprTo(*a.value, to, "argument");
       bad |= tc.shallow(v.ty)->k == TK::Error;
-      bool later = false;
+      // `v.push(v[0])` reads v before it is borrowed for the call.
+      bool later = self && v.op.k != Operand::Const && (!v.op.place.proj.empty() || v.op.place.local == self->p.local);
       for (size_t k = n + 1; k < e.args.size(); k++)
         later |= !simple(*e.args[k].value);
       args.push_back(later ? pinned(v, a.value->loc).op : v.op);
@@ -2334,8 +2396,7 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
     r.a = v.op;
     return fromRvalue(r, t, e.loc);
   }
-  if (n == "drop") { // drop(v) calls v.drop()
-    FnRef m0;
+  if (n == "drop") { // drop(v) calls v.drop(), or releases each part
     if (!count(1, 1))
       return unit;
     PlaceV v = place(*(e.args[0].value->kind == Expr::Move ? e.args[0].value->a : e.args[0].value));
@@ -2357,7 +2418,8 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
     }
     if (Type *t = tc.strip(v.ty); t->k == TK::Array) { // drops each element
       if (!tc.needsFree(t)) {
-        d.error(e.loc, "E0415", tc.str(t) + " owns nothing to release");
+        if (env.types.empty())
+          d.error(e.loc, "E0415", tc.str(t) + " owns nothing to release");
         return unit;
       }
       dropArray(use(v, e.loc), e.loc);
@@ -2373,26 +2435,22 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
       assign(whole, r, e.loc);
       return release(whole, t, e.loc);
     };
-    if (Type *t = tc.strip(v.ty); t->k == TK::Union && !P.findMethod(t, "drop", m0) && canRelease(t)) {
-      if (!tc.needsFree(t))
+    Type *t = tc.strip(v.ty);
+    FnRef m;
+    bool method = !t->isPtrLike() && (mod->isPrelude ? findDrop(t, m) : P.findMethod(t, "drop", m));
+    if (!method && !tc.needsFree(t)) {
+      // A generic function does not know whether there is something to do.
+      if (env.types.empty() || t->isPtrLike())
         d.error(e.loc, "E0415", tc.str(t) + " owns nothing to release");
-      else
-        releaseAll(t);
       return unit;
     }
-    if (Type *t = tc.strip(v.ty); mod->isPrelude && (t->isPtrLike() || !findDrop(t, m0))) { // on behalf of the user
-      if (!releaseAll(t))
+    if (!method) {
+      if (!canRelease(t) || !releaseAll(t))
         d.error(e.loc, "E0320", tc.str(v.ty) + " has no method 'drop'").help("define 'fn drop(Self self)' for it");
       return unit;
     }
-    if (Type *t = tc.strip(v.ty); tc.isFat(t) && t->own == Own::Owned) {
-      releaseAll(t);
-      return unit;
-    }
-    FnRef m;
-    if (!P.findMethod(v.ty, "drop", m) || m.decl->params.size() != 1) {
-      d.error(e.loc, "E0320", tc.str(v.ty) + " has no method 'drop'")
-          .help(tc.shallow(v.ty)->isPtrLike() ? "release pointers with 'free'" : "define 'fn drop(Self self)' for it");
+    if (m.decl->params.size() != 1) {
+      d.error(e.loc, "E0320", tc.str(v.ty) + " has no method 'drop'").help("define 'fn drop(Self self)' for it");
       return unit;
     }
     Expr fake;

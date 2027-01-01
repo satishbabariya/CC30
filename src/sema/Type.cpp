@@ -324,14 +324,14 @@ bool TypeCtx::stores(Type *t) {
                               (x->own == Own::Owned && stores(x->elem)));
   });
 }
-// Adds the types found inside t, following owned pointers and, when `borrows`
-// is set, borrowed ones. `pointees` receives what the borrows lead to.
-static void collect(TypeCtx &c, Type *t, bool borrows, std::set<Type *> &seen, std::set<Type *> *pointees) {
+// Adds the types found inside t, following owned pointers and, depending on
+// `borrows`, no borrowed ones (0), only mutable ones (1) or all of them (2). `pointees` receives what the borrows lead to.
+static void collect(TypeCtx &c, Type *t, int borrows, std::set<Type *> &seen, std::set<Type *> *pointees) {
   t = c.strip(t);
   if (!seen.insert(t).second)
     return;
   if (t->isPtrLike()) {
-    if (t->own == Own::Owned || (borrows && t->own == Own::Borrowed)) {
+    if (t->own == Own::Owned || (t->own == Own::Borrowed && borrows >= (t->mut ? 1 : 2))) {
       if (pointees && t->own == Own::Borrowed)
         pointees->insert(c.strip(t->elem));
       collect(c, t->elem, borrows, seen, pointees);
@@ -355,8 +355,8 @@ static void collect(TypeCtx &c, Type *t, bool borrows, std::set<Type *> &seen, s
 }
 bool TypeCtx::canPointInto(Type *to, Type *from, bool through, bool other) {
   std::set<Type *> seen, pointees, inside;
-  collect(*this, to, true, seen, &pointees);
-  collect(*this, from, through, inside, nullptr);
+  collect(*this, to, 2, seen, &pointees);
+  collect(*this, from, through ? 2 : 0, inside, nullptr);
   if (other && std::any_of(seen.begin(), seen.end(), [](Type *t) { return t->k == TK::Closure; }))
     return true; // the closure may have captured anything
   auto plain = [&](Type *t) { t = strip(t); return t->k == TK::Int || t->k == TK::Void; };
@@ -369,6 +369,30 @@ bool TypeCtx::canPointInto(Type *to, Type *from, bool through, bool other) {
   if (std::any_of(inside.begin(), inside.end(), any))
     return true;
   return std::any_of(pointees.begin(), pointees.end(), [&](Type *t) { return inside.count(t) || any(t) || (t->k == TK::Int && t->bits == 8 && inside.count(string)); });
+}
+bool TypeCtx::mayLend(Type *from, Type *to) {
+  std::set<Type *> seen, inside;
+  collect(*this, to, 2, seen, nullptr);
+  collect(*this, from, 1, inside, nullptr);
+  auto opaque = [](Type *t) { return t->k == TK::Closure || t->k == TK::Dynamic || t->k == TK::Infer || t->k == TK::Error || (t->isPtrLike() && t->own == Own::Raw); };
+  if (std::any_of(seen.begin(), seen.end(), opaque) || std::any_of(inside.begin(), inside.end(), opaque))
+    return true;
+  // A slice needs several values in a row: a lone u8 cannot become an array<u8>.
+  std::set<Type *> rows;
+  for (Type *t : inside)
+    if (t->k == TK::Array || (t->k == TK::Slice && (t->own != Own::Borrowed || t->mut)) || (t->k == TK::Ptr && t->own == Own::Owned))
+      rows.insert(strip(t->elem));
+  return std::any_of(seen.begin(), seen.end(), [&](Type *t) {
+    if (!t->isPtrLike() || t->own != Own::Borrowed)
+      return false;
+    Type *e = strip(t->elem);
+    return e->k == TK::Void || (t->k == TK::Slice ? rows : inside).count(e);
+  });
+}
+bool TypeCtx::leadsTo(Type *t, Type *part) {
+  std::set<Type *> inside;
+  collect(*this, t, 1, inside, nullptr);
+  return inside.count(strip(part)) || std::any_of(inside.begin(), inside.end(), [](Type *t) { return t->k == TK::Closure || (t->isPtrLike() && t->own == Own::Raw); });
 }
 bool TypeCtx::zeroValid(Type *t) {
   t = strip(t);

@@ -133,11 +133,16 @@ public:
   bool isCopy(Type *t);
   // Does a value of this type hold @owned pointers that must be released?
   bool needsFree(Type *t);
+  bool isBytes(Type *t) { return (t = strip(t))->k == TK::String || (t->k == TK::Slice && strip(t->elem) == u8); }
   bool hasBorrow(Type *t); // does it contain borrowed pointers?
   bool zeroValid(Type *t); // is all-zero a valid value?
   bool zeroable(Type *t);  // ... that also owns nothing?
   // Can memory of type `to` hold a borrow of something inside a `from`?
   bool canPointInto(Type *to, Type *from, bool through = false, bool other = false); // `through` also follows the borrows in `from`; `other`: closures can carry it
+  // Given only a borrow of a `from`, can safe code make a `to` that needs this
+  // borrow? Not if all it can hold are copies of the shared borrows in `from`.
+  bool mayLend(Type *from, Type *to);
+  bool leadsTo(Type *t, Type *part); // can a `part` be changed through a `t`?
   bool stores(Type *t);    // can a borrow be stored through a value of this type?
   bool runs(Type *t);      // does it contain closures that may change what they captured?
   Layout layout(Type *t);

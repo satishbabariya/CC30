@@ -279,18 +279,23 @@ bool Lowerer::findDrop(Type *t, FnRef &m) {
 }
 
 // Would release() work for a value of type t?
-bool Lowerer::canRelease(Type *t, int depth) {
+bool Lowerer::canRelease(Type *t) {
+  std::set<Type *> seen;
+  return canRelease(t, seen);
+}
+
+bool Lowerer::canRelease(Type *t, std::set<Type *> &seen) {
   t = tc.strip(t);
-  if (!tc.needsFree(t))
+  if (!tc.needsFree(t) || !seen.insert(t).second)
     return true;
-  if (depth > 8)
-    return false;
   if (t->k == TK::Closure)
     return t->closure() != ClosureKind::Once;
-  if (t->isPtrLike())
-    return !tc.strip(t->elem)->decl || !tc.strip(t->elem)->decl->opaque ? !tc.needsFree(t->elem) || (t->k == TK::Ptr && canRelease(t->elem, depth + 1)) : false;
+  if (t->isPtrLike()) {
+    Type *to = tc.strip(t->elem);
+    return !(to->decl && to->decl->opaque) && (!tc.needsFree(to) || (t->k == TK::Ptr && canRelease(to, seen)));
+  }
   if (t->k == TK::Array)
-    return canRelease(t->elem, depth + 1);
+    return canRelease(t->elem, seen);
   if (FnRef m; findDrop(t, m))
     return true;
   if (t->k != TK::Struct && t->k != TK::Union)
@@ -298,10 +303,10 @@ bool Lowerer::canRelease(Type *t, int depth) {
   tc.complete(t);
   bool ok = true;
   for (auto &f : t->fields)
-    ok = ok && canRelease(f.type, depth + 1);
+    ok = ok && canRelease(f.type, seen);
   for (auto &v : t->variants)
     for (auto *p : v.payload)
-      ok = ok && canRelease(p, depth + 1);
+      ok = ok && canRelease(p, seen);
   return ok;
 }
 
@@ -384,13 +389,21 @@ bool Lowerer::release(const Place &p, Type *t, Loc l, int depth) {
     return true;
   }
   if (t->k == TK::Array) {
-    if (!canRelease(t->elem, depth + 1))
+    if (!canRelease(t->elem))
       return false;
     dropArray({v, t}, l);
     return true;
   }
   if (FnRef m; findDrop(t, m)) {
     call(m, v);
+    return true;
+  }
+  if (depth > 0) { // a function of its own, because the type may contain itself
+    if (!canRelease(t))
+      return false;
+    FnRef f = P.genericRef(P.prelude()->symbols.at("discard"), P.prelude());
+    f.env.types = {{"T", t}};
+    call(f, v);
     return true;
   }
   if (t->k == TK::Union) {

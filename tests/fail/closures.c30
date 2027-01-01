@@ -117,9 +117,9 @@ fn too_big() {
     let b = Big { .data = [0] };
     let c = copy || b.data[0]; //~ E1704
 }
-fn unknown_release() {
-    let n = Node { .next = null };
-    let c = move || n.next == null; //~ E1707
+struct Stuck { closure() -> void @move run; i32 n; }
+fn unknown_release(@owned Stuck* s) {
+    let c = move || s->n; //~ E1707
 }
 fn arity() {
     let closure(i32) -> i32 c = || 1; //~ E0343
