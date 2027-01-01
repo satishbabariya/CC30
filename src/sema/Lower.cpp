@@ -270,12 +270,15 @@ void Lowerer::runAction(Action a, Exit e, Loc l) {
   vars_.resize(std::min(vars_.size(), a.vars));
   int us = unsafe_;
   bool id = inDefer_;
+  size_t around = deferScopes_;
   unsafe_ = a.unsafeDepth;
   inDefer_ = true;
+  deferScopes_ = scopes_.size();
   push();
   stmt(*a.defer->s1);
   pop();
   inDefer_ = id;
+  deferScopes_ = around;
   unsafe_ = us;
   vars_ = std::move(vars);
   env.consts = std::move(consts);

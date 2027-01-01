@@ -360,7 +360,7 @@ system.
 | `T*`, `const T*`, `void*` | `@raw T*`, `@raw void*` |
 | function pointers | `fn(...)` for parameters, `@raw void*` elsewhere, because they may be null |
 | `struct`, `union` | a struct or raw union with the same layout |
-| `typedef` of a struct | a type alias; other typedefs are replaced by what they stand for |
+| `typedef` of a struct, number or pointer | another name for the same type; in the other declarations such a name is replaced by what it stands for |
 | members without a name | fields `anon0`, `anon1`, ...; their own fields can be used directly |
 | `enum` | `i32`, and a constant for each enumerator, since C allows other values |
 | `int m[2][3]` | `i32[3][2]`: the innermost dimension comes first |

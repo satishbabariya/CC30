@@ -172,7 +172,23 @@ private:
     return s[o.place.local];
   }
 
-  void store(std::map<int, Loans> &s, const Place &d, const Loans &l, Loc loc) {
+  // `c = c->next`: once c points elsewhere, a borrow that went through its old
+  // value no longer says anything about c. Whoever holds such a borrow also
+  // holds the ones that c itself had, and those stay (see Rvalue::Ref).
+  void forget(std::map<int, Loans> &s, const Place &d, Loans &l) {
+    if (std::any_of(d.proj.begin(), d.proj.end(), [](const Proj &p) { return p.k == Proj::Index; }))
+      return; // one element of many
+    auto old = [&](int id) {
+      const Loan &y = loans_[id];
+      return !y.param && y.place.local == d.local && y.place.proj.size() > d.proj.size() &&
+             std::equal(d.proj.begin(), d.proj.end(), y.place.proj.begin()) && route(y.place, d.proj.size()).foreign;
+    };
+    std::erase_if(l, old);
+    for (auto &[v, held] : s)
+      std::erase_if(held, old);
+  }
+
+  void store(std::map<int, Loans> &s, const Place &d, Loans l, Loc loc) {
     int v = d.local;
     for (int id : l) // `x = f(&x)`, where the result still points into x
       if (report_ && !unsafe_ && d.proj.empty() && carries_[v] && conflicts(loans_[id], d, Access::Write)) {
@@ -180,6 +196,7 @@ private:
             .note(loans_[id].loc, "borrowed here");
         break;
       }
+    forget(s, d, l);
     if (d.proj.empty()) {
       if (carries_[v])
         s[v] = l;

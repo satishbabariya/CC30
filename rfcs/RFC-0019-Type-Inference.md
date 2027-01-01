@@ -107,7 +107,7 @@ let b = 42_i64;       // i64
 let c = 42_u64;       // u64
 ```
 
-If the target type is known from context (e.g., assignment to a typed variable or function argument), the literal is checked for compatibility but the context type takes precedence. An error is emitted if the literal value does not fit the target type.
+If the target type is known from context (e.g., assignment to a typed variable or function argument), the literal is checked for compatibility but the context type takes precedence. An error is emitted if the literal value does not fit the target type. Where a float is expected, an integer literal becomes one if the float can hold it exactly: `f64 x = 0;`.
 
 ### 4.2 Floating-Point Literals
 

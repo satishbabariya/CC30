@@ -1,0 +1,32 @@
+// zlib through its own header: compress, restore, compare.
+//   c30c run examples/zlib.c30 --link-lib=z
+import legacy "zlib.h";
+import legacy "string.h";
+fn main() {
+    var u8[4096] data;
+    for (var usize i = 0; i < 4096; i++) data[i] = (u8)(i * i % 7 + 'a');
+    var u8[4096] packed;
+    var u8[4096] back;
+    unsafe {
+        var z = z_stream {};
+        assert(
+            deflateInit_(&mut z, Z_BEST_COMPRESSION, ZLIB_VERSION, (i32)sizeof(z_stream)) == Z_OK,
+        );
+        z.next_in = &mut data[0];
+        z.avail_in = 4096;
+        z.next_out = &mut packed[0];
+        z.avail_out = 4096;
+        assert(deflate(&mut z, Z_FINISH) == Z_STREAM_END);
+        let size = z.total_out;
+        deflateEnd(&mut z);
+        var n: uLongf = 4096;
+        assert(uncompress(&mut back[0], &mut n, &packed[0], size) == Z_OK);
+        printf(
+            "%lu of %lu, same %d, crc %08lx\n",
+            size,
+            n,
+            memcmp((@raw void*)&data, (@raw void*)&back, 4096) == 0,
+            crc32(0, &data[0], 4096),
+        );
+    }
+}

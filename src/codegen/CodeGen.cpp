@@ -399,7 +399,7 @@ private:
       return true;
     }
     default:
-      if (l.size > 8)
+      if (l.size > 8 || t->k == TK::Ptr || t->k == TK::Fn) // C compilers do not count pointers as integers
         return false;
       out.push_back({t->k == TK::Float ? type(t) : ir.getIntNTy(l.size * 8), at});
       return out.size() <= 2;

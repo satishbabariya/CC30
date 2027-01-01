@@ -245,6 +245,7 @@ private:
   int unsafe_ = 0;
   const Expr *letInit_ = nullptr; // initializer of the 'let' being lowered
   bool inDefer_ = false, comptime_ = false;
+  size_t deferScopes_ = 0; // scopes around the deferred statement being run
   bool returned_ = false; // a 'return' with a value was seen
   mir::Overflow overflow_ = mir::Overflow::Trap;
   // Set while lowering the body of a closure.

@@ -85,6 +85,15 @@ match status_code {
 
 Supported literals: integers, characters, booleans, string literals.
 
+A pattern may also name a constant: a `comptime` or `const` value, a limit such
+as `i32::MAX`, or a macro imported from a C header. Constants can be the ends of
+a range as well. A name that belongs to a variable, or to nothing, binds
+(§5.3). String patterns also match an `array<u8>`.
+
+```c
+match op { OP_PUSH => push(), OP_ADD => add(), 0..OP_LAST => other(), _ => fault() }
+```
+
 ### 5.2 Wildcard Pattern
 
 `_` matches any value without binding it:
@@ -594,7 +603,7 @@ Rejected. Requiring exhaustiveness or explicit `_` prevents accidentally forgett
 ## 15. Open Questions
 
 1. **Binding `@` patterns** — Should `x @ Pattern` be supported to bind the full value while also destructuring? (e.g., `p @ Point { x, y } => use_both(p, x)`)
-2. **Constant patterns** — Should `comptime` constants be usable as patterns? (e.g., `match x { MAX_VALUE => ... }`)
+2. **Constant patterns** — Decided: constants can be used as patterns, see §5.1.
 3. **Slice patterns** — Should array/slice patterns be supported? (e.g., `[first, .., last]`)
 4. **`match` without braces for single arm** — Should `match x { Ok(v) => v, _ => default }` be allowed on one line?
 

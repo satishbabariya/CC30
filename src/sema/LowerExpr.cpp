@@ -1910,6 +1910,10 @@ Lowerer::Val Lowerer::spawnScoped(const Expr &e) {
   size_t s = scopes_.size();
   while (s && scopes_[s - 1].threads < 0)
     s--;
+  if (s && s <= deferScopes_) { // the threads of those blocks are joined before this runs
+    d.error(e.loc, "E0806", "a deferred 'spawn_scoped' needs a block of its own").help("write 'defer { spawn_scoped(...); }'");
+    return unit;
+  }
   if (!s) {
     d.error(e.loc, "E0806", "'spawn_scoped' needs a block that the thread ends with").help("write '{ spawn_scoped(...); }'");
     return unit;

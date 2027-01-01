@@ -103,7 +103,7 @@ fn scoped_example(@mut @borrowed i32* data) {
 * Borrowed data cannot escape thread
 * Compiler guarantees memory safety
 
-`spawn_scoped` takes a `@mut closure() -> void`, or a `@move closure` that gives away what it captured. The thread is joined when the **enclosing block** ends, before anything else the end of the block does. The enclosing block is the nearest function or closure body, or `{ ... }` statement. The bodies of `if`, `match`, `unsafe` and loops are not enclosing blocks, so a loop can start threads that run side by side:
+`spawn_scoped` takes a `@mut closure() -> void`, or a `@move closure` that gives away what it captured. The thread is joined when the **enclosing block** ends, before anything else the end of the block does. The enclosing block is the nearest function or closure body, or `{ ... }` statement. A deferred statement runs after that join, so `defer spawn_scoped(...)` is an error (`E0806`) and `defer { spawn_scoped(...); }` is fine. The bodies of `if`, `match`, `unsafe` and loops are not enclosing blocks, so a loop can start threads that run side by side:
 
 ```c
 {

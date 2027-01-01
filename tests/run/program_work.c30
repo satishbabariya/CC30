@@ -1,0 +1,109 @@
+//! out: alpha 2000
+//! out: beta 1500
+//! out: gamma 1000
+//! out: delta 500
+//! out: 4
+//! out: bank 3000, moved 1
+// A thread pool that counts words in a generated text, and a bank where many
+// threads move money between accounts.
+struct Job { usize from; usize to; }
+struct Counts { HashMap<String, i32> words; }
+
+fn must<T>(Result<T, MemError> r) -> T { return r.expect("out of memory"); }
+
+comptime string WORDS = "alpha beta gamma delta alpha beta gamma alpha beta alpha ";
+
+fn word_count(@borrowed array<u8> text, @mut @borrowed HashMap<String, i32>* into) {
+    var usize start = 0;
+    for (var usize i = 0; i <= text.length; i++) {
+        if (i < text.length && text[i] != ' ') continue;
+        if (i > start) {
+            let w = String::from_utf8(&text[start..i]).unwrap();
+            let slot = into->get_mut(&w);
+            if (slot != null) { *slot += 1; drop(w); } else must(into->insert(w, 1));
+        }
+        start = i + 1;
+    }
+}
+
+fn pool(@borrowed array<u8> text, i32 workers) -> HashMap<String, i32> {
+    let total = Mutex::new(HashMap<String, i32>::new());
+    let Channel<Job> jobs = channel(4);
+    let tx = move(jobs.sender);
+    let rx = move(jobs.receiver);
+    {
+        for (var i32 i = 0; i < workers; i++) {
+            spawn_scoped(|| {
+                var mine = HashMap<String, i32>::new();
+                while let Some(j) = rx.recv() { word_count(&text[j.from..j.to], &mut mine); }
+                let all = total.lock();
+                mine.each(mut |k, v| {
+                    let slot = all->get_mut(k);
+                    if (slot != null) *slot += *v;
+                    else must(all->insert(must(k->clone()), *v));
+                });
+                drop(mine);
+            });
+        }
+        var usize from = 0;
+        while (from < text.length) {
+            var to = from + 1000;
+            if (to > text.length) to = text.length;
+            while (to < text.length && text[to] != ' ') to++;
+            match tx.send(Job { .from = from, .to = to }) { Ok(_) => {}, Err(_) => panic("closed") }
+            from = to;
+        }
+        drop(tx);
+    }
+    drop(rx);
+    return total.into_inner();
+}
+
+struct Account { Mutex<i64> balance; }
+fn bank() {
+    let accounts = [
+        Account { .balance = Mutex::new(1000) },
+        Account { .balance = Mutex::new(1000) },
+        Account { .balance = Mutex::new(1000) },
+    ];
+    let atomic<u32> moves = 0;
+    {
+        for (var u32 t = 0; t < 4; t++) {
+            spawn_scoped([copy t, borrow accounts, borrow moves] || {
+                var x = t * 7919 + 1;
+                for (var i32 i = 0; i < 2000; i++) {
+                    x = x * 1664525 + 1013904223;
+                    let from = (usize)(x >> 8) % 3;
+                    let to = (usize)(x >> 16) % 3;
+                    let i64 amount = (i64)(x >> 24);
+                    let taken = accounts[from].balance.with(
+                        mut |b| { if (*b < amount) return false; *b -= amount; return true; },
+                    );
+                    if (taken) {
+                        accounts[to].balance.with(mut |b| { *b += amount; });
+                        fetch_add(moves, 1);
+                    }
+                }
+            });
+        }
+    }
+    var i64 sum = 0;
+    for (let a in &accounts) sum += a->balance.with(|b| *b);
+    printf("bank %ld, moved %d\n", sum, load(moves) > 0);
+}
+
+fn main() {
+    var text = Vec<u8>::new();
+    for (var i32 i = 0; i < 500; i++) must(text.extend(WORDS));
+    let counts = pool(text.as_slice(), 4);
+    for (let w in ["alpha", "beta", "gamma", "delta"]) {
+        let key = must(String::from(w));
+        defer drop(key);
+        let n = counts.get(&key);
+        printf("%s %d\n", w, match n { &v => v, null => 0 });
+    }
+    printf("%zu\n", counts.len());
+    drop(counts);
+    drop(text);
+    bank();
+}

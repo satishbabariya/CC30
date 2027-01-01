@@ -1,0 +1,144 @@
+//! out: 4328 nodes, sorted 1, depth 14, same 1
+//! out:  apple=<apple> fig=<fig> kiwi=<kiwi> lime=<lime> pear=<pear> plum=<plum>
+//! out: <kiwi>
+// A generic AVL tree map with owned nodes, and a check of its invariants.
+struct Node<K, V> {
+    K key;
+    V value;
+    i32 height;
+    @owned Node<K, V>*? left;
+    @owned Node<K, V>*? right;
+}
+struct Tree<K, V> { private @owned Node<K, V>*? root; private usize count; }
+
+fn max(i32 a, i32 b) -> i32 { if (a > b) return a; return b; }
+fn height<K, V>(@borrowed Node<K, V>*? n) -> i32 { if (n == null) return 0; return n->height; }
+
+impl<K, V> Node<K, V> {
+    fn fix(@mut @borrowed Self* self) {
+        let l = height(self->left);
+        let r = height(self->right);
+        self->height = max(l, r) + 1;
+    }
+    fn balance(@borrowed Self* self) -> i32 { return height(self->left) - height(self->right); }
+}
+
+impl<K: Comparable, V> Tree<K, V> {
+    fn new() -> Tree<K, V> { return Tree<K, V> { .root = null, .count = 0 }; }
+    fn insert(@mut @borrowed Self* self, K key, V value) -> Result<(), MemError> {
+        match add(&mut self->root, key, value)? { Some(old) => drop(old), None => self->count++ }
+        return Ok(());
+    }
+    fn get(@borrowed Self* self, @borrowed K* key) -> @borrowed V*? {
+        var n: @borrowed Node<K, V>*? = self->root;
+        while (n != null) {
+            let c = key->compare(&n->key);
+            if (c == 0) return &n->value;
+            if (c < 0) n = n->left; else n = n->right;
+        }
+        return null;
+    }
+    fn each(@borrowed Self* self, @mut closure(@borrowed K*, @borrowed V*) -> void f) {
+        walk(self->root, f);
+    }
+    fn depth(@borrowed Self* self) -> i32 { return height(self->root); }
+    fn drop(Self self) { drop_node(self.root); }
+}
+// Turns the subtree at `slot` to the right (or left), if it has a left (right) child.
+fn rotate<K, V>(@mut @borrowed @owned Node<K, V>*?* slot, bool right) {
+    guard n = replace(slot, null) else { return; }
+    let inner = match right { true => &mut n->left, false => &mut n->right };
+    guard top = replace(inner, null) else { drop(replace(slot, n)); return; }
+    let moved = match right { true => &mut top->right, false => &mut top->left };
+    drop(replace(inner, replace(moved, null)));
+    n->fix();
+    drop(replace(moved, n));
+    top->fix();
+    drop(replace(slot, top));
+}
+fn rebalance<K, V>(@mut @borrowed @owned Node<K, V>*?* slot) {
+    if (*slot == null) return;
+    let n = &mut **slot;
+    n->fix();
+    let b = n->balance();
+    if (b > 1) {
+        guard l = n->left else { return; }
+        if (l->balance() < 0) rotate(&mut n->left, false);
+        rotate(slot, true);
+    } else if (b < -1) {
+        guard r = n->right else { return; }
+        if (r->balance() > 0) rotate(&mut n->right, true);
+        rotate(slot, false);
+    }
+}
+fn add<K: Comparable, V>(
+    @mut @borrowed @owned Node<K, V>*?* slot,
+    K key,
+    V value,
+) -> Result<Option<V>, MemError> {
+    if (*slot == null) {
+        let node = boxed(Node<K, V> {
+            .key = key,
+            .value = value,
+            .height = 1,
+            .left = null,
+            .right = null,
+        })?;
+        drop(replace(slot, node));
+        return Ok(None);
+    }
+    let n = &mut **slot;
+    let c = key.compare(&n->key);
+    if (c == 0) { drop(key); return Ok(Some(replace(&mut n->value, value))); }
+    let before = add(match (c < 0) { true => &mut n->left, false => &mut n->right }, key, value)?;
+    rebalance(slot);
+    return Ok(before);
+}
+fn boxed<T>(T value) -> Result<@owned T*, MemError> {
+    unsafe {
+        let p = match malloc(sizeof(T)) {
+            Ok(p) => (@raw T*)p,
+            Err(e) => { drop(value); return Err(e); }
+        };
+        *p = value;
+        return Ok((@owned T*)p);
+    }
+}
+fn walk<K, V>(@borrowed Node<K, V>*? n, @mut closure(@borrowed K*, @borrowed V*) -> void f) {
+    if (n == null) return;
+    walk(n->left, f);
+    f(&n->key, &n->value);
+    walk(n->right, f);
+}
+fn drop_node<K, V>(@owned Node<K, V>*? n) {
+    guard m = n else { return; }
+    drop_node(replace(&mut m->left, null));
+    drop_node(replace(&mut m->right, null));
+    drop(*m);
+    free(m);
+}
+fn main() {
+    var t = Tree<i32, i32>::new();
+    var u32 x = 12345;
+    for (var i32 i = 0; i < 5000; i++) {
+        x = x * 1103515245 + 12345;
+        t.insert((i32)(x >> 16 & 0x3fff), i).unwrap();
+    }
+    var last = -1;
+    var ok = true;
+    var n: usize = 0;
+    t.each(mut |k, v| { if (*k <= last) ok = false; last = *k; n++; });
+    printf("%zu nodes, sorted %d, depth %d, same %d\n", t.count, ok, t.depth(), n == t.count);
+    drop(t);
+    var s = Tree<String, String>::new();
+    for (let w in ["pear", "apple", "fig", "kiwi", "apple", "plum", "lime"]) {
+        s.insert(String::from(w).unwrap(), format("<%s>", w).unwrap()).unwrap();
+    }
+    s.each(|k, v| printf(" %s=%s", k->as_bytes(), v->as_bytes()));
+    printf("\n");
+    let key = String::from("kiwi").unwrap();
+    guard v = s.get(&key) else { panic("lost"); }
+    printf("%s\n", v->as_bytes());
+    drop(key);
+    drop(s);
+}
