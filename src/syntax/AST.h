@@ -155,6 +155,12 @@ struct Field { // struct field, raw union member, enum or tagged union variant
 // The function of every @dynamic protocol that releases an owned value.
 inline const char *const kRelease = "$release";
 
+struct ImportDecl {
+  std::string name;
+  std::string header; // import legacy "...";
+  Loc loc;
+};
+
 struct Decl {
   enum Kind {
     Fn, Struct, Enum, Union, RawUnion, Alias, Const, Static, Protocol, Impl,
@@ -164,7 +170,7 @@ struct Decl {
   std::string name;
   bool exported = false, isExtern = false, isComptime = false, isUnsafe = false, variadic = false;
   bool threadLocal = false;    // Static
-  bool opaque = false;         // Struct, RawUnion: only its name is known (C headers)
+  bool opaque = false;         // Struct, RawUnion: only its name is known, because C defines it
   std::vector<Attr> attrs;
   std::vector<GenericParam> generics;
   std::vector<Param> params;
@@ -173,6 +179,8 @@ struct Decl {
   std::string protocol;      // Impl: protocol name, empty for inherent impls
   std::vector<DeclP> members; // Protocol, Impl; ComptimeIf: then-branch
   std::vector<DeclP> elseMembers;
+  std::vector<ImportDecl> imports, elseImports; // ComptimeIf
+  int chosen = 0;            // ComptimeIf: 1 for the first branch, 2 for the other, 0 if not known yet
   ExprP value;
   StmtP body;
 
@@ -185,12 +193,6 @@ struct Decl {
 };
 
 inline Expr::~Expr() = default;
-
-struct ImportDecl {
-  std::string name;
-  std::string header; // import legacy "...";
-  Loc loc;
-};
 
 struct ModuleAST {
   std::string name; // dotted; empty when the file has no module declaration

@@ -1,0 +1,43 @@
+//! out: 3 lines
+//! out: 42 after
+// Structs that only C knows the contents of (RFC-0006).
+struct FILE;
+struct Counter;
+
+@link_name("tmpfile") extern fn c_tmpfile() -> @owned FILE*?;
+@link_name("fclose") extern fn c_fclose(@owned FILE* f) -> i32;
+@link_name("fputs") extern fn c_fputs(@raw u8* text, @borrowed FILE* f) -> i32;
+@link_name("rewind") extern fn c_rewind(@borrowed FILE* f);
+@link_name("fgetc") extern fn c_fgetc(@borrowed FILE* f) -> i32;
+
+struct Temp { private @owned FILE* file; }
+impl Temp {
+    fn new() -> Option<Temp> {
+        unsafe {
+            guard f = c_tmpfile() else { return None; }
+            return Some(Temp { .file = f });
+        }
+    }
+    fn put(@borrowed Self* self, string text) { unsafe { c_fputs(text.data, self->file); } }
+    fn lines(@borrowed Self* self) -> i32 {
+        var n = 0;
+        unsafe {
+            c_rewind(self->file);
+            for (var c = c_fgetc(self->file); c >= 0; c = c_fgetc(self->file)) if (c == 10) n++;
+        }
+        return n;
+    }
+    fn drop(Self self) { unsafe { c_fclose(self.file); } }
+}
+
+fn read(@borrowed Counter* c) -> i32 { unsafe { return *(@raw i32*)c; } }
+
+fn main() {
+    let t = Temp::new().unwrap();
+    t.put("a\nb\n");
+    t.put("c\n");
+    printf("%d lines\n", t.lines());
+    drop(t);
+    let i32 n = 42;
+    unsafe { printf("%d after\n", read(&*(@raw Counter*)&n)); }
+}

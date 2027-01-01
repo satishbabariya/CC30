@@ -1,0 +1,3 @@
+module arch.known;
+export const usize SIZE = 3;
+export fn name() -> string { return "none/linux"; }

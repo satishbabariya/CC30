@@ -1,0 +1,2 @@
+struct Gen<T>; //~ E0101
+fn main() {}

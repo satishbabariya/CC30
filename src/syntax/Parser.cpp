@@ -168,25 +168,30 @@ private:
       expect(";");
       return;
     }
-    if (accept("import")) {
-      ImportDecl i;
-      i.loc = cur().loc;
-      if (atIdent("legacy") && cur(1).kind == Tok::Str) {
-        p_++;
-        i.header = cur().text;
-        if (i.header.empty() || i.header.find_first_of("\"\\\n\r<>") != std::string::npos)
-          fail(cur().loc, "this is not the name of a header");
-        i.name = legacyName(i.header);
-        p_++;
-      } else {
-        i.name = dottedName();
-      }
-      i.loc = i.loc.to(prevLoc());
-      expect(";");
-      m.imports.push_back(std::move(i));
+    if (at("import")) {
+      m.imports.push_back(import());
       return;
     }
     m.decls.push_back(decl());
+  }
+
+  ImportDecl import() {
+    expect("import");
+    ImportDecl i;
+    i.loc = cur().loc;
+    if (atIdent("legacy") && cur(1).kind == Tok::Str) {
+      p_++;
+      i.header = cur().text;
+      if (i.header.empty() || i.header.find_first_of("\"\\\n\r<>") != std::string::npos)
+        fail(cur().loc, "this is not the name of a header");
+      i.name = legacyName(i.header);
+      p_++;
+    } else {
+      i.name = dottedName();
+    }
+    i.loc = i.loc.to(prevLoc());
+    expect(";");
+    return i;
   }
 
   std::vector<Attr> attributes() {
@@ -390,15 +395,16 @@ private:
     expect("(");
     d.value = expr();
     expect(")");
-    auto body = [&](std::vector<DeclP> &out) {
+    auto body = [&](std::vector<DeclP> &out, std::vector<ImportDecl> &imports) {
       expect("{");
       while (!accept("}")) {
         if (at("import"))
-          unsupported(cur().loc, "conditional imports", "RFC-0006");
-        out.push_back(decl());
+          imports.push_back(import());
+        else
+          out.push_back(decl());
       }
     };
-    body(d.members);
+    body(d.members, d.imports);
     if (accept("else")) {
       if (at("if")) {
         auto e = std::make_unique<Decl>();
@@ -406,7 +412,7 @@ private:
         comptimeIf(*e);
         d.elseMembers.push_back(std::move(e));
       } else {
-        body(d.elseMembers);
+        body(d.elseMembers, d.elseImports);
       }
     }
   }
@@ -521,8 +527,8 @@ private:
 
   void fieldList(Decl &d) {
     if (at(";")) {
-      if (!legacy_)
-        unsupported(d.nameLoc, "opaque struct declarations", "RFC-0006");
+      if (!d.generics.empty())
+        fail(d.nameLoc, "a struct that C defines cannot be generic");
       d.opaque = true;
       return;
     }
