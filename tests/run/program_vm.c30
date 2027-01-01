@@ -1,4 +1,6 @@
 //! out: fault 2
+//! out: 21
+//! out: done, 670 steps
 //! out: 25
 //! out: done, 226 steps
 //! out: fault 4
@@ -372,6 +374,7 @@ fn run(string text) {
 
 fn main() {
     run("def fib(n) { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\nprint fib(15);");
+    run("def fib(n) { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\nprint fib(8);");
     run(
         "i = 0; total = 0; while i < 10 { i = i + 1; if i / 2 * 2 = i { total = total + i; } else { total = total - 1; } } print total;",
     );
