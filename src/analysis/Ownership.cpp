@@ -278,7 +278,8 @@ private:
         return;
       if (k == Proj::Index && !(t->k == TK::Ptr && raw)) {
         if (auto *e = error(l, "E0421", "cannot move an owned value out of an array element"))
-          e->help("borrow it with '&' instead");
+          e->help(t->k == TK::Array ? "borrow it with '&', take it with 'replace', or release all elements with 'drop'"
+                                    : "borrow it with '&', or take it with 'replace(&mut place, new_value)'");
         return;
       }
       if (k == Proj::Index)
@@ -444,7 +445,8 @@ private:
       }
       read(s, r.a, i.loc, !hollow.empty());
       if (r.a.k == Operand::Move) {
-        s.gone[path(r.a.place)].k = Reason::Moved;
+        if (auto g = s.gone.find(path(r.a.place)); g != s.gone.end())
+          g->second.k = Reason::Moved;
         origin_[i.dest.local] = path(r.a.place);
       }
       break;
@@ -456,6 +458,7 @@ private:
       break;
     case Rvalue::Ref: case Rvalue::RefRange: {
       checkDerefs(s, r.place, r.reborrow, i.loc);
+      size_t missing = s.gone.size();
       if (r.reborrow) {
         Operand o;
         o.k = Operand::Copy;
@@ -475,6 +478,14 @@ private:
         for (auto it = s.nonnull.begin(); it != s.nonnull.end();)
           it = prefix(q, *it) && (*it).size() >= q.size() ? s.nonnull.erase(it) : std::next(it);
         unblank(s, q);
+        // ... or an owned value, which is then up to this function to release.
+        if (std::find(q.begin() + 1, q.end(), kDeref) == q.end() && s.gone.size() == missing)
+          leaves(q, placeType(tc, B, unpath(q)), [&](Path x) {
+            for (auto &g : s.gone)
+              if (prefix(g.first, x))
+                return;
+            s.owing.insert(std::move(x));
+          });
       }
       break;
     }
@@ -502,6 +513,8 @@ private:
       checkPresent(s, r.place, i.loc, true);
       break;
     }
+    if (tc.shallow(B.locals[i.dest.local].ty)->k == TK::Error) // after a type error the parts mean nothing
+      f = {}, hollow.clear();
     write(s, i.dest, f, i.loc);
     for (auto &[t, why] : hollow) {
       Path q = path(i.dest);
@@ -549,7 +562,8 @@ private:
         if (Type *t = tc.strip(placeType(tc, B, at)); t->k == TK::Closure)
           e->help(t->closure() == ClosureKind::Once ? "call it or move it" : "release it with 'drop(...)', or add 'defer drop(...)' after creating it");
         else
-          e->help(tc.strip(v.ty)->isPtrLike() ? "free it, move it, or add 'defer free(...)' after creating it"
+          e->help(t->k == TK::Array ? "move it, or release its elements with 'drop(" + v.name + ")'"
+                  : tc.strip(v.ty)->isPtrLike() ? "free it, move it, or add 'defer free(...)' after creating it"
                                             : "consume it, or add 'defer drop(...)' after creating it");
       }
     }

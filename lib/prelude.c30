@@ -244,6 +244,18 @@ export fn replace<T>(@mut @borrowed T* slot, T value) -> T {
     }
 }
 
+// drop(items) for an array A of T.
+fn drop_array<A, T>(A items, @raw T* none, usize count) {
+    unsafe {
+        let p = (@raw T*)&items;
+        for (var usize i = 0; i < count; i++) {
+            let item = move(p[i]);
+            drop(item);
+        }
+        forget(move(items));
+    }
+}
+
 // Gives up a value without releasing it.
 export unsafe fn forget<T>(T value) {
 }

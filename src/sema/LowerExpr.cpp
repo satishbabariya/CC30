@@ -2133,6 +2133,7 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
     return fromRvalue(r, t, e.loc);
   }
   if (n == "drop") { // drop(v) calls v.drop()
+    FnRef m0;
     if (!count(1, 1))
       return unit;
     PlaceV v = place(*(e.args[0].value->kind == Expr::Move ? e.args[0].value->a : e.args[0].value));
@@ -2150,6 +2151,21 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
       i.callee.ptr = use(v, e.loc).op;
       i.dest.local = rawLocal(tc.voidT, e.loc);
       emit(std::move(i));
+      return unit;
+    }
+    if (Type *t = tc.strip(v.ty); t->k == TK::Array) { // drops each element
+      if (!tc.needsFree(t)) {
+        d.error(e.loc, "E0415", tc.str(t) + " owns nothing to release");
+        return unit;
+      }
+      Val items = use(v, e.loc);
+      core("drop_array", {items, constVal(Value::of(Value::Null), tc.ptr(t->elem, Own::Raw, false, true)),
+                          constVal(Value::integer(t->count), tc.usize)}, e.loc);
+      return unit;
+    }
+    if (Type *t = tc.strip(v.ty); mod->isPrelude && (t->isPtrLike() || !P.findMethod(v.ty, "drop", m0))) { // on behalf of the user
+      if (!release(v.p, t, e.loc))
+        d.error(e.loc, "E0320", tc.str(v.ty) + " has no method 'drop'").help("define 'fn drop(Self self)' for it");
       return unit;
     }
     FnRef m;
