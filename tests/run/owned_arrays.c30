@@ -1,0 +1,55 @@
+//! out: 1 2
+//! out: dropped 3 4
+//! out: 7 null
+//! out: list 2
+//! out: 5
+// Owned values in fixed arrays, released with drop().
+struct Name { @owned i32* id; i32 tag; }
+struct Loud { @owned i32* id; }
+impl Loud {
+    fn drop(Self self) {
+        printf(" %d", *self.id);
+        free(self.id);
+    }
+}
+
+fn boxed(i32 v) -> @owned i32* {
+    match alloc<i32>(1) {
+        Ok(p) => { *p = v; return p; }
+        Err(_) => { panic("memory"); }
+    }
+}
+
+fn show(@borrowed i32*? p) {
+    if (p != null) printf("%d ", *p);
+    else printf("null");
+}
+
+fn consume(@owned i32*[2] xs) { drop(xs); }
+
+fn main() {
+    let @owned i32*[2] xs = [boxed(1), boxed(2)];
+    printf("%d %d\n", *xs[0], *xs[1]);
+    consume(move(xs));
+
+    let Loud[2] louds = [Loud { .id = boxed(3) }, Loud { .id = boxed(4) }];
+    printf("dropped");
+    drop(louds);
+    printf("\n");
+
+    var @owned i32*?[2] slots = [null, null];
+    defer drop(slots);
+    for (var usize i = 0; i < 2; i++) free(replace(&mut slots[i], boxed(7)));
+    free(replace(&mut slots[1], null));
+    show(slots[0]);
+    show(slots[1]);
+    printf("\n");
+
+    let Name[1] names = [Name { .id = boxed(1), .tag = 2 }];
+    printf("list %d\n", names[0].tag);
+    drop(names); // field by field, as Name has no drop()
+
+    let @owned i32*[2][2] grid = [[boxed(1), boxed(2)], [boxed(3), boxed(5)]];
+    printf("%d\n", *grid[1][1]);
+    drop(grid);
+}

@@ -4,7 +4,7 @@ struct View { @borrowed i32* r; }
 union U { A(@owned i32*), B }
 
 fn a1() -> View { let i32 v = 1; return View { .r = &v }; } //~ E0406
-fn a2(@mut @borrowed S* s) { let q = move(s->p); free(q); free(s->p); } //~ E0421 E0420 E0421
+fn a2(@mut @borrowed S* s) { let q = move(s->p); free(q); free(s->p); } //~ E0421 E0421
 fn a3(U u) { match u { U::A(p) => free(p), U::B => {}, } } //~ E0415
 fn a4(U u) { match move u { U::A(p) => printf("%d\n", *p), U::B => {}, } } //~ E0422
 fn a5(@mut @borrowed i32* m) { let a = m; let b = m; *a = 1; *b = 2; *a = 3; } //~ E2001

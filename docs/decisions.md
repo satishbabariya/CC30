@@ -35,8 +35,11 @@ to the language, so the RFC in question should be amended once it is confirmed.
   is the way to do it.
 - `free(p)` is an error while something `p` points to may still own memory, and
   so is overwriting an owned value behind a pointer or in an array.
-- Owning values that `replace` puts into the elements of a fixed array are not
-  tracked, so those can leak without an error.
+- Lending a variable with `&mut` counts as giving it something to own, if its
+  type can: whoever borrows it may store an owned value there. It then has to be
+  released, even if it held null before.
+- `drop(xs)` releases every element of a fixed array. Single elements cannot be
+  moved out, only taken with `replace`.
 - `alloc<T>` is rejected if zeroed memory is not a valid `T`, for example when
   `T` holds a pointer that cannot be null.
 - `Vec.push` leaks the new element if it fails for lack of memory. Its signature

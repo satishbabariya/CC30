@@ -1,0 +1,48 @@
+// Owned values stored through a mutable borrow must be released like any other.
+struct Node { @owned i32*? p; }
+struct Plain { @owned i32* p; i32 n; }
+union Slot { Full(@owned i32*), Empty }
+
+fn must(Result<@owned i32*, MemError> r) -> @owned i32* {
+    match move r { Ok(p) => { return p; } Err(_) => { panic("memory"); } }
+}
+fn into_element() {
+    var @owned i32*?[2] xs = [null, null]; //~ E0422
+    free(replace(&mut xs[0], must(alloc<i32>(1))));
+}
+fn in_a_loop() {
+    var @owned i32*?[2] xs = [null, null]; //~ E0422
+    for (var usize i = 0; i < 2; i++) free(replace(&mut xs[i], must(alloc<i32>(1))));
+}
+fn fill(@mut @borrowed Node* n) { free(replace(&mut n->p, must(alloc<i32>(1)))); }
+fn by_a_function() {
+    var n = Node { .p = null }; //~ E0422
+    fill(&mut n);
+}
+fn by_a_closure() {
+    var @owned i32*? p = null; //~ E0422
+    let c = mut || { free(replace(&mut p, must(alloc<i32>(1)))); };
+    c();
+}
+fn into_a_union() {
+    var s = Slot::Empty; //~ E0422
+    match replace(&mut s, Slot::Full(must(alloc<i32>(1)))) { Slot::Full(q) => free(q), Slot::Empty => {} }
+}
+fn twice() {
+    let @owned i32*[1] xs = [must(alloc<i32>(1))];
+    drop(xs);
+    drop(xs); //~ E0419
+}
+fn nothing_to_drop() {
+    let i32[2] xs = [1, 2];
+    drop(xs); //~ E0415
+}
+fn no_way_to_drop() {
+    let Slot[2] xs = [Slot::Empty, Slot::Empty];
+    drop(xs); //~ E0320
+}
+fn one_by_one() {
+    let @owned i32*[1] xs = [must(alloc<i32>(1))]; //~ E0422
+    free(xs[0]); //~ E0421
+}
+fn main() {}
