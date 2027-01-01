@@ -153,8 +153,19 @@ to the language, so the RFC in question should be amended once it is confirmed.
   them by symbol name is only safe once the names are unique for each type.
 - `init` blocks run when a CC30 `main` starts. A C program that links a CC30
   library does not run them.
-- Dependencies need a `path`. Without a registry there is nothing for a lock file
-  to record.
+- Dependencies have a `path` or come from a `git` repository. There is no central
+  registry: it would need a service that someone runs, and Git hosts already do
+  this job (RFC-0021 §16, questions 1 and 2).
+- A dependency from Git names a `tag`, a `branch`, a `rev` (a complete hash) or
+  nothing, which is the default branch. `path` is then inside the repository. Its
+  own dependencies with a `path` may not leave it.
+- `project.c30.lock` records the commit of each. Only the lock file of the project
+  that is built counts. It changes when `project.c30.toml` asks for something else,
+  or with `c30c update`. `--locked` makes a necessary change an error, for CI.
+- `version` is checked against the manifest in the repository. It does not choose
+  a tag.
+- Copies are in `.c30cache/git`, so paths in messages and debug information are
+  the same on every machine. `c30c clean` keeps them. Submodules are not fetched.
 
 ## Opaque structs and conditional imports (RFC-0006 has been amended)
 
@@ -277,7 +288,6 @@ to the language, so the RFC in question should be amended once it is confirmed.
 Using any of these reports `E0100` with the RFC that defines it, or an unknown
 name for library parts.
 
-- a package registry and its lock file (RFC-0021)
 - targets other than x86-64 and 64-bit ARM (RFC-0021 §6.6)
 
 ## Error codes

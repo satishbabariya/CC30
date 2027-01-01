@@ -667,7 +667,7 @@ int docCommand(const std::vector<std::string> &args) {
   }
   if (files.empty()) {
     Project p;
-    if (!openProject(p))
+    if (!openProject(p, {Resolve::Ignore, false, {}}))
       return 1;
     title = p.manifest.name;
     files = sourcesIn("src");

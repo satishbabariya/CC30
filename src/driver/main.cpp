@@ -26,6 +26,7 @@ static const char kUsage[] = R"(usage: c30c <files> [options]         compile an
        c30c build [options]           build the project in this directory
        c30c run|check|test [options]  the same as above, for a project
        c30c clean                     remove what 'build' made
+       c30c update [<names>]          look for newer commits of dependencies from git
        c30c fmt [--check] [<files>]   put the files, or those of the project, in
                                       the standard layout; --check only lists those
                                       that are not. '-' formats standard input
@@ -61,6 +62,7 @@ options:
   --runner=<command>        (run, test) start programs with it, such as qemu-aarch64
   --sanitize=address|thread check memory or threads in unsafe and C code
                             (undefined: in C code only)
+  --locked                  (projects) fail if project.c30.lock has to change
   --shared                  (build) make a shared library
   --emit-makefile           (build) print a Makefile that builds the project
   --freestanding            no libc: traps use a trap instruction
@@ -169,7 +171,7 @@ int main(int argc, char **argv) {
   int i = 1;
   if (argc > 1) {
     std::string a = argv[1];
-    if (a == "run" || a == "check" || a == "test" || a == "header" || a == "build" || a == "clean") {
+    if (a == "run" || a == "check" || a == "test" || a == "header" || a == "build" || a == "clean" || a == "update") {
       mode = a;
       i++;
     } else if (a == "fmt") {
@@ -178,6 +180,7 @@ int main(int argc, char **argv) {
       return docCommand({argv + 2, argv + argc});
     }
   }
+  Resolve resolve;
   unsigned jobs = std::max(1u, std::thread::hardware_concurrency()), timeout = 60;
   bool verbose = false, optGiven = false, shared = false, makefile = false;
   std::vector<std::string> roots; // --root may be given again for more directories
@@ -222,6 +225,7 @@ int main(int argc, char **argv) {
     else if (starts("--sanitize=")) sanitize = val();
     else if (a == "--shared") shared = true;
     else if (a == "--emit-makefile") makefile = true;
+    else if (a == "--locked") resolve.locked = true;
     else if (starts("--runner=")) {
       std::stringstream words(val());
       for (std::string w; words >> w;)
@@ -245,6 +249,11 @@ int main(int argc, char **argv) {
     opt.sourceDirs = {roots.begin() + 1, roots.end()};
   }
   Project project;
+  if (mode == "update") {
+    resolve.mode = Resolve::Update;
+    resolve.names = {files.begin(), files.end()};
+    return openProject(project, resolve) ? 0 : 1;
+  }
   std::string target;     // where the project's program or library goes
   bool separate = false;  // compile each module of the project on its own
   if (mode == "build" || mode == "clean" || (files.empty() && (mode == "run" || mode == "check" || mode == "test"))) {
@@ -252,12 +261,19 @@ int main(int argc, char **argv) {
       return usage("'c30c " + mode + "' takes no files; they belong to the project");
     if (objOnly || emit != "obj" || !root.empty() || !opt.interfaces.empty() || !interfaceOut.empty())
       return usage("-c, --emit, --root and --interfaces are only for single files");
-    if (!openProject(project))
+    if (mode == "clean")
+      resolve.mode = Resolve::Ignore;
+    if (!openProject(project, resolve))
       return 1;
     const Manifest &m = project.manifest;
     if (mode == "clean") {
       std::error_code ec;
-      fs::remove_all(".c30cache", ec);
+      for (fs::directory_iterator it(".c30cache", ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().filename() != "git") { // downloaded, not built
+          std::error_code ignored;
+          fs::remove_all(it->path(), ignored);
+        }
+      fs::remove(".c30cache", ec); // if it is empty
       fs::remove_all("target", ec);
       return 0;
     }

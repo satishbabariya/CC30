@@ -1,0 +1,6 @@
+[project]
+name = "shapes"
+version = "1.0.0"
+
+[dependencies]
+extra = { path = "extra" }

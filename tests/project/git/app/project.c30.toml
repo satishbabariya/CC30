@@ -1,0 +1,5 @@
+[project]
+name = "app"
+
+[dependencies]
+shapes = { git = "../shapes", tag = "v1.0.0", version = "1.0.0" }

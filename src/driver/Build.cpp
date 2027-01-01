@@ -8,7 +8,6 @@
 #include <fstream>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/SHA256.h>
-#include <set>
 #include <spawn.h>
 #include <sstream>
 #include <sys/file.h>
@@ -128,10 +127,29 @@ std::vector<std::string> sourcesIn(const std::string &dir) {
 }
 
 // Adds the dependencies of the project in `dir`, and theirs.
-static bool addDependencies(Project &p, const Manifest &m, const fs::path &dir, std::map<std::string, std::string> &known) {
+// `repository` is the copy of the repository that `dir` is in, if any.
+static bool addDependencies(Project &p, const Manifest &m, const fs::path &dir, const std::string &repository, Packages &packages,
+                            std::map<std::string, std::string> &known) {
   for (auto &d : m.dependencies) {
-    fs::path at = (dir / d.path).lexically_normal();
     std::string where = (dir / kManifest).lexically_normal().string() + ":" + std::to_string(d.line) + ": ";
+    std::string inside = repository;
+    std::error_code ec;
+    if (!d.git.empty()) {
+      bool remote = d.git.find(':') != std::string::npos || d.git[0] == '/';
+      if (!remote && !repository.empty())
+        return fail(where + "'" + d.git + "' is relative to a repository, and has to be a complete address");
+      Manifest::Dependency from = d;
+      if (!remote)
+        from.git = (dir / d.git).lexically_normal().string();
+      if (!packages.get(from, where, inside))
+        return false;
+    }
+    fs::path at = ((d.git.empty() ? dir : fs::path(inside)) / d.path).lexically_normal();
+    if (!inside.empty()) { // its paths mean nothing outside of the repository
+      std::string top = fs::canonical(inside, ec).string() + "/", to = fs::weakly_canonical(at, ec).string() + "/";
+      if (ec || to.compare(0, top.size(), top))
+        return fail(where + "'" + d.path + "' is outside of the repository");
+    }
     Manifest dep;
     std::string err = readManifest((at / kManifest).string(), dep);
     if (!err.empty())
@@ -140,7 +158,6 @@ static bool addDependencies(Project &p, const Manifest &m, const fs::path &dir, 
       return fail(where + "the project in '" + at.string() + "' is called '" + dep.name + "'");
     if (!d.version.empty() && !satisfies(dep.version, d.version))
       return fail(where + "'" + d.name + "' has version " + (dep.version.empty() ? "(none)" : dep.version) + ", but \"" + d.version + "\" is needed");
-    std::error_code ec;
     std::string real = fs::canonical(at, ec).string();
     auto [it, fresh] = known.insert({d.name, real});
     if (!fresh && it->second != real)
@@ -158,13 +175,13 @@ static bool addDependencies(Project &p, const Manifest &m, const fs::path &dir, 
     p.manifest.linkLibs.insert(p.manifest.linkLibs.end(), dep.linkLibs.begin(), dep.linkLibs.end());
     p.manifest.features.insert(p.manifest.features.end(), dep.features.begin(), dep.features.end());
     p.manifest.defines.insert(dep.defines.begin(), dep.defines.end()); // the project itself comes first
-    if (!addDependencies(p, dep, at, known))
+    if (!addDependencies(p, dep, at, inside, packages, known))
       return false;
   }
   return true;
 }
 
-bool openProject(Project &p) {
+bool openProject(Project &p, const Resolve &how) {
   std::error_code ec;
   fs::path dir = fs::current_path(ec);
   while (!fs::exists(dir / kManifest, ec)) {
@@ -179,8 +196,11 @@ bool openProject(Project &p) {
     return fail(err);
   p.sourceDirs = {"src"};
   std::map<std::string, std::string> known = {{p.manifest.name, dir.string()}};
-  if (!addDependencies(p, Manifest(p.manifest), "", known))
-    return false;
+  if (how.mode != Resolve::Ignore) {
+    Packages packages(how);
+    if (!packages.open() || !addDependencies(p, Manifest(p.manifest), "", "", packages, known) || !packages.close())
+      return false;
+  }
   p.isLibrary = !fs::exists("src/main.c30", ec);
   p.main = p.isLibrary ? sourcesIn("src") : std::vector<std::string>{"src/main.c30"};
   return !p.main.empty() || fail("there are no .c30 files in 'src'");

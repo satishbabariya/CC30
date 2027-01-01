@@ -1,0 +1,3 @@
+module extra;
+
+export fn base() -> i32 { return 3; }
