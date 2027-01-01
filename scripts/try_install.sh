@@ -33,3 +33,11 @@ test "$out" = "3 words"
 c30c test
 c30c build --release
 ./target/release/counter
+
+# Every C library defines this in another way.
+cat >stdout.c30 <<'END'
+import legacy "stdio.h";
+fn main() { unsafe { fprintf(stdout, "written\n"); } }
+END
+out=$(c30c run stdout.c30)
+test "$out" = written

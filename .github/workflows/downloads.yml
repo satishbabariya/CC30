@@ -28,9 +28,10 @@ jobs:
       - name: Install LLVM 18 (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install llvm@18 ninja zstd gnu-sed
+          brew install llvm@18 ninja zstd gnu-sed make # the tests need GNU's sed and a newer make
           echo "CMAKE_PREFIX_PATH=$(brew --prefix llvm@18):$(brew --prefix zstd)" >> "$GITHUB_ENV"
           echo "$(brew --prefix gnu-sed)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
       - name: Build
         run: cmake -S . -B build -G Ninja -DC30_STATIC=ON && cmake --build build -- -k 0
       - name: Package

@@ -54,6 +54,8 @@ int visit_or_count(struct shape *first, visit_fn visit_or_null);
 extern int shapes_made;
 extern const char *const shapes_author;
 int shapes_match(int value, int type) __asm__("shapes_match_v2");
+#define shapes_writer shapes_author
+#define shapes_is shapes_match
 static inline int shapes_half(int v) { return v / 2; }
 
 #endif

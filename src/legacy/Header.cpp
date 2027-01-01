@@ -132,6 +132,15 @@ public:
 
   void string(const std::string &name, const std::string &text) { constant(name, "string", text); }
   void real(const std::string &name, const std::string &text) { constant(name, "f64", text); }
+  // A macro that is another name for a function or variable, such as `stdout` on macOS.
+  void renamed(const std::string &name, const std::string &of) {
+    if (declared_.count(safe(name)))
+      return;
+    if (auto v = vars_.find(of); v != vars_.end())
+      variable(name, *v->second);
+    else if (auto f = fns_.find(of); f != fns_.end())
+      function(name, *f->second);
+  }
   void skip(const std::string &name, const std::string &why) {
     if (!declared_.count(name))
       H.skipped.insert({name, why});
@@ -863,6 +872,8 @@ Header readHeader(const std::string &name, const std::vector<std::string> &dirs,
     t.string(m, v);
   for (auto &[m, v] : reals)
     t.real(m, v);
+  for (auto &m : probes)
+    t.renamed(m, all[m]);
   for (auto &m : probes)
     t.skip(m, "this macro is not a constant number or string");
   for (auto &[m, v] : all)

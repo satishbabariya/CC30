@@ -197,6 +197,8 @@ def project_test(c30c, path):
         for cmd in re.findall(r"^\$ (.*)$", steps, re.M):
             p = run(["sh", "-c", f"cd {here}; PATH={tmp}:$PATH; export PATH; ({cmd}) 2>&1"])
             got += f"$ {cmd}\n" + re.sub(r"\(\d+(\.\d+)?m?s\)", "(time)", p.stdout)
+            # Some shells report how a program ended, such as the one of macOS.
+            got = re.sub(r"^sh: line \d+: +\d+ Abort trap.*\n", "", got, flags=re.M)
             if got and not got.endswith("\n"):
                 got += "\n"
     if got != steps:
