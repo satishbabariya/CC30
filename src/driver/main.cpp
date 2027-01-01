@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <thread>
 #include <fnmatch.h>
 #include <unistd.h>
@@ -48,6 +49,13 @@ options:
                             (default: directory of the first file)
   -I <dir>                  where C headers are looked up
   --stdlib=<dir>            additional module directory
+  --target=<arch>-<os>      compile for another machine: x86_64 or aarch64, linux
+                            or none. $CC or a cross compiler links it
+  --sysroot=<dir>           where that machine's C headers and libraries are
+  --runner=<command>        (run, test) start programs with it, such as qemu-aarch64
+  --sanitize=address|thread check memory or threads in unsafe and C code
+                            (undefined: in C code only)
+  --shared                  (build) make a shared library
   --freestanding            no libc: traps use a trap instruction
   --link-lib=<name>  --link-path=<dir>
   -Werror                   treat warnings as errors
@@ -59,7 +67,7 @@ options:
 )";
 
 // Runs each test in its own process, so that a trap fails only that test.
-static int runTests(Program &p, const std::string &exe, const std::string &filter, unsigned jobs, unsigned timeout, bool verbose,
+static int runTests(Program &p, const std::vector<std::string> &exe, const std::string &filter, unsigned jobs, unsigned timeout, bool verbose,
                     const fs::path &dir) {
   std::vector<FnInst *> sel;
   std::vector<Job> runs;
@@ -68,7 +76,9 @@ static int runTests(Program &p, const std::string &exe, const std::string &filte
     if (!filter.empty() && fnmatch(filter.c_str(), f->name.c_str(), 0) && fnmatch(filter.c_str(), f->decl->name.c_str(), 0))
       continue;
     sel.push_back(f);
-    runs.push_back({{exe, std::to_string(i)}, (dir / (std::to_string(i) + ".log")).string()});
+    std::vector<std::string> command = exe;
+    command.push_back(std::to_string(i));
+    runs.push_back({command, (dir / (std::to_string(i) + ".log")).string()});
   }
   printf("Running %zu test%s...\n\n", sel.size(), sel.size() == 1 ? "" : "s");
   fflush(stdout);
@@ -94,6 +104,51 @@ static int runTests(Program &p, const std::string &exe, const std::string &filte
   return failed ? 1 : 0;
 }
 
+#if defined(__aarch64__)
+static const char kHostArch[] = "aarch64";
+#else
+static const char kHostArch[] = "x86_64";
+#endif
+#if defined(__APPLE__)
+static const char kHostOS[] = "macos";
+#else
+static const char kHostOS[] = "linux";
+#endif
+
+// What --target=<arch>-<os>[-<abi>] stands for.
+struct Target {
+  std::string arch = kHostArch, os = kHostOS, abi, triple; // triple: as LLVM and clang write it; empty for this machine
+  // The name of a cross compiler, such as aarch64-linux-gnu-gcc.
+  std::string gcc() const { return arch + "-linux-" + abi + "-gcc"; }
+};
+
+static bool parseTarget(const std::string &s, Target &t) {
+  size_t a = s.find('-'), b = a == std::string::npos ? a : s.find('-', a + 1);
+  if (a == std::string::npos)
+    return false;
+  t.arch = s.substr(0, a);
+  t.os = s.substr(a + 1, b == std::string::npos ? b : b - a - 1);
+  t.abi = b == std::string::npos ? "" : s.substr(b + 1);
+  if ((t.arch != "x86_64" && t.arch != "aarch64") || (t.os != "linux" && t.os != "none"))
+    return false;
+  if (t.os == "none")
+    return t.triple = t.arch + "-unknown-none-elf", t.abi.empty();
+  if (t.abi.empty() && t.arch == kHostArch && t.os == kHostOS)
+    return true; // whatever the C library of this machine is
+  if (t.abi.empty())
+    t.abi = "gnu";
+  t.triple = t.arch + "-unknown-linux-" + t.abi;
+  return t.abi == "gnu" || t.abi == "musl";
+}
+
+static bool inPath(const std::string &program) {
+  std::stringstream dirs(getenv("PATH") ? getenv("PATH") : "");
+  for (std::string d; std::getline(dirs, d, ':');)
+    if (!access((d + "/" + program).c_str(), X_OK))
+      return true;
+  return false;
+}
+
 int main(int argc, char **argv) {
   std::vector<std::string> files, cFiles, inputs, link;
   std::string interfaceOut, out, root, stdlib, filter, mode = "compile", emit = "obj";
@@ -101,7 +156,7 @@ int main(int argc, char **argv) {
   Options opt;
   bool objOnly = false, werror = false, release = false;
   auto usage = [&](const std::string &m) {
-    fprintf(stderr, "error: %s\n\n%s", m.c_str(), kUsage);
+    fprintf(stderr, "error: %s\n('c30c --help' lists the options)\n", m.c_str());
     return 2;
   };
   int i = 1;
@@ -116,7 +171,9 @@ int main(int argc, char **argv) {
     }
   }
   unsigned jobs = std::max(1u, std::thread::hardware_concurrency()), timeout = 60;
-  bool verbose = false, optGiven = false;
+  bool verbose = false, optGiven = false, shared = false;
+  std::string targetName, sysroot, sanitize;
+  std::vector<std::string> runner;
   for (; i < argc; i++) {
     std::string a = argv[i];
     auto starts = [&](const char *p) { return a.rfind(p, 0) == 0; };
@@ -151,6 +208,15 @@ int main(int argc, char **argv) {
     else if (a == "-Wall") {
     } else if (a == "--filter") filter = next();
     else if (starts("--filter=")) filter = val();
+    else if (starts("--target=")) targetName = val();
+    else if (starts("--sysroot=")) sysroot = val();
+    else if (starts("--sanitize=")) sanitize = val();
+    else if (a == "--shared") shared = true;
+    else if (starts("--runner=")) {
+      std::stringstream words(val());
+      for (std::string w; words >> w;)
+        runner.push_back(w);
+    }
     else if (starts("--jobs=")) jobs = std::max(1ul, strtoul(val().c_str(), nullptr, 10));
     else if (starts("--timeout=")) timeout = strtoul(val().c_str(), nullptr, 10);
     else if (a == "--verbose") verbose = true;
@@ -179,15 +245,8 @@ int main(int argc, char **argv) {
       fs::remove_all("target", ec);
       return 0;
     }
-#if defined(__aarch64__)
-    const std::string host = "aarch64-linux";
-#else
-    const std::string host = "x86_64-linux";
-#endif
-    if (!m.target.empty() && m.target != host) {
-      fprintf(stderr, "error: cannot build for '%s': cross compilation is not implemented yet (RFC-0021)\n", m.target.c_str());
-      return 1;
-    }
+    if (targetName.empty())
+      targetName = m.target;
     release |= m.optimization != "debug";
     if (!optGiven && m.optimization == "size")
       cg.opt = 's';
@@ -213,10 +272,12 @@ int main(int argc, char **argv) {
         for (auto &f : sourcesIn("tests"))
           files.push_back(f);
     } else {
-      std::string dir = std::string("target/") + (release ? "release" : "debug");
+      std::string dir = (targetName.empty() ? "target/" : "target/" + targetName + "/") + (release ? "release" : "debug");
       std::error_code ec;
       fs::create_directories(dir, ec);
-      target = dir + "/" + (project.isLibrary ? "lib" + m.name + ".a" : m.name);
+      target = dir + "/" + (project.isLibrary ? "lib" + m.name + (shared ? ".so" : ".a") : m.name);
+      if (shared && !project.isLibrary)
+        return usage("--shared is for libraries, and a project with src/main.c30 is a program");
       // An optimized build is one piece, so that functions of other modules
       // can be inlined.
       separate = !release && cg.opt == '0';
@@ -228,11 +289,44 @@ int main(int argc, char **argv) {
   }
   if (files.empty())
     return usage("no input files");
+  Target to;
+  if (!targetName.empty() && !parseTarget(targetName, to))
+    return usage("cannot compile for '" + targetName + "'; targets are x86_64 or aarch64, '-', linux or none, and for linux maybe '-gnu' or '-musl'");
+  bool foreign = to.arch != kHostArch || to.os != kHostOS; // cannot run here without help
+  cg.triple = to.triple;
+  std::vector<std::string> ccFlags;
+  if (!sysroot.empty())
+    ccFlags.push_back("--sysroot=" + sysroot);
+  opt.clangFlags = ccFlags;
+  if (!to.triple.empty())
+    opt.clangFlags.push_back("--target=" + to.triple);
+  const char *env = getenv("CC");
+  std::vector<std::string> cc = {env && *env ? env : "cc"};
+  if (!to.triple.empty() && !(env && *env)) {
+    if (to.os == "linux" && inPath(to.gcc()))
+      cc = {to.gcc()};
+    else
+      cc = {inPath("clang-18") ? "clang-18" : "clang", "--target=" + to.triple, "-fuse-ld=lld"};
+  }
+  cc.insert(cc.end(), ccFlags.begin(), ccFlags.end());
+  if (sanitize == "address" || sanitize == "thread") {
+    cg.sanitize = sanitize == "address" ? CodeGenOptions::Address : CodeGenOptions::Thread;
+  } else if (!sanitize.empty() && sanitize != "undefined") {
+    return usage("--sanitize is address, thread or undefined");
+  } else if (!sanitize.empty() && cFiles.empty()) {
+    return usage("--sanitize=undefined is for C files; CC30 always checks what it would find");
+  }
+  if (!sanitize.empty())
+    cc.push_back("-fsanitize=" + sanitize);
+  if (foreign && (mode == "run" || mode == "test") && runner.empty())
+    return usage("programs for '" + targetName + "' cannot run here; name a program that can with --runner=<command>");
+  if (to.os == "none")
+    opt.freestanding = true;
   if (mode == "header") {
     std::vector<std::string> dirs = {"."};
     dirs.insert(dirs.end(), opt.includeDirs.begin(), opt.includeDirs.end());
     for (auto &f : files) {
-      Header h = readHeader(f, dirs);
+      Header h = readHeader(f, dirs, opt.clangFlags);
       if (!h.error.empty()) {
         fprintf(stderr, "error: cannot import '%s': %s\n", f.c_str(), h.error.c_str());
         return 1;
@@ -254,12 +348,8 @@ int main(int argc, char **argv) {
   auto userDefines = opt.defines;
   opt.defines.insert({"IS_RELEASE", release ? "true" : "false"});
   opt.defines.insert({"IS_DEBUG", release ? "false" : "true"});
-#if defined(__aarch64__)
-  opt.defines.insert({"ARCH", "aarch64"});
-#endif
-#if defined(__APPLE__)
-  opt.defines.insert({"TARGET_OS", "macos"});
-#endif
+  opt.defines.insert({"ARCH", to.arch});
+  opt.defines.insert({"TARGET_OS", to.os});
   if (opt.freestanding)
     opt.defines["TARGET_OS"] = "none";
   if (root.empty())
@@ -287,13 +377,19 @@ int main(int argc, char **argv) {
       flags.push_back("-Werror");
     if (opt.freestanding)
       flags.push_back("--freestanding");
+    if (!targetName.empty())
+      flags.push_back("--target=" + targetName);
+    if (!sysroot.empty())
+      flags.push_back("--sysroot=" + sysroot);
+    if (cg.sanitize != CodeGenOptions::None)
+      flags.push_back("--sanitize=" + sanitize);
     for (auto &[k, v] : userDefines)
       flags.push_back("-D" + k + "=" + v);
     for (auto &f : opt.features)
       flags.push_back("--feature=" + f);
     for (auto &d : opt.includeDirs)
       flags.push_back("-I" + d);
-    if (!buildModules(prog, ".c30cache/debug", flags, jobs, objects))
+    if (!buildModules(prog, targetName.empty() ? ".c30cache/debug" : ".c30cache/" + targetName + "/debug", flags, jobs, objects))
       return 1;
     if (!project.isLibrary && !opt.freestanding && !prog.roots()[0]->symbols.count("main")) {
       fprintf(stderr, "error: no 'main' function in '%s'\n", files[0].c_str());
@@ -364,16 +460,15 @@ int main(int argc, char **argv) {
     objects = {(dir / "out.o").string()};
     rc = !generate(prog, cg, objects[0]);
   }
-  const char *env = getenv("CC");
-  std::string cc = env && *env ? env : "cc";
-  if (!rc && project.isLibrary && mode == "build") { // C sources become part of it
+  if (!rc && project.isLibrary && mode == "build" && !shared) { // C sources become part of it
     for (size_t k = 0; !rc && k < cFiles.size(); k++) {
-      std::vector<std::string> cmd = {cc, "-c", "-fPIC", std::string("-O") + cg.opt, "-o", (dir / (std::to_string(k) + ".o")).string(), cFiles[k]};
+      std::vector<std::string> cmd = cc;
+      objects.push_back((dir / (std::to_string(k) + ".o")).string());
+      cmd.insert(cmd.end(), {"-c", "-fPIC", std::string("-O") + cg.opt, "-o", objects.back(), cFiles[k]});
       for (auto &d : opt.includeDirs)
         cmd.push_back("-I" + d);
       if (cg.debug)
         cmd.push_back("-g");
-      objects.push_back(cmd[6 - 1]);
       rc = spawn(cmd);
     }
     std::error_code ec;
@@ -383,7 +478,10 @@ int main(int argc, char **argv) {
     if (!rc)
       rc = spawn(cmd);
   } else if (!rc) {
-    std::vector<std::string> cmd = {cc, "-o", exe};
+    std::vector<std::string> cmd = cc;
+    cmd.insert(cmd.end(), {"-o", exe});
+    if (shared)
+      cmd.insert(cmd.end(), {"-shared", "-fPIC"});
     cmd.insert(cmd.end(), objects.begin(), objects.end());
     if (!cFiles.empty())
       cmd.push_back(std::string("-O") + cg.opt);
@@ -401,10 +499,11 @@ int main(int argc, char **argv) {
     rc = spawn(cmd);
     if (rc)
       fprintf(stderr, "error: linking failed\n");
-    else if (mode == "run")
-      rc = spawn({target.empty() ? exe : "./" + exe});
-    else if (mode == "test")
-      rc = runTests(prog, exe, filter, jobs, timeout, verbose, dir);
+    runner.push_back(target.empty() ? exe : "./" + exe);
+    if (!rc && mode == "run")
+      rc = spawn(runner);
+    else if (!rc && mode == "test")
+      rc = runTests(prog, runner, filter, jobs, timeout, verbose, dir);
   }
   std::error_code ec;
   fs::remove_all(dir, ec);

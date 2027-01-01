@@ -1,6 +1,6 @@
 $ c30c build
 error: there is no project.c30.toml in this directory or those around it
-$ for t in '[project]' 'name = "x"' '[project]\nname = 3' '[project]\nname = "x"\nname = "y"' '[project]\nname = "x\n' '[project]\nname = "x"\nversion = "1"' '[project]\nname = "x"\n[build]\nspeed = "fast"' '[project]\nname = "x"\n[dependencies]\nhttp = "1.0.0"' '[project]\nname = "x"\n[dependencies]\nwrong = { path = "missing" }' '[project]\nname = "x"\n[dependencies]\nother = { path = "wrong" }' '[project]\nname = "x"\n[dependencies]\nwrong = { path = "wrong", version = "2.0.0" }' '[project]\nname = "x" y' '[project]\nname = "x"\n[comptime]\nA = [1]' '[project]\\nname = "x"\\n[build]\\ntarget = "riscv64-none"'; do printf "$t\n" > project.c30.toml; c30c build; done
+$ for t in '[project]' 'name = "x"' '[project]\nname = 3' '[project]\nname = "x"\nname = "y"' '[project]\nname = "x\n' '[project]\nname = "x"\nversion = "1"' '[project]\nname = "x"\n[build]\nspeed = "fast"' '[project]\nname = "x"\n[dependencies]\nhttp = "1.0.0"' '[project]\nname = "x"\n[dependencies]\nwrong = { path = "missing" }' '[project]\nname = "x"\n[dependencies]\nother = { path = "wrong" }' '[project]\nname = "x"\n[dependencies]\nwrong = { path = "wrong", version = "2.0.0" }' '[project]\nname = "x" y' '[project]\nname = "x"\n[comptime]\nA = [1]' '[project]\nname = "x"\n[build]\ntarget = "riscv64-none"'; do printf "$t\n" > project.c30.toml; c30c build; done
 error: project.c30.toml:1: [project] needs a 'name'
 error: project.c30.toml:1: expected a table such as [project] first
 error: project.c30.toml:2: 'name' has to be a string
@@ -14,7 +14,7 @@ error: project.c30.toml:4: the project in 'wrong' is called 'wrong'
 error: project.c30.toml:4: 'wrong' has version 1.0.0, but "2.0.0" is needed
 error: project.c30.toml:2: expected the end of the line
 error: project.c30.toml:4: a constant is a string, a number, true or false
-error: project.c30.toml:1: expected the end of the line
+error: there are no .c30 files in 'src'
 $ printf '[project]\nname = "x"\n' > project.c30.toml; c30c build
 error: there are no .c30 files in 'src'
 $ echo 'fn helper() {}' > src/main.c30; c30c build

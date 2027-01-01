@@ -1,0 +1,17 @@
+$ c30c build --target=aarch64-linux && file -b target/aarch64-linux/debug/where | cut -d, -f1,2
+ELF 64-bit LSB pie executable, ARM aarch64
+$ c30c run --target=aarch64-linux --runner='qemu-aarch64 -L /usr/aarch64-linux-gnu'
+arm 42
+$ c30c run --target=aarch64-linux --release
+error: programs for 'aarch64-linux' cannot run here; name a program that can with --runner=<command>
+('c30c --help' lists the options)
+$ echo '[build]' >> project.c30.toml && echo 'target = "aarch64-linux"' >> project.c30.toml && c30c run --runner='qemu-aarch64 -L /usr/aarch64-linux-gnu'
+arm 42
+$ c30c build --target=riscv64-linux
+error: cannot compile for 'riscv64-linux'; targets are x86_64 or aarch64, '-', linux or none, and for linux maybe '-gnu' or '-musl'
+('c30c --help' lists the options)
+$ c30c build --target=aarch64-none --shared
+error: --shared is for libraries, and a project with src/main.c30 is a program
+('c30c --help' lists the options)
+$ rm src/main.c30 && echo 'int answer_get(void); int main(void) { return answer_get(); }' > m.c && c30c build --target=aarch64-linux-gnu --shared && aarch64-linux-gnu-gcc m.c target/aarch64-linux-gnu/debug/libwhere.so -o m && qemu-aarch64 -L /usr/aarch64-linux-gnu -E LD_LIBRARY_PATH=. ./m; echo $?
+42

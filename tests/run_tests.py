@@ -10,7 +10,9 @@ tests/run   programs that must compile and behave as described. A directory is
               //! flags: <args>   extra compiler arguments; $DIR is the directory of
                                   the program
               //! mode: test      use `c30c test` instead of `c30c run`
-            Every program runs at -O0 and at -O2.
+            Every program runs at -O0 and at -O2, and once more on an emulated
+            ARM processor (arm/...). That is skipped if qemu-aarch64 or
+            aarch64-linux-gnu-gcc is missing, except under CI.
 tests/debug programs for a debugger. gdb stops at each call of `stop` and runs:
               //! gdb: <command>  the next command
               //! out: <text>     must appear in the output of the last command
@@ -20,7 +22,8 @@ tests/fail  programs that must be rejected. `//~ E0401` on a line expects that
             line. Anything reported but not expected fails the test.
 tests/project projects. `steps` is what a terminal shows: each line `$ command`
             is run by sh in a copy of the directory, and what follows is its
-            output. Times are written as (time).
+            output. Times are written as (time). Skipped like ARM tests if it
+            mentions aarch64.
 """
 import difflib, os, re, shutil, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -55,11 +58,11 @@ def run(cmd, timeout=60):
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
-def run_test(c30c, path):
+def run_test(c30c, path, levels=("-O0", "-O2"), options=()):
     main = os.path.join(path, "main.c30") if os.path.isdir(path) else path
     d = directives(main)
-    for opt in ("-O0", "-O2"):
-        p = run([c30c, d["mode"], main, opt, *d["flags"]])
+    for opt in levels:
+        p = run([c30c, d["mode"], main, opt, *options, *d["flags"]])
         want = "".join(l + "\n" for l in d["out"]).replace("$TEST", main)
         code = 134 if d["exit"] == "trap" else int(d["exit"])
         got = re.sub(r"\(\d+(\.\d+)?m?s\)", "(time)", p.stdout) if d["mode"] == "test" else p.stdout
@@ -71,6 +74,17 @@ def run_test(c30c, path):
             if e not in p.stderr:
                 return f"{opt}: '{e}' missing from stderr:\n{p.stderr}"
     return None
+
+
+def have_arm():
+    return os.environ.get("CI") or (shutil.which("qemu-aarch64") and shutil.which("aarch64-linux-gnu-gcc"))
+
+
+def arm_test(c30c, path):
+    # Tests that fail on purpose also show what qemu says about them.
+    if not have_arm() or path.endswith("test_mode.c30") or "sanitize" in path:
+        return None
+    return run_test(c30c, path, ("-O2",), ["--target=aarch64-linux", "--runner=qemu-aarch64 -L /usr/aarch64-linux-gnu"])
 
 
 def debug_test(c30c, path):
@@ -127,6 +141,8 @@ def fail_test(c30c, path):
 
 
 def project_test(c30c, path):
+    if "aarch64-linux" in open(os.path.join(path, "steps")).read() and not have_arm():
+        return None
     with tempfile.TemporaryDirectory() as tmp:
         here = os.path.join(tmp, "p")
         shutil.copytree(path, here)
@@ -149,11 +165,12 @@ def main():
         raise SystemExit(__doc__)
     c30c, filters = os.path.abspath(sys.argv[1]), sys.argv[2:]
     jobs = []
-    for kind, fn in (("run", run_test), ("debug", debug_test), ("fail", fail_test), ("project", project_test)):
-        for name in sorted(os.listdir(os.path.join(HERE, kind))):
+    for kind, fn in (("run", run_test), ("arm", arm_test), ("debug", debug_test), ("fail", fail_test), ("project", project_test)):
+        where = "run" if kind == "arm" else kind
+        for name in sorted(os.listdir(os.path.join(HERE, where))):
             label = f"{kind}/{name}"
             if not filters or any(f in label for f in filters):
-                jobs.append((label, fn, os.path.join(HERE, kind, name)))
+                jobs.append((label, fn, os.path.join(HERE, where, name)))
 
     def go(job):
         try:

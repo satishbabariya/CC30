@@ -58,6 +58,7 @@ struct Options {
   uint64_t iterationLimit = 65536; // RFC-0016 §5.4
   bool freestanding = false;
   std::vector<std::string> includeDirs; // for C headers
+  std::vector<std::string> clangFlags;  // also for C headers
   std::string interfaces; // directory of .c30i files; if set, each module is compiled on its own
   std::vector<std::string> sourceDirs; // where imports are looked up after the root
   bool makeInterfaces = false; // fill in Module::interface

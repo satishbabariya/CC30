@@ -243,8 +243,9 @@ to the language, so the RFC in question should be amended once it is confirmed.
 Using any of these reports `E0100` with the RFC that defines it, or an unknown
 name for library parts.
 
-- `fmt`, `doc`, cross compilation, sanitizers, shared libraries, `--lto`,
-  `--emit-makefile`, a package registry and its lock file (RFC-0021)
+- `fmt`, `doc`, `--emit-makefile`, a package registry and its lock file
+  (RFC-0021)
+- targets other than x86-64 and 64-bit ARM (RFC-0021 §6.6)
 
 ## Error codes
 

@@ -98,7 +98,7 @@ Module *Program::loadHeader(Module *from, const ImportDecl &i) {
   if (!fresh && it->second)
     return it->second;
   dirs.insert(dirs.end(), opts.includeDirs.begin(), opts.includeDirs.end());
-  Header h = readHeader(i.header, dirs);
+  Header h = readHeader(i.header, dirs, opts.clangFlags);
   if (!h.error.empty()) {
     diag.error(i.loc, "E0611", "cannot import the C header '" + i.header + "'").note(h.error);
     return nullptr;

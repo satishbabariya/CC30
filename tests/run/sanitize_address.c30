@@ -1,0 +1,17 @@
+//! flags: --sanitize=address
+//! exit: 1
+//! out: 7
+//! err: AddressSanitizer: heap-use-after-free
+// --sanitize=address finds what 'unsafe' code does wrong (RFC-0021 §6.2).
+fn main() {
+    unsafe {
+        let p = alloc<i32>(4).unwrap();
+        *p = 7;
+        let q = (@raw i32*)&*p;
+        printf("%d\n", *q);
+        fflush(null);
+        free(p);
+        printf("%d\n", *q);
+    }
+}
+@link_name("fflush") extern fn fflush(@raw void*? f) -> i32;

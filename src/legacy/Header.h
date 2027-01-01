@@ -14,6 +14,7 @@ struct Header {
 
 // Reads the C header `name` with clang. `dirs` are searched before the
 // system's own directories.
-Header readHeader(const std::string &name, const std::vector<std::string> &dirs);
+Header readHeader(const std::string &name, const std::vector<std::string> &dirs,
+                  const std::vector<std::string> &flags = {}); // for clang
 
 } // namespace c30
