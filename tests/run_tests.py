@@ -10,9 +10,11 @@ tests/run   programs that must compile and behave as described. A directory is
               //! flags: <args>   extra compiler arguments; $DIR is the directory of
                                   the program
               //! mode: test      use `c30c test` instead of `c30c run`
-            Every program runs at -O0 and at -O2, and once more on an emulated
-            ARM processor (arm/...). That is skipped if qemu-aarch64 or
-            aarch64-linux-gnu-gcc is missing, except under CI.
+            Every program runs at -O0 and at -O2, and once more on emulated ARM
+            and RISC-V processors (aarch64/..., riscv64/...). That is skipped if
+            qemu-<arch> or <arch>-linux-gnu-gcc is missing, except under CI.
+tests/calls.py makes random programs of CC30 and C functions that call each other
+            (calls/...), for each of these processors.
 tests/debug programs for a debugger. gdb stops at each call of `stop` and runs:
               //! gdb: <command>  the next command
               //! out: <text>     must appear in the output of the last command
@@ -22,8 +24,8 @@ tests/fail  programs that must be rejected. `//~ E0401` on a line expects that
             line. Anything reported but not expected fails the test.
 tests/project projects. `steps` is what a terminal shows: each line `$ command`
             is run by sh in a copy of the directory, and what follows is its
-            output. Times are written as (time). Skipped like ARM tests if it
-            mentions aarch64.
+            output. Times are written as (time). Skipped like the tests above if
+            it mentions another processor.
 tests/fmt   `name.c30` is a program as somebody typed it, `name.out` what
             `c30c fmt` makes of it. fmt/other formats all other programs, also
             with their spaces changed at random: nothing may be left to do when
@@ -31,6 +33,8 @@ tests/fmt   `name.c30` is a program as somebody typed it, `name.out` what
 """
 import difflib, glob, os, random, re, shutil, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+
+import calls
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -80,15 +84,35 @@ def run_test(c30c, path, levels=("-O0", "-O2"), options=()):
     return None
 
 
-def have_arm():
-    return os.environ.get("CI") or (shutil.which("qemu-aarch64") and shutil.which("aarch64-linux-gnu-gcc"))
+OTHER = ("aarch64", "riscv64")
 
 
-def arm_test(c30c, path):
+def can_run(arch):
+    return os.environ.get("CI") or (shutil.which(f"qemu-{arch}") and shutil.which(f"{arch}-linux-gnu-gcc"))
+
+
+def target(arch):
+    return [f"--target={arch}-linux", f"--runner=qemu-{arch} -L /usr/{arch}-linux-gnu"] if arch else []
+
+
+def other_test(c30c, path, arch):
     # Tests that fail on purpose also show what qemu says about them.
-    if not have_arm() or path.endswith("test_mode.c30") or "sanitize" in path:
+    if not can_run(arch) or path.endswith("test_mode.c30") or "sanitize" in path:
         return None
-    return run_test(c30c, path, ("-O2",), ["--target=aarch64-linux", "--runner=qemu-aarch64 -L /usr/aarch64-linux-gnu"])
+    return run_test(c30c, path, ("-O2",), target(arch))
+
+
+def calls_test(c30c, seed, arch):
+    if arch and not can_run(arch):
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        want = calls.generate(seed, tmp)
+        for opt in ("-O0", "-O2"):
+            p = run([c30c, "run", f"{tmp}/main.c30", f"{tmp}/calls.c", opt, *target(arch)])
+            diff = list(difflib.unified_diff(want, p.stdout.splitlines(), "expected", "got", lineterm="", n=0))
+            if diff or p.returncode:
+                return f"{opt}: exit {p.returncode}\n{p.stderr}" + "\n".join(diff[:20])
+    return None
 
 
 def debug_test(c30c, path):
@@ -145,7 +169,8 @@ def fail_test(c30c, path):
 
 
 def project_test(c30c, path):
-    if "aarch64-linux" in open(os.path.join(path, "steps")).read() and not have_arm():
+    text = open(os.path.join(path, "steps")).read()
+    if any(f"{arch}-linux" in text and not can_run(arch) for arch in OTHER):
         return None
     with tempfile.TemporaryDirectory() as tmp:
         here = os.path.join(tmp, "p")
@@ -203,14 +228,22 @@ def main():
         raise SystemExit(__doc__)
     c30c, filters = os.path.abspath(sys.argv[1]), sys.argv[2:]
     jobs = []
-    for kind, fn in (("run", run_test), ("arm", arm_test), ("debug", debug_test), ("fail", fail_test), ("project", project_test), ("fmt", fmt_test)):
-        where = "run" if kind == "arm" else kind
-        for name in sorted(os.listdir(os.path.join(HERE, where))):
+    for kind, fn in (("run", run_test), ("debug", debug_test), ("fail", fail_test), ("project", project_test), ("fmt", fmt_test)):
+        for name in sorted(os.listdir(os.path.join(HERE, kind))):
             if name.endswith(".out"):
                 continue
             label = f"{kind}/{name}"
             if not filters or any(f in label for f in filters):
-                jobs.append((label, fn, os.path.join(HERE, where, name)))
+                jobs.append((label, fn, os.path.join(HERE, kind, name)))
+    for arch in OTHER:
+        for name in sorted(os.listdir(os.path.join(HERE, "run"))):
+            if not filters or any(f in f"{arch}/{name}" for f in filters):
+                jobs.append((f"{arch}/{name}", lambda c, p, a=arch: other_test(c, p, a), os.path.join(HERE, "run", name)))
+    for arch in ("", *OTHER):
+        for seed in range(1, 5):
+            label = f"calls/{arch or 'host'}-{seed}"
+            if not filters or any(f in label for f in filters):
+                jobs.append((label, lambda c, s, a=arch: calls_test(c, s, a), seed))
 
     if not filters or any(f in "fmt/other" for f in filters):
         jobs.append(("fmt/other", fmt_other_test, None))

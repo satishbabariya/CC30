@@ -38,6 +38,10 @@ public:
     LLVMInitializeAArch64Target();
     LLVMInitializeAArch64TargetMC();
     LLVMInitializeAArch64AsmPrinter();
+    LLVMInitializeRISCVTargetInfo();
+    LLVMInitializeRISCVTarget();
+    LLVMInitializeRISCVTargetMC();
+    LLVMInitializeRISCVAsmPrinter();
     std::string triple = O.triple.empty() ? llvm::sys::getDefaultTargetTriple() : O.triple, err;
     auto *target = llvm::TargetRegistry::lookupTarget(triple, err);
     if (!target) {
@@ -46,13 +50,19 @@ public:
     }
     llvm::Triple tt(triple);
     arm_ = tt.isAArch64();
-    if (!arm_ && (tt.getArch() != llvm::Triple::x86_64 || tt.isOSWindows())) {
+    riscv_ = tt.isRISCV64();
+    if (!arm_ && !riscv_ && (tt.getArch() != llvm::Triple::x86_64 || tt.isOSWindows())) {
       fprintf(stderr, "error: CC30 does not know how functions are called on '%s'\n", triple.c_str());
       return false;
     }
     auto level = O.opt == '0' ? llvm::CodeGenOptLevel::None : llvm::CodeGenOptLevel::Default;
-    std::unique_ptr<llvm::TargetMachine> tm(
-        target->createTargetMachine(triple, "generic", "", {}, llvm::Reloc::PIC_, {}, level));
+    llvm::TargetOptions options;
+    if (riscv_) { // what Linux distributions are built for
+      options.MCOptions.ABIName = "lp64d";
+      M.addModuleFlag(llvm::Module::Error, "target-abi", llvm::MDString::get(C, "lp64d"));
+    }
+    std::unique_ptr<llvm::TargetMachine> tm(target->createTargetMachine(
+        triple, riscv_ ? "generic-rv64" : "generic", riscv_ ? "+m,+a,+f,+d,+c" : "", options, llvm::Reloc::PIC_, {}, level));
     M.setTargetTriple(triple);
     M.setDataLayout(tm->createDataLayout());
 
@@ -238,7 +248,7 @@ private:
       Nothing, // an empty struct
       Pieces,
       Stack,   // a copy on the stack (x86-64)
-      Copy,    // the address of a copy that belongs to the callee (AArch64)
+      Copy,    // the address of a copy that belongs to the callee (AArch64, RISC-V)
       Address, // the address of a value that the callee copies; C has no such types
     } k = Direct;
     std::vector<Piece> pieces;
@@ -344,14 +354,75 @@ private:
   bool wideMember(Type *t) {
     return t->k != TK::Union && std::any_of(t->fields.begin(), t->fields.end(), [&](FieldT &f) { return tc.layout(f.type).align == 16; });
   }
-  // `ints` and `sses` count the registers left on x86-64.
+  // RISC-V: the members of a struct that may use floating-point registers. That
+  // is one float, two, or one and an integer. False if it has any others.
+  bool members(Type *t, uint64_t at, std::vector<Piece> &out) {
+    t = tc.strip(t);
+    Layout l = tc.layout(t);
+    if (!l.size)
+      return true;
+    switch (t->k) {
+    case TK::RawUnion: case TK::Union: case TK::String: case TK::Slice: case TK::Closure:
+      return false;
+    case TK::Array:
+      for (uint64_t i = 0, n = tc.layout(t->elem).size; i < t->count; i++)
+        if (!members(t->elem, at + i * n, out))
+          return false;
+      return true;
+    case TK::Struct: {
+      bool packed = t->decl->attr("packed");
+      for (auto &f : tc.complete(t)->fields) {
+        Layout x = tc.layout(f.type);
+        at = packed ? at : (at + x.align - 1) / x.align * x.align;
+        if (!members(f.type, at, out))
+          return false;
+        at += x.size;
+      }
+      return true;
+    }
+    default:
+      if (l.size > 8)
+        return false;
+      out.push_back({t->k == TK::Float ? type(t) : ir.getIntNTy(l.size * 8), at});
+      return out.size() <= 2;
+    }
+  }
+  Pass passRiscv(Type *t, bool isRet, int &ints, int &floats) {
+    Pass p;
+    uint64_t size = tc.layout(t).size;
+    if (size > 16) {
+      p.k = Pass::Copy;
+      ints -= !isRet;
+      return p;
+    }
+    p.k = Pass::Pieces;
+    if (members(t, 0, p.pieces)) {
+      int f = 0, n = p.pieces.size();
+      for (auto &x : p.pieces)
+        f += x.ty->isFloatingPointTy();
+      if (f && (isRet || (f <= floats && n - f <= std::max(ints, 0)))) {
+        floats -= f;
+        ints -= n - f;
+        return p;
+      }
+    }
+    if (size <= 8)
+      p.pieces = {{ir.getInt64Ty(), 0}};
+    else if (tc.layout(t).align == 16)
+      p.pieces = {{ir.getInt128Ty(), 0}};
+    else
+      p.pieces = {{llvm::ArrayType::get(ir.getInt64Ty(), 2), 0}};
+    ints -= size <= 8 ? 1 : 2;
+    return p;
+  }
+  // `ints` and `sses` count the registers left on x86-64 and RISC-V.
   Pass pass(Type *t, bool isRet, int &ints, int &sses) {
     Pass p;
     t = tc.strip(t);
     if (t->k == TK::Void)
       return p;
     if (!isMem(t)) {
-      (t->k == TK::Float ? sses : ints) -= tc.layout(t).size > 8 ? 2 : 1;
+      (t->k == TK::Float && (!riscv_ || sses > 0) ? sses : ints) -= tc.layout(t).size > 8 ? 2 : 1;
       return p;
     }
     uint64_t size = tc.layout(t).size;
@@ -364,6 +435,8 @@ private:
       p.k = Pass::Nothing;
       return p;
     }
+    if (riscv_)
+      return passRiscv(t, isRet, ints, sses);
     p.k = Pass::Pieces;
     if (arm_) {
       Type *base = nullptr;
@@ -412,7 +485,7 @@ private:
   // `extra` are the types of arguments in place of '...'.
   Abi abi(const std::vector<Type *> &params, Type *ret, bool variadic, Type *captures = nullptr, const std::vector<Type *> &extra = {}) {
     Abi a;
-    int ints = 6, sses = 8, none = 0;
+    int ints = riscv_ ? 8 : 6, sses = 8, none = 0;
     a.ret = pass(ret, true, none, none);
     std::vector<LT> ps;
     if (a.sret()) {
@@ -461,11 +534,16 @@ private:
     }
   }
   Align onStack(Type *t) { return std::max(Align(8), align(t)); }
-  // The C ABI widens small integers in registers.
+  // The C ABI widens small integers in registers, except on AArch64, where the
+  // upper bits may be anything. Apple's variant widens them too.
   llvm::Attribute::AttrKind extension(Type *t) {
     t = tc.strip(t);
+    if (arm_ && !llvm::Triple(M.getTargetTriple()).isOSDarwin())
+      return llvm::Attribute::None;
     if (t->k == TK::Enum)
       t = tc.strip(tc.complete(t)->base);
+    if (riscv_ && t->k == TK::Int && t->bits == 32)
+      return llvm::Attribute::SExt; // unsigned or not
     if (t->k != TK::Bool && (t->k != TK::Int || t->bits >= 32))
       return llvm::Attribute::None;
     return t->k == TK::Int && t->isSigned ? llvm::Attribute::SExt : llvm::Attribute::ZExt;
@@ -1512,7 +1590,7 @@ private:
   llvm::LLVMContext C;
   llvm::Module M;
   llvm::IRBuilder<> ir;
-  bool arm_ = false;
+  bool arm_ = false, riscv_ = false;
   llvm::PointerType *ptr_;
   llvm::StructType *pair_; // string and array<T>: { data, length }
   llvm::StructType *fat_;  // pointer to a @dynamic protocol: { address, functions }

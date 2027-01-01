@@ -197,8 +197,8 @@ Target triples follow the format: `<arch>-<os>[-<abi>]`
 | `os` | `linux`, `none` (bare-metal), `freebsd` |
 | `abi` | `gnu`, `musl`, `eabi` (optional) |
 
-The compiler knows the calling conventions of `x86_64` and `aarch64` on `linux` and
-`none`; the others need a compiler for them first. `none` implies `--freestanding`.
+The compiler knows the calling conventions of `x86_64`, `aarch64` and `riscv64` on
+`linux` and `none`; the others need a compiler for them first. `none` implies `--freestanding`.
 
 Linking, C files and C headers need the tools and libraries of the target. `$CC` is
 used if it is set, then `<arch>-linux-<abi>-gcc`, then clang. A program for
