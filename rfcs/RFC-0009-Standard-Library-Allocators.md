@@ -200,7 +200,8 @@ impl String {
     fn drop(Self self);
 }
 
-format("%d of %d", 1, 2)      // Result<String, StringError>, with the rules of printf
+format("%d of %d", 1, 2)      // Result<String, StringError>, with the rules of printf.
+                             // Invalid if the output is not UTF-8
 fn is_utf8(@borrowed array<u8> bytes) -> bool;
 fn parse_int(@borrowed array<u8> text) -> Result<i64, ParseError>;
 ```
