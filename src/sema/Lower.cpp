@@ -485,6 +485,21 @@ void Lowerer::finalize() {
     if (o.k == Operand::Consume)
       o.k = tc.isCopy(placeType(tc, B, o.place)) ? Operand::Copy : Operand::Move;
   };
+  auto request = [&](const FnRef &f, Loc at) {
+    size_t known = P.instances().size();
+    FnInst *inst = P.instance(f);
+    if (P.instances().size() > known) {
+      inst->user = &F;
+      inst->usedAt = at;
+      inst->generation = F.generation + 1;
+      if (inst->generation > (int)P.opts.recursionLimit) {
+        d.error(at, "E0352", "'" + f.decl->name + "' needs an endless series of generic instances")
+            .help("stop the recursion with 'comptime if'");
+        inst->lowered = inst->failed = true;
+      }
+    }
+    return inst;
+  };
   for (auto &l : B.locals)
     checkStorage(l.ty, l.loc, l.name.empty()); // a variable's initializer is checked already
   for (auto &b : B.blocks) {
@@ -500,6 +515,31 @@ void Lowerer::finalize() {
         op(o);
       if (s.k == Inst::Assign && s.rv.k == Rvalue::Agg && s.rv.ty->k == TK::Closure && !s.rv.fn)
         s.rv.fn = P.forwarder(s.rv.ty, s.rv.ops[0].ty);
+      if (s.k == Inst::Assign && s.rv.k == Rvalue::Cast && s.rv.cast == CastK::Dynamic) {
+        Type *t = tc.shallow(tc.strip(s.rv.a.ty)->elem);
+        Decl *protocol = tc.shallow(tc.strip(s.rv.ty)->elem)->decl;
+        auto &table = P.vtable(t, protocol);
+        FnRef impl;
+        if (table.empty() && P.implements(t, protocol, &impl))
+          for (auto &m : protocol->members) {
+            FnRef f = impl;
+            if (m->name == kRelease) {
+              if (!canRelease(t)) { // no owned pointer to it exists
+                table.push_back(nullptr);
+                continue;
+              }
+              f = {P.prelude()->symbols.at("release_box"), P.prelude(), nullptr, {}};
+              f.env.types.push_back({"T", t});
+            } else {
+              for (auto &x : impl.impl->members)
+                if (x->name == m->name)
+                  f.decl = x.get();
+              if (!f.decl)
+                continue; // reported already
+            }
+            table.push_back(request(f, s.loc));
+          }
+      }
       if (s.k != Inst::Call)
         continue;
       op(s.callee.ptr);
@@ -517,18 +557,7 @@ void Lowerer::finalize() {
           continue; // its body would only repeat the problem
         if (s.callee.mod->isPrelude && !checkAllocation(s))
           continue;
-        size_t known = P.instances().size();
-        s.callee.inst = P.instance({s.callee.decl, s.callee.mod, s.callee.impl, s.callee.env});
-        if (P.instances().size() > known) {
-          s.callee.inst->user = &F;
-          s.callee.inst->usedAt = s.loc;
-          s.callee.inst->generation = F.generation + 1;
-          if (s.callee.inst->generation > (int)P.opts.recursionLimit) {
-            d.error(s.loc, "E0352", "'" + s.callee.decl->name + "' needs an endless series of generic instances")
-                .help("stop the recursion with 'comptime if'");
-            s.callee.inst->lowered = s.callee.inst->failed = true;
-          }
-        }
+        s.callee.inst = request({s.callee.decl, s.callee.mod, s.callee.impl, s.callee.env}, s.loc);
       }
     }
     op(b.term.cond);

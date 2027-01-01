@@ -162,12 +162,28 @@ to the language, so the RFC in question should be amended once it is confirmed.
   (RFC-0020 §5.4), so the key given to `get` is free again after the call.
 - Methods of library types that are not exported cannot be called.
 
+## Protocols called through pointers (RFC-0015 §5.5)
+
+- A pointer to a `@dynamic` protocol holds the address of a value and the
+  address of a table with its functions, so it is 16 bytes long. A pointer to a
+  value converts to it by itself and keeps its ownership and mutability.
+- Every function of the protocol takes `self` by pointer, is not generic and
+  mentions `Self` nowhere else. This is checked where the protocol is declared
+  (`E0508`), not where it is first used.
+- `drop(p)` releases an `@owned` pointer to a protocol: what the value owns, by
+  its `drop` method or field by field, and then its memory. `free(p)` is an error
+  because it could not tell whether the value still owns something.
+- A value that contains borrows does not convert (`E0509`). The protocol type
+  has no way to say how long they last. Generic functions accept such values.
+- The protocol type satisfies a bound on the same protocol, and `impl Shape`
+  adds functions to it.
+- C has no counterpart of these pointers, so `extern` functions cannot take them.
+
 ## Not implemented yet
 
 Using any of these reports `E0100` with the RFC that defines it, or an unknown
 name for library parts.
 
-- `@dynamic` protocols (RFC-0015 §5.5)
 - opaque structs outside of C headers, conditional imports, `.c30i`
   interface files (RFC-0006, RFC-0010)
 - the `Allocator` protocol, so containers always use the system heap, and

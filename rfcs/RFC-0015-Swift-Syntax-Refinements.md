@@ -259,6 +259,8 @@ fn render(@borrowed Drawable* obj, @borrowed Canvas* canvas) {
 }
 ```
 
+   The functions of a `@dynamic` protocol take `self` by pointer, are not generic, and use `Self` only for the receiver. `Drawable` itself has no known size and exists only behind pointers. A pointer to a type that implements the protocol converts implicitly and keeps its ownership; the type must not contain borrows. An `@owned Drawable*` is released with `drop`, which also releases what the value owns.
+
 5. **No protocol inheritance** in this RFC. Future RFCs may add protocol composition beyond `+` constraints.
 6. **No default implementations** in this RFC. All protocol functions must be implemented by conforming types.
 

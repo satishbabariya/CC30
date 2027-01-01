@@ -1,0 +1,202 @@
+//! out: circle 3 at 1
+//! out: square 4 at 1
+//! out: same 12
+//! out: areas 27 16 5
+//! out: label circle
+//! out: total 48
+//! out: grown 5
+//! out: grown 30
+//! out: closed 7
+//! out: sum 25
+//! out: closed 2
+//! out: closed 1
+//! out: null 1 0
+//! out: generic 75
+//! out: big 1 2 3 4 5
+//! out: static 12
+//! out: text hello
+//! out: number 41
+//! out: raw 4
+//! out: same object 1 0
+//! out: size 16 16
+//! out: taken 9
+//! out: end
+// Calls through pointers to @dynamic protocols (RFC-0015 §5.5).
+
+struct Canvas { i32 x; }
+struct Five { i64 a; i64 b; i64 c; i64 d; i64 e; }
+
+@dynamic protocol Shape {
+    fn draw(@borrowed Self* self, @borrowed Canvas* canvas);
+    fn area(@borrowed Self* self) -> i32;
+    fn label(@borrowed Self* self) -> string;
+    fn grow(@mut @borrowed Self* self, by: i32);
+    fn five(@borrowed Self* self, Five f) -> Five;
+}
+
+struct Circle { i32 r; }
+struct Square { i8 pad; i32 side; }
+
+impl Shape for Circle {
+    fn draw(@borrowed Self* self, @borrowed Canvas* canvas) { printf("circle %d at %d\n", self->r, canvas->x); }
+    fn area(@borrowed Self* self) -> i32 { return 3 * self->r * self->r; }
+    fn label(@borrowed Self* self) -> string { return "circle"; }
+    fn grow(@mut @borrowed Self* self, by: i32) { self->r += by; }
+    fn five(@borrowed Self* self, Five f) -> Five { return f; }
+}
+
+impl Square {
+    // The protocol's function is called even where the type has one of its own.
+    fn area(@borrowed Self* self) -> i32 { return -1; }
+}
+
+impl Shape for Square {
+    fn draw(@borrowed Self* self, @borrowed Canvas* canvas) { printf("square %d at %d\n", self->side, canvas->x); }
+    fn area(@borrowed Self* self) -> i32 { return self->side * self->side; }
+    fn label(@borrowed Self* self) -> string { return "square"; }
+    fn grow(@mut @borrowed Self* self, by: i32) { self->side += by; }
+    fn five(@borrowed Self* self, Five f) -> Five { return Five { .a = f.e, .b = f.d, .c = f.c, .d = f.b, .e = f.a }; }
+}
+
+// Any type can implement one.
+impl Shape for i32 {
+    fn draw(@borrowed Self* self, @borrowed Canvas* canvas) { }
+    fn area(@borrowed Self* self) -> i32 { return *self; }
+    fn label(@borrowed Self* self) -> string { return "number"; }
+    fn grow(@mut @borrowed Self* self, by: i32) { *self += by; }
+    fn five(@borrowed Self* self, Five f) -> Five { return f; }
+}
+
+// Methods for the protocol itself.
+impl Shape {
+    fn twice(@borrowed Self* self) -> i32 { return 2 * self->area(); }
+}
+
+fn render(@borrowed Shape* obj, @borrowed Canvas* canvas) { obj->draw(canvas); }
+fn pick(@borrowed Circle* a, @borrowed Square* b, bool first) -> @borrowed Shape* {
+    if (first) { return a; }
+    return b;
+}
+fn enlarge(@mut @borrowed Shape* s, i32 by) { s->grow(by: by); }
+fn total(@borrowed array<@borrowed Shape*> all) -> i32 {
+    var sum = 0;
+    for (let s in all) { sum += s->area(); }
+    return sum;
+}
+fn area_of<T: Shape>(@borrowed T* s) -> i32 { return s->area(); }
+
+// Owned values: releasing one releases what it owns.
+@dynamic protocol Resource {
+    fn value(@borrowed Self* self) -> i32;
+    fn take(@owned Self* self) -> i32;
+}
+struct Handle { i32 id; @owned i32* n; }
+impl Handle {
+    fn drop(Self self) {
+        printf("closed %d\n", self.id);
+        free(self.n);
+    }
+}
+impl Resource for Handle {
+    fn value(@borrowed Self* self) -> i32 { return *self->n; }
+    fn take(@owned Self* self) -> i32 {
+        let n = *self->n;
+        free(self->n);
+        free(self);
+        return n;
+    }
+}
+struct Plain { i32 n; }
+impl Resource for Plain {
+    fn value(@borrowed Self* self) -> i32 { return self->n; }
+    fn take(@owned Self* self) -> i32 {
+        let n = self->n;
+        free(self);
+        return n;
+    }
+}
+
+fn boxed<T>(T v) -> @owned T* {
+    unsafe {
+        let p = (@raw T*)alloc<u8>(sizeof(T)).unwrap();
+        *p = move(v);
+        return (@owned T*)p;
+    }
+}
+fn handle(i32 id, i32 n) -> @owned Resource* {
+    let p = boxed<i32>(n);
+    return boxed(Handle { .id = id, .n = p });
+}
+fn maybe(bool some) -> @owned Resource*? {
+    if (!some) { return null; }
+    return boxed(Plain { .n = 1 });
+}
+
+protocol Show { fn show(@borrowed Self* self); }
+@dynamic protocol Named { fn name(@borrowed Self* self); }
+struct Wrap<T> { T v; }
+impl Named for Wrap<string> { fn name(@borrowed Self* self) { printf("text %s\n", self->v); } }
+impl Named for Wrap<i32> { fn name(@borrowed Self* self) { printf("number %d\n", self->v); } }
+
+const Square kSquare = Square { .pad = 0, .side = 12 };
+static @borrowed Shape* fallback = &kSquare;
+
+fn main() {
+    let canvas = Canvas { .x = 1 };
+    var c = Circle { .r = 3 };
+    var q = Square { .pad = 0, .side = 4 };
+    render(&c, &canvas);
+    render(&q, &canvas);
+    printf("same %d\n", pick(&c, &q, false)->area() - 4);
+    i32 five = 5;
+    printf("areas %d %d %d\n", pick(&c, &q, true)->area(), pick(&c, &q, false)->area(), ((@borrowed Shape*)&five)->area());
+    printf("label %s\n", pick(&c, &q, true)->label());
+    @borrowed Shape*[3] all = [&c, &q, &five];
+    printf("total %d\n", total(&all));
+    enlarge(&mut c, 2);
+    printf("grown %d\n", c.r);
+    {
+        @mut @borrowed Shape* m = &mut five;
+        enlarge(m, 20);
+        m->grow(by: 5);
+        printf("grown %d\n", m->area());
+    }
+    {
+        let h = handle(7, 70);
+        drop(h);
+        var list = Vec<@owned Resource*>::new();
+        list.push(handle(1, 10)).unwrap();
+        list.push(boxed(Plain { .n = 5 })).unwrap();
+        list.push(handle(2, 10)).unwrap();
+        var sum = 0;
+        for (let r in &list) { sum += (*r)->value(); }
+        printf("sum %d\n", sum);
+        drop(list);
+    }
+    {
+        let a = maybe(true);
+        let b = maybe(false);
+        defer drop(a);
+        defer drop(b);
+        printf("null %d %d\n", (i32)(a != null), (i32)(b != null));
+    }
+    @borrowed Shape* s = &c;
+    printf("generic %d\n", area_of(s));
+    let f = pick(&c, &q, false)->five(Five { .a = 5, .b = 4, .c = 3, .d = 2, .e = 1 });
+    printf("big %lld %lld %lld %lld %lld\n", f.a, f.b, f.c, f.d, f.e);
+    unsafe { printf("static %d\n", fallback->area() / 12); }
+    let w1 = Wrap<string> { .v = "hello" };
+    let w2 = Wrap<i32> { .v = 41 };
+    @borrowed Named*[2] names = [&w1, &w2];
+    for (let n in names) { n->name(); }
+    unsafe {
+        @raw Shape* r = &mut q;
+        let back = (@raw Square*)r;
+        printf("raw %d\n", back->side);
+    }
+    @borrowed Shape* t = &q;
+    printf("same object %d %d\n", (i32)(s == (@borrowed Shape*)&c), (i32)(s == t));
+    printf("size %d %d\n", (i32)sizeof(@borrowed Shape*), (i32)sizeof(@owned Resource*?));
+    printf("taken %d\n", handle(3, 9)->take());
+    printf("end\n");
+}

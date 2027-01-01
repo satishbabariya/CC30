@@ -151,6 +151,11 @@ bool Program::checkComplete(Type *t, Loc l) {
   t = tc.strip(t);
   while (t->k == TK::Array)
     t = tc.strip(t->elem);
+  if (t->k == TK::Dynamic) {
+    diag.error(l, "E0357", "a value of protocol type " + tc.str(t) + " can only be used through a pointer")
+        .help("its size depends on the type that implements the protocol");
+    return false;
+  }
   if (!t->isNominal() || !t->decl->opaque)
     return true;
   diag.error(l, "E0357", "the contents of " + tc.str(t) + " are not known here, so it can only be used through a pointer");
@@ -336,9 +341,10 @@ Type *Program::nominalType(Decl *d, Module *m, const std::vector<TypeExprP> &arg
     return tc.error;
   static const std::map<Decl::Kind, TK> k = {{Decl::Struct, TK::Struct},     {Decl::Union, TK::Union},
                                              {Decl::RawUnion, TK::RawUnion}, {Decl::Enum, TK::Enum},
-                                             {Decl::Alias, TK::Alias}};
+                                             {Decl::Alias, TK::Alias},
+                                             {Decl::Protocol, TK::Dynamic}};
   if (d == tc.atomicDecl)
-    if (Type *e = tc.strip(as[0]); e->k != TK::Int && e->k != TK::Bool && e->k != TK::Infer && !(e->k == TK::Ptr && e->own == Own::Raw)) {
+    if (Type *e = tc.strip(as[0]); e->k != TK::Int && e->k != TK::Bool && e->k != TK::Infer && !(e->k == TK::Ptr && e->own == Own::Raw && !tc.isFat(e))) {
       diag.error(loc, "E0803", "there is no atomic " + tc.str(as[0])).help("use an integer, bool or @raw pointer, or protect the value with a Mutex");
       return tc.error;
     }
@@ -477,8 +483,10 @@ Type *Program::resolveType(const TypeExpr &t, const TypeScope &s) {
       return tc.error;
     }
     if (d->kind != Decl::Struct && d->kind != Decl::Union && d->kind != Decl::RawUnion && d->kind != Decl::Enum &&
-        d->kind != Decl::Alias) {
-      diag.error(t.loc, "E0313", "'" + full + "' is not a type");
+        d->kind != Decl::Alias && !(d->kind == Decl::Protocol && d->attr("dynamic"))) {
+      auto &x = diag.error(t.loc, "E0313", "'" + full + "' is not a type");
+      if (d->kind == Decl::Protocol)
+        x.help("use it as a bound, as in '<T: " + full + ">', or declare it '@dynamic protocol' to point to any type that implements it");
       return tc.error;
     }
     r = nominalType(d, m, t.args, s, t.loc);
@@ -623,6 +631,13 @@ FnRef Program::genericRef(Decl *d, Module *m) {
 bool Program::findMethod(Type *recv, const std::string &name, FnRef &out) {
   recv = tc.shallow(recv);
   unmet_.clear();
+  if (recv->k == TK::Dynamic)
+    for (auto &x : recv->decl->members)
+      if (x->name == name) {
+        out = {x.get(), recv->mod, recv->decl, {}};
+        out.env.self = recv;
+        return true;
+      }
   for (auto &[m, impl] : impls_) {
     Decl *fn = nullptr;
     for (auto &x : impl->members)
@@ -666,9 +681,17 @@ bool Program::implements(Type *t, const std::string &protocol, Module *from) {
     return tc.strip(t)->k == TK::Int || tc.strip(t)->k == TK::Float;
   if (protocol == "Copy")
     return tc.isCopy(t);
-  Module *pm = nullptr, *im = nullptr;
+  Module *pm = nullptr;
   Decl *p = lookup(from, protocol, pm, {});
+  return p && implements(t, p);
+}
+
+bool Program::implements(Type *t, Decl *p, FnRef *out) {
+  t = tc.shallow(t);
+  if (t->k == TK::Dynamic && t->decl == p)
+    return true;
   for (auto &[m, impl] : impls_) {
+    Module *im = nullptr;
     if (impl->protocol.empty() || lookup(m, impl->protocol, im, impl->loc) != p)
       continue;
     GenericEnv env;
@@ -680,6 +703,12 @@ bool Program::implements(Type *t, const std::string &protocol, Module *from) {
     for (auto &g : impl->generics)
       for (auto &b : g.bounds)
         ok = ok && (tc.hasInfer(env.findType(g.name)) || implements(env.findType(g.name), b, m));
+    if (ok && out) {
+      for (auto &x : env.types)
+        x.second = tc.resolve(x.second);
+      env.self = t;
+      *out = {nullptr, m, impl, env};
+    }
     tc.rollback(mark);
     if (ok)
       return true;
@@ -860,7 +889,9 @@ bool Program::lower(FnInst *f) {
   if (f->lowered || f->lowering)
     return !f->failed;
   f->lowering = true;
-  if (f->decl->body) {
+  if (isDynamic(*f)) { // calls find the function of the type
+    f->checked = true;
+  } else if (f->decl->body) {
     unsigned before = diag.errors();
     lowerFunction(*this, *f);
     f->failed = diag.errors() != before;
@@ -1002,6 +1033,40 @@ bool Program::evalStep(const std::string &name, Type *t, Value &v, const Expr &s
 
 // --- whole-program checks ---
 
+static bool mentionsSelf(const TypeExpr &t) {
+  if (t.kind == TypeExpr::Path && t.path.size() == 1 && t.path[0] == "Self")
+    return true;
+  return (t.elem && mentionsSelf(*t.elem)) || std::any_of(t.args.begin(), t.args.end(), [](auto &a) { return mentionsSelf(*a); });
+}
+
+// A call through a pointer has to work without knowing the type behind it.
+void Program::checkDynamic(Decl *d) {
+  auto bad = [&](Loc l, const std::string &m, const std::string &help) {
+    diag.error(l, "E0508", m).help(help);
+  };
+  if (!d->generics.empty())
+    bad(d->nameLoc, "a @dynamic protocol cannot have generic parameters", "declare one protocol per type");
+  for (auto &f : d->members) {
+    std::string n = "'" + f->name + "' of a @dynamic protocol ";
+    if (!f->generics.empty())
+      bad(f->nameLoc, n + "cannot be generic", "each type argument would need an entry of its own in the table of functions");
+    if (f->params.empty() || f->params[0].name != "self" || f->params[0].type->kind != TypeExpr::Ptr ||
+        f->params[0].type->quals.nullable || !mentionsSelf(*f->params[0].type->elem) ||
+        f->params[0].type->elem->kind != TypeExpr::Path) {
+      bad(f->nameLoc, n + "must take a pointer to 'self' first", "declare it '@borrowed Self* self', or @mut or @owned");
+      continue;
+    }
+    for (size_t i = 1; i < f->params.size(); i++) {
+      if (f->params[i].isComptime)
+        bad(f->params[i].loc, n + "cannot have comptime parameters", "pass the value at run time");
+      if (mentionsSelf(*f->params[i].type))
+        bad(f->params[i].loc, n + "can only use 'Self' for its receiver", "the caller does not know which type 'Self' is");
+    }
+    if (f->type && mentionsSelf(*f->type))
+      bad(f->nameLoc, n + "cannot return 'Self'", "the caller does not know which type 'Self' is");
+  }
+}
+
 void Program::checkImpl(Module *m, Decl *d) {
   GenericEnv env;
   for (auto &g : d->generics)
@@ -1021,6 +1086,9 @@ void Program::checkImpl(Module *m, Decl *d) {
     diag.error(d->loc, "E0504", "'" + d->protocol + "' is not a protocol");
     return;
   }
+  if (self->k == TK::Dynamic && self->decl == p)
+    diag.error(d->loc, "E0507", "'" + p->name + "' is already implemented for '" + tc.str(self) + "'")
+        .help("a call through a pointer uses the implementation of the type behind it");
   for (auto &[om, other] : impls_) {
     if (other == d)
       break;
@@ -1045,6 +1113,8 @@ void Program::checkImpl(Module *m, Decl *d) {
     return nullptr;
   };
   for (auto &want : p->members) {
+    if (want->name == kRelease)
+      continue;
     Decl *have = find(d, want->name);
     if (!have) {
       diag.error(d->loc, "E0501", "type '" + tc.str(self) + "' does not fully implement protocol '" + p->name + "'")
@@ -1149,6 +1219,9 @@ void Program::checkDecl(Module *m, Decl *d) {
       std::vector<Type *> all = f->params;
       all.push_back(f->ret);
       for (auto *t : all)
+        if (tc.isFat(t))
+          diag.error(d->loc, "E0704", "C has no counterpart of " + tc.str(t)).help("pass a pointer to the value itself");
+      for (auto *t : all)
         if (auto k = tc.strip(t)->k; k == TK::Array || k == TK::Closure)
           diag.error(d->loc, "E0704", "C cannot pass or return " + tc.str(t) + " by value")
               .help(k == TK::Array ? "pass a pointer, or put the array into a struct" : "pass a 'fn' and a pointer to its data");
@@ -1193,7 +1266,14 @@ void Program::checkDecl(Module *m, Decl *d) {
     }
     break;
   }
-  case Decl::Protocol: case Decl::ComptimeIf:
+  case Decl::Protocol:
+    for (auto &f : d->members)
+      if (f->body)
+        diag.error(f->nameLoc, "E0508", "the functions of a protocol cannot have a body").help("every type that implements it defines them (RFC-0015 §5.5)");
+    if (d->attr("dynamic"))
+      checkDynamic(d);
+    break;
+  case Decl::ComptimeIf:
     break;
   }
 }

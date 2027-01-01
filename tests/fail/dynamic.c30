@@ -1,0 +1,80 @@
+// @dynamic protocols (RFC-0015 §5.5).
+
+@dynamic protocol Shape {
+    fn area(@borrowed Self* self) -> i32;
+    fn scale(@mut @borrowed Self* self, i32 by);
+}
+protocol Static { fn go(@borrowed Self* self); }
+
+protocol Body { fn f(@borrowed Self* self) { } } //~ E0508
+
+@dynamic protocol Bad {
+    fn make() -> i32; //~ E0508
+    fn by_value(Self self); //~ E0508
+    fn nullable(@borrowed Self*? self); //~ E0508
+    fn same(@borrowed Self* self, @borrowed Self* other) -> bool; //~ E0508
+    fn clone(@borrowed Self* self) -> @owned Self*; //~ E0508
+    fn map<T>(@borrowed Self* self, T value); //~ E0508
+    fn times(@borrowed Self* self, comptime i32 n); //~ E0508
+}
+@dynamic protocol Generic<T> { fn get(@borrowed Self* self) -> T; } //~ E0508
+
+struct Circle { i32 r; }
+struct Other { i32 r; }
+struct View { @borrowed i32* r; }
+struct Leaky { @move closure() -> void last; }
+impl Shape for Circle {
+    fn area(@borrowed Self* self) -> i32 { return self->r; }
+    fn scale(@mut @borrowed Self* self, i32 by) { self->r *= by; }
+}
+impl Shape for View {
+    fn area(@borrowed Self* self) -> i32 { return *self->r; }
+    fn scale(@mut @borrowed Self* self, i32 by) { }
+}
+impl Shape for Leaky {
+    fn area(@borrowed Self* self) -> i32 { return 1; }
+    fn scale(@mut @borrowed Self* self, i32 by) { }
+}
+impl Shape for Shape { //~ E0507
+    fn area(@borrowed Self* self) -> i32 { return 1; }
+    fn scale(@mut @borrowed Self* self, i32 by) { }
+}
+
+extern fn to_c(@raw Shape* s); //~ E0704
+fn by_value(Shape s) { } //~ E0357
+fn not_dynamic(@borrowed Static* s) { } //~ E0313
+struct Holder { Shape s; } //~ E0357
+
+fn take(@owned Shape* s) { drop(s); }
+fn leak(@owned Shape* s) { } //~ E0422
+fn wrong_free(@owned Shape* s) { free(s); } //~ E0415
+fn borrowed(@borrowed Shape* s) { s->scale(2); } //~ E2004
+fn twice(@owned Shape* s) { drop(s); drop(s); } //~ E0419
+fn leaky(@owned Leaky* p) { take(p); } //~ E0509
+fn nothing(@borrowed Shape* s) { s->perimeter(); let copy = *s; let n = sizeof(Shape); } //~ E0320 E0357 E0357
+fn null_call(@borrowed Shape*? s) -> i32 { return s->area(); } //~ E0405
+
+fn dangling() -> @borrowed Shape* {
+    let c = Circle { .r = 1 };
+    return &c; //~ E0406
+}
+
+fn still_borrowed() -> i32 {
+    var c = Circle { .r = 1 };
+    @borrowed Shape* s = &c;
+    c.r = 4; //~ E2002
+    return s->area();
+}
+
+fn main() {
+    var c = Circle { .r = 1 };
+    let o = Other { .r = 1 };
+    let n = 3;
+    let v = View { .r = &n };
+    @borrowed Shape* a = &o; //~ E0304
+    @borrowed Shape* b = &v; //~ E0509
+    @mut @borrowed Shape* m = &c; //~ E2004
+    @borrowed Shape* s = &c;
+    let back = (@borrowed Circle*)s; //~ E0801
+    unsafe { let i = (@raw Shape*)5_usize; } //~ E0336
+}

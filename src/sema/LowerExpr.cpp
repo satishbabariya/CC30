@@ -79,6 +79,34 @@ Lowerer::Val Lowerer::coerce(Val v, Type *to, Loc l, const char *what) {
   // The bytes of a string can be lent like those of an array.
   if (from->k == TK::String && to->k == TK::Slice && to->own == Own::Borrowed && !to->mut && tc.unify(to->elem, tc.u8))
     return convert(CastK::Ptr);
+  if (from->k == TK::Ptr && tc.isFat(to) && !tc.isFat(from)) {
+    Type *t = tc.shallow(from->elem);
+    Decl *protocol = tc.shallow(tc.strip(to)->elem)->decl;
+    if (tc.hasInfer(t)) {
+      d.error(l, "E0301", "unable to infer which type should become " + tc.str(to)).note("the compiler got as far as " + tc.str(from));
+      return errorVal();
+    }
+    if (!P.implements(t, protocol)) {
+      mismatch(to, from, l, what);
+      d.last().note(protocol->nameLoc, tc.str(t) + " does not implement this protocol");
+      return errorVal();
+    }
+    // Everything else about the pointer converts as usual.
+    v = coerce(v, tc.ptr(t, to->own, to->mut, to->nullable), l, what);
+    if (tc.shallow(v.ty)->k == TK::Error)
+      return v;
+    if (tc.hasBorrow(t)) {
+      d.error(l, "E0509", tc.str(t) + " contains borrows, which " + tc.str(to) + " would hide")
+          .help("use a generic function with the bound '<T: " + protocol->name + ">' instead");
+      return errorVal();
+    }
+    if (to->own == Own::Owned && !canRelease(t)) {
+      d.error(l, "E0509", "the compiler does not know how to release " + tc.str(t) + " through " + tc.str(to))
+          .help("give the type a 'fn drop(Self self)' method");
+      return errorVal();
+    }
+    return convert(CastK::Dynamic);
+  }
   // Literals keep the type they were given, so nothing else to do for them.
   if (from->isPtrLike() && to->isPtrLike()) {
     // &array to a slice
@@ -162,6 +190,8 @@ Lowerer::Val Lowerer::exprTo(const Expr &e, Type *to, const char *what) {
 Lowerer::Val Lowerer::expr(const Expr &e, Type *want) {
   if (want && tc.isAtomic(want)) // usually given its first value
     want = tc.shallow(want)->args[0];
+  if (want && tc.isFat(want)) // usually converted from a pointer to another type
+    want = nullptr;
   Val v = expr1(e, want);
   v.op.ty = v.ty;
   return v;
@@ -211,7 +241,7 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
       for (size_t i = r.fn.impl->generics.size(); i < r.fn.env.types.size(); i++)
         own.push_back(r.fn.env.types[i].second);
       explicitArgs(own, seg.args, seg.name, e.loc);
-      if (!quiet && r.fn.impl->protocol.empty() && !r.fn.decl->exported && r.fn.mod != mod)
+      if (!quiet && r.fn.impl->kind == Decl::Impl && r.fn.impl->protocol.empty() && !r.fn.decl->exported && r.fn.mod != mod)
         d.error(e.loc, "E0602", "method '" + seg.name + "' is private to module '" + r.fn.mod->name + "'")
             .help("mark it 'export' to use it from other modules");
       r.k = PathRes::Fn;
@@ -1251,7 +1281,17 @@ Lowerer::Val Lowerer::cast(const Expr &e) {
     needUnsafe(e.loc, "treating bytes as a string, which must be valid UTF-8 and never change,");
     return conv(CastK::Ptr);
   }
+  if (a->k == TK::Ptr && tc.isFat(b) && !tc.isFat(a)) { // finds the functions first
+    v = coerce(v, tc.ptr(b->elem, a->own, a->mut, a->nullable), e.loc);
+    a = tc.strip(v.ty);
+    if (a->k == TK::Error || v.ty == to)
+      return v;
+  }
   bool pa = a->k == TK::Ptr || a->k == TK::Null, pb = b->k == TK::Ptr;
+  if (tc.isFat(b) && (a->k == TK::Int || (tc.isFat(a) && tc.shallow(a->elem) != tc.shallow(b->elem)))) {
+    d.error(e.loc, "E0336", "cannot cast " + tc.str(from) + " to " + tc.str(to)).help("cast to a pointer to the type behind it first");
+    return errorVal();
+  }
   if ((pa && pb) || (a->k == TK::Slice && b->k == TK::Slice && tc.unify(a->elem, b->elem)) ||
       (pa && b->k == TK::Int && b->bits == 64) || (a->k == TK::Int && a->bits == 64 && pb)) {
     needUnsafe(e.loc, "casting pointers");
@@ -1463,6 +1503,10 @@ Lowerer::Val Lowerer::call(const Expr &e, Type *want) {
           r.fn = P.genericRef(P.prelude()->symbols.at("free_array"), P.prelude());
         Type *pt = P.signature(r.fn).params[0];
         Type *vt = tc.shallow(v.ty);
+        if (tc.isFat(vt) && vt->own == Own::Owned) {
+          d.error(e.loc, "E0415", "what " + tc.str(vt) + " points to may own other values").help("'drop(...)' releases those and the memory");
+          return errorVal();
+        }
         if (vt->isPtrLike() && vt->own != Own::Owned) {
           d.error(e.args[0].value->loc, "E0415", "only @owned pointers may be freed, found " + tc.str(vt));
           return errorVal();
@@ -1523,7 +1567,7 @@ Lowerer::Val Lowerer::call(const Expr &e, Type *want) {
         x.note(why);
       return errorVal();
     }
-    if (m.impl->protocol.empty() && !m.decl->exported && m.mod != mod)
+    if (m.impl->kind == Decl::Impl && m.impl->protocol.empty() && !m.decl->exported && m.mod != mod)
       d.error(f.loc, "E0602", "method '" + f.op + "' is private to module '" + m.mod->name + "'")
           .help("mark it 'export' to use it from other modules");
     if (m.decl->params.empty() || m.decl->params[0].name != "self") {
@@ -1887,7 +1931,7 @@ Lowerer::Val Lowerer::finishCall(FnRef f, const Expr &e, const PlaceV *self, Typ
       r.k = Rvalue::Cast;
       r.a = v.op;
       v = fromRvalue(r, up, a.value->loc);
-    } else if (t->k != TK::Int && t->k != TK::Float && t->k != TK::Ptr && t->k != TK::Error) {
+    } else if (t->k != TK::Int && t->k != TK::Float && (t->k != TK::Ptr || tc.isFat(t)) && t->k != TK::Error) {
       d.error(a.value->loc, "E0345", tc.str(v.ty) + " cannot be passed to a C variadic function");
       bad = true;
     }
@@ -2272,6 +2316,10 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
     if (Type *t = tc.strip(v.ty); mod->isPrelude && (t->isPtrLike() || !findDrop(t, m0))) { // on behalf of the user
       if (!releaseAll(t))
         d.error(e.loc, "E0320", tc.str(v.ty) + " has no method 'drop'").help("define 'fn drop(Self self)' for it");
+      return unit;
+    }
+    if (Type *t = tc.strip(v.ty); tc.isFat(t) && t->own == Own::Owned) {
+      releaseAll(t);
       return unit;
     }
     FnRef m;

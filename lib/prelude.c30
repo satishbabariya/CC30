@@ -139,6 +139,11 @@ fn discard<T>(T value) {
     }
 }
 
+// Releases a value behind a pointer to a @dynamic protocol.
+fn release_box<T>(@owned T* p) {
+    drop(p);
+}
+
 // The same where no memory is left to report a failure with. A `@move closure`
 // cannot be released without running it, so it leaks.
 fn give_up<T>(T value) {
