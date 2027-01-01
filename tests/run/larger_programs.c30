@@ -1,0 +1,119 @@
+//! out: small zero five big max
+//! out: GET other
+//! out: 0.0 3.0 2.5
+//! out: 1 0 1 1 bc
+//! out: negative 4
+//! out: 1 2 30
+//! out: 2 4 60
+//! out: dropped a
+//! out: dropped b
+//! out: dropped c
+// What writing larger programs asked for, one thing at a time.
+comptime i32 ZERO = 0;
+comptime i32 FIVE = 5;
+comptime i32 LAST = 9;
+
+// Constants in patterns.
+fn name_of(i32 n) -> string {
+    return match n {
+        i32::MAX => "max",
+        ZERO => "zero",
+        FIVE => "five",
+        1..LAST => "small",
+        _ => "big",
+    };
+}
+fn method(@borrowed array<u8> text) -> string {
+    return match text { "GET" => "GET", _ => "other" };
+}
+
+// A bare 'return' in an arm.
+fn sign(i32 n) {
+    match n < 0 { true => printf("negative "), false => return }
+    printf("%d\n", -n);
+}
+
+fn half(f64 x) -> f64 { return x / 2; }
+
+// Walking a list through a mutable borrow.
+struct Node { i32 v; @owned Node*? next; }
+struct Cursor { @mut @borrowed Node* at; }
+fn node(i32 v) -> @owned Node* {
+    let n = alloc<Node>(1).unwrap();
+    n->v = v;
+    return n;
+}
+fn add(@mut @borrowed Node* list, i32 v) {
+    var at = list;
+    while (at->next != null) at = at->next;
+    drop(replace(&mut at->next, node(v)));
+    list->v *= 1;
+}
+fn double_all(@mut @borrowed Node*? n) {
+    while (n != null) {
+        n->v *= 2;
+        n = n->next;
+    }
+}
+fn to_end(@mut @borrowed Cursor* c) {
+    while (c->at->next != null) c->at = &mut *c->at->next;
+}
+
+// Qualifiers of nested pointers are written from the outermost inwards.
+fn print(@borrowed @owned Node** list) {
+    @borrowed Node*? at = *list;
+    while (at != null) {
+        printf("%d%s", at->v, match at->next { null => "\n", _ => " " });
+        at = at->next;
+    }
+}
+
+// 'drop' releases any value that owns something, in the order of its fields.
+struct Noisy { u8 name; private @owned u8* memory; }
+impl Noisy {
+    fn new(u8 name) -> Noisy { return Noisy { .name = name, .memory = alloc<u8>(1).unwrap() }; }
+    fn drop(Self self) {
+        printf("dropped %c\n", self.name);
+        free(self.memory);
+    }
+}
+struct Three { Noisy a; Noisy[2] rest; i32 n; }
+
+fn main() {
+    printf("%s %s %s %s %s\n", name_of(3), name_of(0), name_of(5), name_of(77), name_of(i32::MAX));
+    printf("%s %s\n", method(&[71, 69, 84]), method(&[71]));
+    f64 zero = 0;
+    printf("%.1f %.1f %.1f\n", zero, half(6), half(5));
+
+    let s = String::from("abc").unwrap();
+    let bytes = s.as_bytes();
+    let u8 from = 1;
+    let i64 to = 3;
+    printf(
+        "%d %d %d %d %s\n",
+        bytes == "abc",
+        bytes == "abd",
+        bytes != "ab",
+        "abc" == bytes,
+        bytes[from..to],
+    );
+    s.drop();
+
+    sign(3);
+    sign(-4);
+
+    var list = node(1);
+    add(list, 2);
+    add(list, 3);
+    {
+        var c = Cursor { .at = list };
+        to_end(&mut c);
+        c.at->v *= 10;
+    }
+    print(&list);
+    double_all(list);
+    print(&list);
+    drop(list);
+
+    drop(Three { .a = Noisy::new('a'), .rest = [Noisy::new('b'), Noisy::new('c')], .n = 1 });
+}

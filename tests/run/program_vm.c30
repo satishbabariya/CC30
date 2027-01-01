@@ -1,0 +1,386 @@
+//! out: fault 2
+//! out: 25
+//! out: done, 226 steps
+//! out: fault 4
+//! out: line 2: fault 1
+//! out: fault 2
+//! out: line 1: fault 0
+// A small language: lexer, compiler to bytecode, and a stack machine.
+comptime u8 OP_PUSH = 0;
+comptime u8 OP_LOAD = 1;
+comptime u8 OP_STORE = 2;
+comptime u8 OP_ADD = 3;
+comptime u8 OP_SUB = 4;
+comptime u8 OP_MUL = 5;
+comptime u8 OP_DIV = 6;
+comptime u8 OP_LESS = 7;
+comptime u8 OP_EQUAL = 8;
+comptime u8 OP_JUMP = 9;
+comptime u8 OP_JUMP_IF_ZERO = 10;
+comptime u8 OP_PRINT = 11;
+comptime u8 OP_CALL = 12;
+comptime u8 OP_RETURN = 13;
+comptime u8 OP_POP = 14;
+comptime u8 OP_HALT = 15;
+comptime usize STACK = 256;
+
+union Token { Number(i64), Name(@borrowed array<u8>), Sign(u8), End }
+
+enum Fault : u8 {
+    Syntax,
+    UnknownName,
+    StackOverflow,
+    StackUnderflow,
+    DivideByZero,
+    NoMemory,
+    BadCode,
+    TooLong,
+}
+
+fn mem<T>(Result<T, MemError> r) -> Result<T, Fault> { return r.map_err(|e| Fault::NoMemory); }
+
+struct Lexer { @borrowed array<u8> text; usize pos; u32 line; Token ahead; }
+impl Lexer {
+    fn advance(@mut @borrowed Self* self) -> Token {
+        let t = self->next();
+        return replace(&mut self->ahead, t);
+    }
+    fn next(@mut @borrowed Self* self) -> Token {
+        let text = self->text;
+        while (self->pos < text.length && (text[self->pos] == ' ' || text[self->pos] == '\n')) {
+            if (text[self->pos] == '\n') self->line++;
+            self->pos++;
+        }
+        if (self->pos >= text.length) return Token::End;
+        let start = self->pos;
+        match text[start] {
+            '0'..'9' => {
+                var i64 n = 0;
+                while (self->pos < text.length &&
+                    text[self->pos] >= '0' &&
+                    text[self->pos] <= '9') {
+                    n = n * 10 + (i64)(text[self->pos] - '0');
+                    self->pos++;
+                }
+                return Token::Number(n);
+            }
+            'a'..'z' | 'A'..'Z' | '_' => {
+                while (self->pos < text.length && is_name(text[self->pos])) self->pos++;
+                return Token::Name(&text[start..self->pos]);
+            }
+            c => { self->pos++; return Token::Sign(c); }
+        }
+    }
+}
+fn is_name(u8 c) -> bool {
+    return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= '0' && c <= '9';
+}
+fn same(@borrowed array<u8> a, @borrowed array<u8> b) -> bool {
+    if (a.length != b.length) return false;
+    for (var usize i = 0; i < a.length; i++) { if (a[i] != b[i]) return false; }
+    return true;
+}
+
+struct Function { @borrowed array<u8> name; usize start; usize params; }
+
+struct Compiler {
+    Lexer lexer;
+    Vec<u8> code;
+    Vec<Function> functions;
+    FixedVec<@borrowed array<u8>, 16> locals;
+}
+
+impl Compiler {
+    fn new(@borrowed array<u8> text) -> Compiler {
+        var l = Lexer { .text = text, .pos = 0, .line = 1, .ahead = Token::End };
+        l.advance();
+        return Compiler {
+            .lexer = l,
+            .code = Vec::new(),
+            .functions = Vec::new(),
+            .locals = FixedVec::new(),
+        };
+    }
+    fn drop(Self self) { drop(self.code); drop(self.functions); }
+    fn byte(@mut @borrowed Self* self, u8 b) -> Result<(), Fault> {
+        return mem(self->code.push(b));
+    }
+    fn word(@mut @borrowed Self* self, u8 op, i64 v) -> Result<(), Fault> {
+        self->byte(op)?;
+        for (var u32 i = 0; i < 4; i++) self->byte((u8)((u64)v >> (i * 8) & 0xff))?;
+        return Ok(());
+    }
+    fn patch(@mut @borrowed Self* self, usize at) {
+        let to = self->code.len();
+        for (var usize i = 0; i < 4; i++) self->code[at + 1 + i] = (u8)(to >> (i * 8) & 0xff);
+    }
+    fn sign(@mut @borrowed Self* self, u8 c) -> bool {
+        if let Token::Sign(d) = self->lexer.ahead {
+            if (c == d) { self->lexer.advance(); return true; }
+        }
+        return false;
+    }
+    fn expect(@mut @borrowed Self* self, string signs) -> Result<(), Fault> {
+        for (let c in signs) { if (!self->sign(c)) return Err(Fault::Syntax); }
+        return Ok(());
+    }
+    fn word_is(@mut @borrowed Self* self, string w) -> bool {
+        if let Token::Name(n) = self->lexer.ahead {
+            if (same(n, w)) { self->lexer.advance(); return true; }
+        }
+        return false;
+    }
+    fn local(@borrowed Self* self, @borrowed array<u8> name) -> Option<usize> {
+        for (var usize i = 0; i < self->locals.len(); i++) {
+            if (same(self->locals[i], name)) return Some(i);
+        }
+        return None;
+    }
+    fn primary(@mut @borrowed Self* self) -> Result<(), Fault> {
+        match self->lexer.advance() {
+            Token::Number(n) => return self->word(OP_PUSH, n),
+            Token::Sign('(') => { self->expression()?; return self->expect(")"); }
+            Token::Name(n) => {
+                if (self->sign('(')) {
+                    var usize count = 0;
+                    while (!self->sign(')')) {
+                        if (count > 0) self->expect(",")?;
+                        self->expression()?;
+                        count++;
+                    }
+                    for (var usize i = 0; i < self->functions.len(); i++) {
+                        let f = self->functions[i];
+                        if (same(f.name, n) && f.params == count) {
+                            self->word(OP_CALL, (i64)f.start)?;
+                            return self->byte((u8)count);
+                        }
+                    }
+                    return Err(Fault::UnknownName);
+                }
+                guard let Some(slot) = self->local(n) else { return Err(Fault::UnknownName); }
+                return self->word(OP_LOAD, (i64)slot);
+            }
+            _ => return Err(Fault::Syntax),
+        }
+    }
+    fn product(@mut @borrowed Self* self) -> Result<(), Fault> {
+        self->primary()?;
+        while (true) {
+            if (self->sign('*')) {
+                self->primary()?;
+                self->byte(OP_MUL)?;
+            } else if (self->sign('/')) {
+                self->primary()?;
+                self->byte(OP_DIV)?;
+            } else
+                return Ok(());
+        }
+    }
+    fn sum(@mut @borrowed Self* self) -> Result<(), Fault> {
+        self->product()?;
+        while (true) {
+            if (self->sign('+')) {
+                self->product()?;
+                self->byte(OP_ADD)?;
+            } else if (self->sign('-')) {
+                self->product()?;
+                self->byte(OP_SUB)?;
+            } else
+                return Ok(());
+        }
+    }
+    fn expression(@mut @borrowed Self* self) -> Result<(), Fault> {
+        self->sum()?;
+        if (self->sign('<')) { self->sum()?; return self->byte(OP_LESS); }
+        if (self->sign('=')) { self->sum()?; return self->byte(OP_EQUAL); }
+        return Ok(());
+    }
+    fn block(@mut @borrowed Self* self) -> Result<(), Fault> {
+        self->expect("{")?;
+        while (!self->sign('}')) self->statement()?;
+        return Ok(());
+    }
+    fn statement(@mut @borrowed Self* self) -> Result<(), Fault> {
+        if (self->word_is("print")) {
+            self->expression()?;
+            self->byte(OP_PRINT)?;
+            return self->expect(";");
+        }
+        if (self->word_is("return")) {
+            self->expression()?;
+            self->byte(OP_RETURN)?;
+            return self->expect(";");
+        }
+        if (self->word_is("if")) {
+            self->expression()?;
+            let skip = self->code.len();
+            self->word(OP_JUMP_IF_ZERO, 0)?;
+            self->block()?;
+            if (self->word_is("else")) {
+                let end = self->code.len();
+                self->word(OP_JUMP, 0)?;
+                self->patch(skip);
+                self->block()?;
+                self->patch(end);
+            } else self->patch(skip);
+            return Ok(());
+        }
+        if (self->word_is("while")) {
+            let top = self->code.len();
+            self->expression()?;
+            let skip = self->code.len();
+            self->word(OP_JUMP_IF_ZERO, 0)?;
+            self->block()?;
+            self->word(OP_JUMP, (i64)top)?;
+            self->patch(skip);
+            return Ok(());
+        }
+        guard let Token::Name(name) = self->lexer.advance() else { return Err(Fault::Syntax); }
+        self->expect("=")?;
+        self->expression()?;
+        self->expect(";")?;
+        match self->local(name) {
+            Some(slot) => return self->word(OP_STORE, (i64)slot),
+            None => {
+                let slot = self->locals.len();
+                self->locals.push(name).map_err(|e| Fault::TooLong)?;
+                return self->word(OP_STORE, (i64)slot);
+            }
+        }
+    }
+    fn program(@mut @borrowed Self* self) -> Result<usize, Fault> {
+        while (self->word_is("def")) {
+            guard let Token::Name(name) = self->lexer.advance() else { return Err(Fault::Syntax); }
+            self->expect("(")?;
+            self->locals.clear();
+            while (!self->sign(')')) {
+                if (self->locals.len() > 0) self->expect(",")?;
+                guard let Token::Name(p) = self->lexer.advance() else { return Err(Fault::Syntax); }
+                self->locals.push(p).map_err(|e| Fault::TooLong)?;
+            }
+            mem(self->functions.push(Function {
+                .name = name,
+                .start = self->code.len(),
+                .params = self->locals.len(),
+            }))?;
+            self->block()?;
+            self->word(OP_PUSH, 0)?;
+            self->byte(OP_RETURN)?;
+        }
+        self->locals.clear();
+        let start = self->code.len();
+        while (true) {
+            if let Token::End = self->lexer.ahead { break; }
+            self->statement()?;
+        }
+        self->byte(OP_HALT)?;
+        return Ok(start);
+    }
+}
+
+struct Frame { usize back; usize base; }
+struct Machine { i64[STACK] stack; usize top; usize base; FixedVec<Frame, 64> frames; }
+
+impl Machine {
+    fn push(@mut @borrowed Self* self, i64 v) -> Result<(), Fault> {
+        if (self->top == STACK) return Err(Fault::StackOverflow);
+        self->stack[self->top++] = v;
+        return Ok(());
+    }
+    fn pop(@mut @borrowed Self* self) -> Result<i64, Fault> {
+        if (self->top == 0) return Err(Fault::StackUnderflow);
+        self->top--;
+        return Ok(self->stack[self->top]);
+    }
+    fn run(@mut @borrowed Self* self, @borrowed array<u8> code, usize start) -> Result<u64, Fault> {
+        var pc = start;
+        var u64 steps = 0;
+        self->top = 16;
+        while (true) {
+            if (pc >= code.length) return Err(Fault::BadCode);
+            let op = code[pc];
+            pc++;
+            steps++;
+            var usize arg = 0;
+            match op {
+                OP_PUSH | OP_LOAD | OP_STORE | OP_JUMP | OP_JUMP_IF_ZERO | OP_CALL => {
+                    for (var usize i = 0; i < 4; i++) arg |= (usize)code[pc + i] << (i * 8);
+                    pc += 4;
+                }
+                _ => {}
+            }
+            match op {
+                OP_PUSH => self->push((i64)arg)?,
+                OP_LOAD => self->push(self->stack[self->base + arg])?,
+                OP_STORE => self->stack[self->base + arg] = self->pop()?,
+                OP_ADD..OP_EQUAL => {
+                    let b = self->pop()?;
+                    let a = self->pop()?;
+                    self->push(match op {
+                        OP_ADD => a + b,
+                        OP_SUB => a - b,
+                        OP_MUL => a * b,
+                        OP_DIV => divide(a, b)?,
+                        OP_LESS => (i64)(a < b),
+                        _ => (i64)(a == b),
+                    })?;
+                }
+                OP_JUMP => pc = arg,
+                OP_JUMP_IF_ZERO => if_zero(self->pop()?, &mut pc, arg),
+                OP_PRINT => printf("%ld\n", self->pop()?),
+                OP_CALL => {
+                    let count = (usize)code[pc];
+                    self->frames.push(Frame { .back = pc + 1, .base = self->base }).map_err(
+                        |e| Fault::StackOverflow,
+                    )?;
+                    self->base = self->top - count;
+                    if (self->base + 16 > STACK) return Err(Fault::StackOverflow);
+                    self->top = self->base + 16;
+                    pc = arg;
+                }
+                OP_RETURN => {
+                    let v = self->pop()?;
+                    guard let Some(f) = self->frames.pop() else { return Err(Fault::BadCode); }
+                    self->top = self->base;
+                    self->base = f.base;
+                    pc = f.back;
+                    self->push(v)?;
+                }
+                OP_POP => { self->pop()?; }
+                OP_HALT => return Ok(steps),
+                _ => return Err(Fault::BadCode),
+            }
+        }
+    }
+}
+fn if_zero(i64 v, @mut @borrowed usize* pc, usize to) { if (v == 0) *pc = to; }
+
+fn run(string text) {
+    var c = Compiler::new(text);
+    defer drop(c);
+    match c.program() {
+        Err(f) => printf("line %u: fault %d\n", c.lexer.line, (i32)f),
+        Ok(start) => {
+            var m = Machine { .stack = [0], .top = 0, .base = 0, .frames = FixedVec::new() };
+            match m.run(c.code.as_slice(), start) {
+                Ok(steps) => printf("done, %lu steps\n", steps),
+                Err(f) => printf("fault %d\n", (i32)f),
+            }
+        }
+    }
+}
+
+fn main() {
+    run("def fib(n) { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\nprint fib(15);");
+    run(
+        "i = 0; total = 0; while i < 10 { i = i + 1; if i / 2 * 2 = i { total = total + i; } else { total = total - 1; } } print total;",
+    );
+    run("a = 1;\nb = a / 0;");
+    run("x = 1;\ny = z;");
+    run("def f(x) { return f(x + 1); } print f(0);");
+    run("print (1 + 2;");
+}
+fn divide(i64 a, i64 b) -> Result<i64, Fault> {
+    if (b == 0) return Err(Fault::DivideByZero);
+    return Ok(a / b);
+}

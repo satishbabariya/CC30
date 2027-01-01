@@ -93,6 +93,7 @@ lib/           the prelude, embedded in the compiler
 tests/run      programs with expected output; tests/fail: programs with expected errors;
                tests/project: projects and what c30c prints for them;
                tests/fmt: programs before and after c30c fmt
+examples/      programs that use SQLite, zlib and sockets through their C headers
 ```
 
 ## CC30 Compiler Repository Structure (Proposed) (Self-contained)

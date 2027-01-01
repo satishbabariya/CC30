@@ -74,6 +74,9 @@ private:
       return;
     fail(cur().loc, std::string("expected '") + s + "'" + where + ", found " + describe(cur()));
   }
+  [[noreturn]] void noConditional() {
+    fail(cur().loc, "there is no '? :' operator; '?' passes on an error", "use 'match cond { true => a, false => b }'");
+  }
   // A comma between what has other brackets than (), [] and {}.
   bool innerComma() {
     if (at(","))
@@ -635,12 +638,19 @@ private:
   TypeExprP type() {
     Nest n(*this);
     Loc l = cur().loc;
-    Quals q;
+    // One group for each pointer, the outermost first.
+    std::vector<Quals> groups(1);
     bool constPointee = false;
     for (;;) {
+      Quals &q = groups.back();
       if (atQualifier()) {
         auto &n = cur(1).text;
-        (n == "owned" ? q.owned : n == "borrowed" ? q.borrowed : n == "mut" ? q.mut : n == "nullable" ? q.nullable : n == "raw" ? q.raw : q.move) = true;
+        bool owner = n == "owned" || n == "borrowed" || n == "raw" || n == "move";
+        bool next = owner ? q.owned || q.borrowed || q.raw || q.move : n == "mut" ? q.mut || q.owned || q.raw : q.nullable;
+        if (next)
+          groups.push_back({});
+        Quals &g = groups.back();
+        (n == "owned" ? g.owned : n == "borrowed" ? g.borrowed : n == "mut" ? g.mut : n == "nullable" ? g.nullable : n == "raw" ? g.raw : g.move) = true;
         p_ += 2;
       } else if (at("const")) { // const T*: the default for borrows already
         p_++;
@@ -649,12 +659,15 @@ private:
         break;
       }
     }
-    if (q.owned + q.borrowed + q.raw + q.move > 1 || (q.mut && q.move) || (q.mut && (q.owned || q.raw)))
-      fail(l.to(prevLoc()), "conflicting ownership qualifiers");
-    if (constPointee && q.mut)
-      fail(l.to(prevLoc()), "'const' conflicts with '@mut'");
-    if (q.mut)
-      q.borrowed = true;
+    Loc quals = l.to(prevLoc());
+    for (auto &q : groups) {
+      if (q.mut && (q.move || q.owned || q.raw))
+        fail(quals, "conflicting ownership qualifiers");
+      if (constPointee && q.mut)
+        fail(quals, "'const' conflicts with '@mut'");
+      if (q.mut)
+        q.borrowed = true;
+    }
     auto t = baseType();
     for (;;) {
       auto wrap = [&](TypeExpr::Kind k) {
@@ -686,14 +699,26 @@ private:
         break;
       }
     }
-    // Qualifiers describe the outermost pointer, looking through arrays.
+    // Qualifiers describe pointers from the outermost inwards, looking through arrays.
     TypeExpr *target = t.get();
-    while (target->kind == TypeExpr::Array)
-      target = target->elem.get();
-    q.nullable |= target->quals.nullable;
-    q.move |= target->quals.move;
-    if (q.any())
-      target->quals = q;
+    for (size_t n = 0; n < groups.size(); n++) {
+      if (n > 0) {
+        bool inner = target->kind == TypeExpr::Ptr || target->kind == TypeExpr::Slice;
+        target = target->elem.get();
+        if (!inner)
+          fail(quals, "conflicting ownership qualifiers", "each pointer has one; the first describes the last '*'");
+      }
+      while (target->kind == TypeExpr::Array)
+        target = target->elem.get();
+      if (n > 0 && target->kind != TypeExpr::Ptr && target->kind != TypeExpr::Slice && target->kind != TypeExpr::Closure &&
+          !(target->kind == TypeExpr::Path && target->path.back() == "array"))
+        fail(quals, "conflicting ownership qualifiers", "each pointer has one; the first describes the last '*'");
+      Quals q = groups[n];
+      q.nullable |= target->quals.nullable;
+      q.move |= target->quals.move;
+      if (q.any())
+        target->quals = q;
+    }
     t->loc = l.to(prevLoc());
     return t;
   }
@@ -848,7 +873,7 @@ private:
       return forStmt(l);
     if (accept("return")) {
       auto s = mk(Stmt::Return, l);
-      if (!at(";"))
+      if (!at(";") && !(inArm_ && (at(",") || at("}"))))
         s->e = expr();
       stmtEnd();
       return done(std::move(s));
@@ -913,6 +938,8 @@ private:
       return;
     if (at("}"))
       fail(cur().loc, "expected ';'", "a block has no implicit value; write 'return ...;'");
+    if (at(":"))
+      noConditional();
     expect(";");
   }
 
@@ -1079,6 +1106,16 @@ private:
     return k == Tok::Int || k == Tok::Float || k == Tok::Char || k == Tok::Str || at("true") || at("false") ||
            at("null") || (at("-") && (cur(1).kind == Tok::Int || cur(1).kind == Tok::Float));
   }
+  ExprP rangeEnd() {
+    if (atLiteral() || at("("))
+      return unary();
+    auto e = mke(Expr::Path, cur().loc);
+    do
+      e->path.push_back({ident("the last value of the range"), {}});
+    while (accept("::"));
+    e->loc = e->loc.to(prevLoc());
+    return e;
+  }
   PatternP pattern1() {
     Loc l = cur().loc;
     if (atIdent("_")) {
@@ -1101,7 +1138,7 @@ private:
       p->lo = unary();
       if (accept("..")) {
         p->kind = Pattern::Range;
-        p->hi = unary();
+        p->hi = rangeEnd();
       }
       p->loc = l.to(prevLoc());
       return p;
@@ -1118,6 +1155,16 @@ private:
     p->path.push_back(ident("a pattern"));
     while (accept("::"))
       p->path.push_back(ident("a variant name"));
+    p->loc = l.to(prevLoc());
+    p->lo = mke(Expr::Path, p->loc); // it may name a constant
+    for (auto &n : p->path)
+      p->lo->path.push_back({n, {}});
+    if (accept("..")) {
+      p->kind = Pattern::Range;
+      p->hi = rangeEnd();
+      p->loc = l.to(prevLoc());
+      return p;
+    }
     if (at("("))
       mark(p_, TightBefore | List);
     else if (at("{"))
@@ -1224,7 +1271,7 @@ private:
   bool castFollows(const TypeExpr &t) {
     auto k = cur().kind;
     if (k == Tok::Int || k == Tok::Float || k == Tok::Char || k == Tok::Str || k == Tok::Ident || at("true") ||
-        at("false") || at("null") || at("sizeof"))
+        at("false") || at("null") || at("sizeof") || at("match") || at("!") || at("~"))
       return !atIdent("in");
     if (at("("))
       return true;
@@ -1435,6 +1482,9 @@ private:
         e->a = std::move(a);
       } else if (accept("?")) {
         mark(p_ - 1, TightBefore);
+        auto k = cur().kind;
+        if (k == Tok::Int || k == Tok::Float || k == Tok::Char || k == Tok::Str || k == Tok::Ident || at("true") || at("false") || at("null"))
+          noConditional();
         e = mke(Expr::Try, a->loc);
         e->a = std::move(a);
       } else if (at("++") || at("--")) {
@@ -1630,7 +1680,7 @@ private:
         break;
     }
     e->loc = l.to(prevLoc());
-    if (at("{") && !noStruct_ && (cur(1).is(".") || (cur(1).is("}") && isTypeish(e->path.back().name)))) {
+    if (at("{") && !noStruct_ && (cur(1).is(".") || cur(1).is("}"))) {
       auto t = std::make_unique<TypeExpr>();
       t->loc = e->loc;
       for (auto &s : e->path)

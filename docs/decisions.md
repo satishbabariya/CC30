@@ -38,6 +38,13 @@ to the language, so the RFC in question should be amended once it is confirmed.
 - Lending a variable with `&mut` counts as giving it something to own, if its
   type can: whoever borrows it may store an owned value there. It then has to be
   released, even if it held null before.
+- `drop(v)` releases anything that owns something: an owned pointer with what it
+  points to, a struct without a `drop` of its own field by field in order, an
+  array element by element. It is an error (`E0415`) for a value that owns
+  nothing, except for a struct, number or array in generic code.
+- A type whose `drop` is `unsafe` is never released automatically.
+- Each `*` of a nested pointer takes one group of qualifiers, outermost first:
+  `@mut @borrowed @owned Node**` is a mutable borrow of an owned pointer.
 - `drop(xs)` releases every element of a fixed array. Single elements cannot be
   moved out, only taken with `replace`.
 - `alloc<T>` is rejected if zeroed memory is not a valid `T`, for example when
@@ -54,6 +61,11 @@ to the language, so the RFC in question should be amended once it is confirmed.
 - `guard name = place else {...}` moves a whole variable and borrows a field.
 - `match` borrows what it inspects. `match move x` consumes it.
 - An arm written as a block has no value.
+- `return`, without a value, can be an arm as `break` and `continue` can.
+- There is no `? :` operator. `match c { true => a, false => b }` does that, and
+  `?` after an expression passes on an error.
+- `defer spawn_scoped(...)` is an error, because the threads of the block are
+  joined before its deferred statements run.
 
 **Types and values**
 - `type X = f64` creates a distinct type for numbers and `bool`. For anything
@@ -64,7 +76,9 @@ to the language, so the RFC in question should be amended once it is confirmed.
 - Signed overflow, division by zero, oversized shifts and invalid enum values
   trap. Unsigned arithmetic wraps. Float to integer casts saturate. `@wrap` and
   `@saturate` change this for a whole function.
-- Array indexing accepts any integer type and is bounds checked.
+- Array indexing and slicing accept any integer type and are bounds checked.
+- `==` and `!=` compare the contents of `string` and `array<u8>`, in any
+  combination. Other slices cannot be compared.
 - `alloc` returns zeroed memory.
 
 **Functions and modules**
@@ -150,6 +164,10 @@ to the language, so the RFC in question should be amended once it is confirmed.
   them and includes the real one does it.
 - Files that import C headers may use names starting with `__`, which are
   otherwise reserved.
+- A literal of a struct from a C header may leave out fields, which are then
+  zero as in C. CC30 structs need all of them.
+- `null` can be passed where a C function takes a function pointer. CC30
+  function pointers are never null.
 - A constant string can be passed where C expects `char*`. The compiler puts a
   zero byte behind every string literal. Other strings may not have one.
 - `%s` prints a `@raw u8*` up to its zero byte, in `unsafe` code.

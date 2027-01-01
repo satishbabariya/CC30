@@ -1,0 +1,10 @@
+// What needs 'unsafe' needs it when it is not spelled out as well.
+struct Un { @owned i32* p; }
+impl Un { unsafe fn drop(Self self) { free(self.p); } }
+struct Ho { Un u; }
+fn a(@raw array<u8> x, @borrowed array<u8> y) -> bool { return x == y; } //~ E0801
+fn b(@owned Un* u) { drop(u); } //~ E0320
+fn c(Ho h) { drop(h); } //~ E0320
+fn d(Un u) { drop(u); } //~ E0801
+fn e(Un u) { unsafe { drop(u); } }
+fn main() {}

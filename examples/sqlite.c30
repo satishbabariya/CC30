@@ -1,0 +1,130 @@
+// A safe wrapper around SQLite's C API, and a few queries.
+//   c30c run examples/sqlite.c30 --link-lib=sqlite3
+import legacy "sqlite3.h";
+
+union DbError { Failed(i32, String), Memory }
+
+struct Db { private @raw sqlite3* handle; }
+struct Query { private @raw sqlite3_stmt* stmt; private @borrowed Db* db; }
+
+fn zero_ended(@borrowed array<u8> text) -> Result<String, DbError> {
+    return format("%s", text).map_err(|e| DbError::Memory);
+}
+
+impl Db {
+    fn open(string path) -> Result<Db, DbError> {
+        var @raw sqlite3* h = null;
+        unsafe {
+            let name = zero_ended(path)?;
+            defer drop(name);
+            let code = sqlite3_open((@raw u8*)name.as_bytes().data, &mut h);
+            let db = Db { .handle = h };
+            if (code != SQLITE_OK) { let e = db.error(code); drop(db); return Err(e); }
+            return Ok(db);
+        }
+    }
+    fn error(@borrowed Self* self, i32 code) -> DbError {
+        unsafe {
+            match format("%s", (@raw u8*)sqlite3_errmsg(self->handle)) {
+                Ok(s) => return DbError::Failed(code, s),
+                Err(_) => return DbError::Memory,
+            }
+        }
+    }
+    fn prepare(@borrowed Self* self, string sql) -> Result<Query, DbError> {
+        unsafe {
+            var @raw sqlite3_stmt* s = null;
+            let code = sqlite3_prepare_v2(
+                self->handle,
+                (@raw u8*)sql.data,
+                (i32)sql.length,
+                &mut s,
+                null,
+            );
+            if (code != SQLITE_OK) return Err(self->error(code));
+            return Ok(Query { .stmt = s, .db = self });
+        }
+    }
+    fn run(@borrowed Self* self, string sql) -> Result<(), DbError> {
+        let q = self->prepare(sql)?;
+        defer drop(q);
+        while (q.step()?) {}
+        return Ok(());
+    }
+    fn drop(Self self) { unsafe { sqlite3_close(self.handle); } }
+}
+impl Query {
+    fn step(@borrowed Self* self) -> Result<bool, DbError> {
+        unsafe {
+            match sqlite3_step(self->stmt) {
+                SQLITE_ROW => return Ok(true),
+                SQLITE_DONE => return Ok(false),
+                code => return Err(self->db->error(code)),
+            }
+        }
+    }
+    fn reset(@borrowed Self* self) { unsafe { sqlite3_reset(self->stmt); } }
+    fn bind_int(@borrowed Self* self, i32 at, i64 v) {
+        unsafe { sqlite3_bind_int64(self->stmt, at, v); }
+    }
+    fn bind_text(@borrowed Self* self, i32 at, string v) {
+        unsafe { sqlite3_bind_text(self->stmt, at, (@raw u8*)v.data, (i32)v.length, null); }
+    }
+    fn int(@borrowed Self* self, i32 column) -> i64 {
+        unsafe { return sqlite3_column_int64(self->stmt, column); }
+    }
+    fn real(@borrowed Self* self, i32 column) -> f64 {
+        unsafe { return sqlite3_column_double(self->stmt, column); }
+    }
+    fn text(@borrowed Self* self, i32 column) -> Result<String, DbError> {
+        unsafe {
+            let p = sqlite3_column_text(self->stmt, column);
+            if (p == null) return Ok(String::new());
+            let size = sqlite3_column_bytes(self->stmt, column); // the text may contain zeros
+            return String::from_utf8((@borrowed array<u8>)array<u8> {
+                .data = p,
+                .length = (usize)size,
+            }).map_err(
+                |e| DbError::Memory,
+            );
+        }
+    }
+    fn drop(Self self) { unsafe { sqlite3_finalize(self.stmt); } }
+}
+
+fn work() -> Result<(), DbError> {
+    let db = Db::open(":memory:")?;
+    defer drop(db);
+    db.run("create table items (id integer primary key, name text, price real)")?;
+    {
+        let add = db.prepare("insert into items (name, price) values (?, ?)")?;
+        defer drop(add);
+        var i: i64 = 1;
+        for (let name in ["bolt", "nut", "washer", "gear"]) {
+            add.bind_text(1, name);
+            add.bind_int(2, i * i);
+            add.step()?;
+            add.reset();
+            i++;
+        }
+    }
+    let q = db.prepare("select id, name, price / 2 from items where price > 1 order by name")?;
+    defer drop(q);
+    while (q.step()?) {
+        let name = q.text(1)?;
+        defer drop(name);
+        printf("%ld %s %.1f\n", q.int(0), name.as_bytes(), q.real(2));
+    }
+    db.run("select nothing from nowhere")?;
+    return Ok(());
+}
+fn main() {
+    match work() {
+        Ok(_) => printf("ok\n"),
+        Err(DbError::Failed(code, text)) => {
+            printf("error %d: %s\n", code, text.as_bytes());
+            drop(text);
+        }
+        Err(DbError::Memory) => printf("no memory\n"),
+    }
+}

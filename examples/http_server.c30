@@ -1,0 +1,119 @@
+// A small HTTP server and a client for it, on the loopback interface.
+//   c30c run examples/http_server.c30
+import legacy "sys/socket.h";
+import legacy "netinet/in.h";
+import legacy "arpa/inet.h";
+import legacy "unistd.h";
+
+struct Socket { private i32 fd; }
+fn address(u16 port) -> sockaddr_in {
+    unsafe {
+        var a = sockaddr_in {};
+        a.sin_family = (u16)AF_INET;
+        a.sin_port = htons(port);
+        a.sin_addr.s_addr = htonl(0x7f000001);
+        return a;
+    }
+}
+impl Socket {
+    fn new() -> Socket {
+        unsafe {
+            let fd = socket(AF_INET, (i32)SOCK_STREAM, 0);
+            assert(fd >= 0);
+            return Socket { .fd = fd };
+        }
+    }
+    fn listen_on(@borrowed Self* self) -> u16 {
+        unsafe {
+            var a = address(0);
+            assert(bind(self->fd, (@raw sockaddr*)&mut a, (u32)sizeof(sockaddr_in)) == 0);
+            assert(listen(self->fd, 8) == 0);
+            var u32 size = (u32)sizeof(sockaddr_in);
+            getsockname(self->fd, (@raw sockaddr*)&mut a, &mut size);
+            return ntohs(a.sin_port);
+        }
+    }
+    fn next(@borrowed Self* self) -> Socket {
+        unsafe { return Socket { .fd = accept(self->fd, null, null) }; }
+    }
+    fn connect_to(@borrowed Self* self, u16 port) {
+        unsafe {
+            var a = address(port);
+            assert(connect(self->fd, (@raw sockaddr*)&mut a, (u32)sizeof(sockaddr_in)) == 0);
+        }
+    }
+    fn send_all(@borrowed Self* self, @borrowed array<u8> data) {
+        var usize at = 0;
+        while (at < data.length) {
+            unsafe {
+                let n = send(self->fd, (@raw void*)&data[at], data.length - at, 0);
+                assert(n > 0);
+                at += (usize)n;
+            }
+        }
+    }
+    fn receive(@borrowed Self* self, @mut @borrowed Vec<u8>* into) -> bool {
+        var u8[100] buf;
+        unsafe {
+            let n = recv(self->fd, (@raw void*)&mut buf, 100, 0);
+            if (n <= 0) return false;
+            into->extend(&buf[0..n]).unwrap();
+        }
+        return true;
+    }
+    fn drop(Self self) { unsafe { unistd::close(self.fd); } }
+}
+fn find(@borrowed array<u8> text, string part) -> Option<usize> {
+    for (var usize i = 0; i + part.length <= text.length; i++) {
+        if (&text[i..i + part.length] == part) return Some(i);
+    }
+    return None;
+}
+fn serve(Socket server, i32 count) {
+    defer drop(server);
+    for (var i32 i = 0; i < count; i++) {
+        let c = server.next();
+        defer drop(c);
+        var in = Vec<u8>::new();
+        defer drop(in);
+        while (find(in.as_slice(), "\r\n\r\n").is_none()) { if (!c.receive(&mut in)) break; }
+        guard let Some(from) = find(in.as_slice(), " ") else { continue; }
+        let rest = &in[from + 1..in.len()];
+        guard let Some(to) = find(rest, " ") else { continue; }
+        let path = &rest[0..to];
+        let body = match path {
+            "/" => format("hello\n"),
+            _ => format("no %s here\n", path),
+        }.unwrap();
+        defer drop(body);
+        let status = match path { "/" => "200 OK", _ => "404 Not Found" };
+        let head = format(
+            "HTTP/1.1 %s\r\nContent-Length: %zu\r\n\r\n",
+            status,
+            body.len(),
+        ).unwrap();
+        defer drop(head);
+        c.send_all(head.as_bytes());
+        c.send_all(body.as_bytes());
+    }
+}
+fn get(u16 port, string path) {
+    let s = Socket::new();
+    defer drop(s);
+    s.connect_to(port);
+    let ask = format("GET %s HTTP/1.1\r\nHost: localhost\r\n\r\n", path).unwrap();
+    defer drop(ask);
+    s.send_all(ask.as_bytes());
+    var in = Vec<u8>::new();
+    defer drop(in);
+    while (s.receive(&mut in)) {}
+    printf("%s", in.as_slice());
+}
+fn main() {
+    let server = Socket::new();
+    let port = server.listen_on();
+    let t = spawn(move || serve(server, 2));
+    get(port, "/");
+    get(port, "/nothing");
+    t.join().unwrap();
+}

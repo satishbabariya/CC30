@@ -38,3 +38,12 @@ int grid_sum(int g[2][3]) {
   return n;
 }
 int shapes_match(int value, int type) { return value == type; }
+
+size_t shape_bytes_again(void) { return shape_bytes(); }
+width_t shape_width(const struct shape *s) { return (width_t)s->size.box.w; }
+int visit_or_count(struct shape *first, visit_fn visit) {
+  int n = 0;
+  for (; first; first = first->next)
+    n += visit ? visit(first, &n) : 1;
+  return n;
+}

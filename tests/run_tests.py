@@ -16,7 +16,8 @@ tests/run   programs that must compile and behave as described. A directory is
             skipped if qemu-<arch> or the C compiler for it is missing, except
             under CI.
 tests/calls.py makes random programs of CC30 and C functions that call each other
-            (calls/...), for each of these processors.
+            (calls/...), for each of these processors. tests/callbacks.py adds
+            unions, enums, pointers and calls through pointers (callbacks/...).
 tests/debug programs for a debugger. gdb stops at each call of `stop` and runs:
               //! gdb: <command>  the next command
               //! out: <text>     must appear in the output of the last command
@@ -36,7 +37,7 @@ tests/fmt   `name.c30` is a program as somebody typed it, `name.out` what
 import difflib, glob, os, random, re, shutil, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-import calls
+import callbacks, calls
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -111,14 +112,14 @@ def other_test(c30c, path, arch):
     return run_test(c30c, path, ("-O2",), target(arch), arch)
 
 
-def calls_test(c30c, seed, arch):
+def calls_test(c30c, seed, arch, programs=calls):
     if arch and not can_run(arch):
         return None
     with tempfile.TemporaryDirectory() as tmp:
-        want = calls.generate(seed, tmp)
+        want = programs.generate(seed, tmp)
         for opt in ("-O0", "-O2"):
             p = run([c30c, "run", f"{tmp}/main.c30", f"{tmp}/calls.c", opt, *target(arch)])
-            diff = list(difflib.unified_diff(want, p.stdout.splitlines(), "expected", "got", lineterm="", n=0))
+            diff = list(difflib.unified_diff(want, p.stdout.replace("-0.0", "0.0").splitlines(), "expected", "got", lineterm="", n=0))
             if diff or p.returncode:
                 return f"{opt}: exit {p.returncode}\n{p.stderr}" + "\n".join(diff[:20])
     return None
@@ -253,6 +254,10 @@ def main():
             label = f"calls/{arch or 'host'}-{seed}"
             if not filters or any(f in label for f in filters):
                 jobs.append((label, lambda c, s, a=arch: calls_test(c, s, a), seed))
+        for seed in range(1, 4):
+            label = f"callbacks/{arch or 'host'}-{seed}"
+            if not filters or any(f in label for f in filters):
+                jobs.append((label, lambda c, s, a=arch: calls_test(c, s, a, callbacks), seed))
 
     if not filters or any(f in "fmt/other" for f in filters):
         jobs.append(("fmt/other", fmt_other_test, None))

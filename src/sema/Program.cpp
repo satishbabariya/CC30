@@ -294,18 +294,18 @@ void Program::resolveComptimeIfs(Module *m, std::vector<DeclP> &decls) {
   }
 }
 
-Decl *Program::lookupIn(Module *m, Module *from, const std::string &name, Loc loc) {
+Decl *Program::lookupIn(Module *m, Module *from, const std::string &name, Loc loc, bool quiet) {
   auto it = m->symbols.find(name);
   if (it == m->symbols.end())
     return nullptr;
-  if (m != from && !it->second->exported) {
+  if (m != from && !it->second->exported && !quiet) {
     diag.error(loc, "E0602", "'" + name + "' is private to module '" + m->name + "'")
         .help("mark it 'export' to use it from other modules");
   }
   return it->second;
 }
 
-Decl *Program::lookup(Module *from, const std::string &name, Module *&owner, Loc loc) {
+Decl *Program::lookup(Module *from, const std::string &name, Module *&owner, Loc loc, bool quiet) {
   auto it = from->symbols.find(name);
   if (it != from->symbols.end()) {
     owner = from;
@@ -319,6 +319,8 @@ Decl *Program::lookup(Module *from, const std::string &name, Module *&owner, Loc
       if (m->isLegacy != legacy || j == m->symbols.end() || !j->second->exported || j->second == found)
         continue;
       if (found) {
+        if (quiet)
+          return true;
         diag.error(loc, "E0609", "'" + name + "' is exported by both '" + in->name + "' and '" + m->name + "'")
             .help("write '" + in->name.substr(in->name.rfind('.') + 1) + "::" + name + "' to choose one");
         return true;
@@ -343,7 +345,7 @@ Decl *Program::lookup(Module *from, const std::string &name, Module *&owner, Loc
   for (auto *m : from->imports)
     if (m->symbols.count(name)) { // private: lookupIn explains
       owner = m;
-      return lookupIn(m, from, name, loc);
+      return lookupIn(m, from, name, loc, quiet);
     }
   return nullptr;
 }
@@ -440,7 +442,7 @@ Type *Program::nominalType(Decl *d, Module *m, const std::vector<TypeExprP> &arg
       diag.error(loc, "E0351", "type '" + d->name + "' is defined in terms of itself").help("use a struct");
       return tc.error;
     }
-    if (b->k != TK::Int && b->k != TK::Float && b->k != TK::Bool)
+    if (m->isLegacy || (b->k != TK::Int && b->k != TK::Float && b->k != TK::Bool)) // C's typedefs are weak
       return b;
   }
   return t;

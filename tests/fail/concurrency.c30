@@ -154,6 +154,10 @@ comptime fn at_compile_time() -> i32 {
 
 fn no_block() {
     let c = || spawn_scoped(|| {}); //~ E0806
+    var i32 x = 0;
+    defer spawn_scoped(mut || { x += 1; }); //~ E0806
+    defer if (x > 0) spawn_scoped(mut || { x += 1; }); //~ E0806
+    defer { spawn_scoped(mut || { x += 1; }); }
 }
 
 fn guard(i32 guard) -> i32 {

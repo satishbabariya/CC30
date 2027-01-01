@@ -1,0 +1,155 @@
+//! out: [first! gone][bomb at 8! gone][bomb at 25! gone]
+//! out:  1 boom, 5 tick, 5 tick, 8 tick, 8 boom, 15 tick, 25 tick, 25 boom,
+//! out: [left over gone]
+//! out:  0 3 1 4 7
+// A discrete event simulation: a binary heap of events, handlers behind a
+// @dynamic protocol, and Dijkstra's algorithm with the same heap.
+struct Heap2<T: Comparable> { private Vec<T> items; }
+impl<T: Comparable> Heap2<T> {
+    fn new() -> Heap2<T> { return Heap2<T> { .items = Vec::new() }; }
+    fn push(@mut @borrowed Self* self, T item) -> Result<(), MemError> {
+        self->items.push(item)?;
+        var at = self->items.len() - 1;
+        let s = self->items.as_mut_slice();
+        while (at > 0) {
+            let up = (at - 1) / 2;
+            if (s[at].compare(&s[up]) >= 0) break;
+            swap(s, at, up);
+            at = up;
+        }
+        return Ok(());
+    }
+    fn pop(@mut @borrowed Self* self) -> Option<T> {
+        let n = self->items.len();
+        if (n == 0) return None;
+        swap(self->items.as_mut_slice(), 0, n - 1);
+        let top = self->items.pop();
+        let s = self->items.as_mut_slice();
+        var usize at = 0;
+        while (true) {
+            var least = at;
+            for (var usize c = 2 * at + 1; c <= 2 * at + 2 && c < s.length; c++) {
+                if (s[c].compare(&s[least]) < 0) least = c;
+            }
+            if (least == at) return top;
+            swap(s, at, least);
+            at = least;
+        }
+    }
+    fn len(@borrowed Self* self) -> usize { return self->items.len(); }
+    fn drop(Self self) { drop(self.items); }
+}
+fn swap<T>(@mut @borrowed array<T> s, usize a, usize b) {
+    if (a == b) return;
+    unsafe {
+        let p = s.data;
+        let t = move(p[a]);
+        p[a] = move(p[b]);
+        p[b] = move(t);
+    }
+}
+
+@dynamic protocol Actor {
+    fn name(@borrowed Self* self) -> string;
+    fn act(@mut @borrowed Self* self, i64 now, @mut @borrowed World* world);
+}
+struct Event { i64 at; u32 order; @owned Actor* actor; }
+impl Comparable for Event {
+    fn compare(@borrowed Self* self, @borrowed Self* other) -> i32 {
+        let c = self->at.compare(&other->at);
+        if (c != 0) return c;
+        return self->order.compare(&other->order);
+    }
+}
+struct World { Heap2<Event> events; u32 count; Vec<String> log; }
+impl World {
+    fn at(@mut @borrowed Self* self, i64 when, @owned Actor* who) {
+        self->count++;
+        self->events.push(Event { .at = when, .order = self->count, .actor = who }).unwrap();
+    }
+    fn run(@mut @borrowed Self* self) {
+        while let Some(e) = self->events.pop() {
+            e.actor->act(e.at, self);
+            let line = format("%ld %s", e.at, e.actor->name()).unwrap();
+            self->log.push(line).unwrap();
+            drop(e.actor);
+        }
+    }
+}
+struct Ticker { i32 left; i64 every; }
+struct Bomb { String label; }
+impl Bomb { fn drop(Self self) { printf("[%s gone]", self.label.as_bytes()); drop(self.label); } }
+fn boxed<T>(T value) -> @owned T* {
+    unsafe { let p = (@raw T*)malloc(sizeof(T)).unwrap(); *p = value; return (@owned T*)p; }
+}
+impl Actor for Ticker {
+    fn name(@borrowed Self* self) -> string { return "tick"; }
+    fn act(@mut @borrowed Self* self, i64 now, @mut @borrowed World* world) {
+        if (self->left == 0) {
+            world->at(now, boxed(Bomb { .label = format("bomb at %ld", now).unwrap() }));
+            return;
+        }
+        world->at(
+            now + self->every,
+            boxed(Ticker { .left = self->left - 1, .every = self->every }),
+        );
+    }
+}
+impl Actor for Bomb {
+    fn name(@borrowed Self* self) -> string { return "boom"; }
+    fn act(@mut @borrowed Self* self, i64 now, @mut @borrowed World* world) {
+        self->label.append("!").unwrap();
+    }
+}
+
+struct Reach { u32 cost; usize node; }
+impl Comparable for Reach {
+    fn compare(@borrowed Self* self, @borrowed Self* other) -> i32 {
+        return self->cost.compare(&other->cost);
+    }
+}
+struct Graph<comptime usize N> { u32[N][N] edges; }
+impl<comptime usize N> Graph<N> {
+    fn distances(@borrowed Self* self, usize from) -> Result<u32[N], MemError> {
+        var u32[N] best;
+        for (var usize i = 0; i < N; i++) best[i] = u32::MAX;
+        var heap = Heap2<Reach>::new();
+        defer drop(heap);
+        heap.push(Reach { .cost = 0, .node = from })?;
+        while let Some(r) = heap.pop() {
+            if (r.cost >= best[r.node]) continue;
+            best[r.node] = r.cost;
+            for (var usize i = 0; i < N; i++) {
+                if (self->edges[r.node][i] != 0)
+                    heap.push(Reach { .cost = r.cost + self->edges[r.node][i], .node = i })?;
+            }
+        }
+        return Ok(best);
+    }
+}
+
+fn main() {
+    var w = World { .events = Heap2::new(), .count = 0, .log = Vec::new() };
+    w.at(5, boxed(Ticker { .left = 2, .every = 10 }));
+    w.at(5, boxed(Ticker { .left = 1, .every = 3 }));
+    w.at(1, boxed(Bomb { .label = String::from("first").unwrap() }));
+    w.run();
+    printf("\n");
+    for (let l in &w.log) printf(" %s,", l->as_bytes());
+    printf("\n");
+    w.at(9, boxed(Bomb { .label = String::from("left over").unwrap() }));
+    drop(w);
+    printf("\n");
+    let g = Graph<5> {
+        .edges = [
+            [0, 4, 1, 0, 0],
+            [0, 0, 0, 1, 0],
+            [0, 2, 0, 5, 0],
+            [0, 0, 0, 0, 3],
+            [0, 0, 0, 0, 0],
+        ],
+    };
+    let d = g.distances(0).unwrap();
+    for (let x in &d) printf(" %u", x);
+    printf("\n");
+}

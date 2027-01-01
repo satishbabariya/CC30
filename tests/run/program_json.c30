@@ -1,0 +1,390 @@
+//! out: [1,2.5,-300,true,false,null,"a\u000abé😀"]
+//! out: {
+//! out:   "name": "CC30",
+//! out:   "tags": [
+//! out:     "safe",
+//! out:     "c"
+//! out:   ],
+//! out:   "empty": {},
+//! out:   "none": [],
+//! out:   "deep": {
+//! out:     "x": [
+//! out:       [
+//! out:         1
+//! out:       ]
+//! out:     ]
+//! out:   }
+//! out: }
+//! out: error at 0 in <>
+//! out: error at 3 in <[1,>
+//! out: error at 3 in <[1 2]>
+//! out: error at 5 in <{"a" 1}>
+//! out: error at 4 in <"abc>
+//! out: error at 3 in <nul>
+//! out: error at 3 in <[1]x>
+//! out: error at 2 in <"\q">
+//! out: error at 5 in <"\u12g4">
+//! out: error at 1 in <->
+//! out: error at 7 in <{"a":1,}>
+//! out: error at 30 in <["ok", {"k": [1, {"z": "\ud800"}]}]>
+//! out: too deep
+//! out: 20.25
+//! out: 4.25 1
+// JSON: parse, query, and print with and without indentation.
+struct Member { String name; Json value; }
+union Json {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    List(Vec<Json>),
+    Object(Vec<Member>),
+}
+union JsonError { Syntax(usize), Depth, Memory }
+
+struct Parser { @borrowed array<u8> text; usize pos; i32 depth; }
+
+fn mem<T>(Result<T, MemError> r) -> Result<T, JsonError> {
+    return r.map_err(|e| JsonError::Memory);
+}
+
+impl Parser {
+    fn skip(@mut @borrowed Self* self) {
+        while (self->pos < self->text.length) {
+            match self->text[self->pos] { ' ' | '\t' | '\n' | '\r' => self->pos++, _ => return }
+        }
+    }
+    fn peek(@borrowed Self* self) -> Option<u8> {
+        if (self->pos >= self->text.length) return None;
+        return Some(self->text[self->pos]);
+    }
+    fn fail<T>(@borrowed Self* self) -> Result<T, JsonError> {
+        return Err(JsonError::Syntax(self->pos));
+    }
+    fn expect(@mut @borrowed Self* self, u8 c) -> Result<(), JsonError> {
+        self->skip();
+        if let Some(d) = self->peek() {
+            if (c == d) { self->pos++; return Ok(()); }
+        }
+        return Err(JsonError::Syntax(self->pos));
+    }
+    fn word(@mut @borrowed Self* self, string w, Json value) -> Result<Json, JsonError> {
+        for (let c in w) {
+            if (self->pos >= self->text.length || self->text[self->pos] != c) {
+                drop(value);
+                return Err(JsonError::Syntax(self->pos));
+            }
+            self->pos++;
+        }
+        return Ok(value);
+    }
+    fn hex4(@mut @borrowed Self* self) -> Result<u32, JsonError> {
+        var u32 v = 0;
+        for (var i32 i = 0; i < 4; i++) {
+            guard self->pos < self->text.length else { return Err(JsonError::Syntax(self->pos)); }
+            let c = self->text[self->pos];
+            let u32 d = match c {
+                '0'..'9' => (u32)(c - '0'),
+                'a'..'f' => (u32)(c - 'a') + 10,
+                'A'..'F' => (u32)(c - 'A') + 10,
+                _ => 99,
+            };
+            if (d == 99) return Err(JsonError::Syntax(self->pos));
+            v = v << 4 | d;
+            self->pos++;
+        }
+        return Ok(v);
+    }
+    fn str(@mut @borrowed Self* self) -> Result<String, JsonError> {
+        self->expect('"')?;
+        var out = Vec<u8>::new();
+        defer drop(out);
+        var s = String::new();
+        defer_on_err drop(s);
+        while (true) {
+            guard self->pos < self->text.length else { return Err(JsonError::Syntax(self->pos)); }
+            let c = self->text[self->pos];
+            self->pos++;
+            match c {
+                '"' => break,
+                '\\' => {
+                    guard self->pos < self->text.length else {
+                        return Err(JsonError::Syntax(self->pos));
+                    }
+                    let e = self->text[self->pos];
+                    self->pos++;
+                    let u32 r = match e {
+                        'n' => 10,
+                        't' => 9,
+                        'r' => 13,
+                        'b' => 8,
+                        'f' => 12,
+                        '"' | '\\' | '/' => (u32)e,
+                        'u' => 0xFFFFFF,
+                        _ => 0xFFFFFFFF,
+                    };
+                    if (r == 0xFFFFFFFF) return Err(JsonError::Syntax(self->pos - 1));
+                    if (r != 0xFFFFFF) { mem(s.push(r))?; continue; }
+                    var u = self->hex4()?;
+                    if (u >= 0xD800 && u < 0xDC00) {
+                        self->expect('\\')?;
+                        self->expect('u')?;
+                        let low = self->hex4()?;
+                        if (low < 0xDC00 || low > 0xDFFF) return Err(JsonError::Syntax(self->pos));
+                        u = 0x10000 + ((u - 0xD800) << 10) + (low - 0xDC00);
+                    }
+                    mem(s.push(u))?;
+                }
+                0..31 => return Err(JsonError::Syntax(self->pos - 1)),
+                _ => {
+                    let start = self->pos - 1;
+                    while (self->pos < self->text.length &&
+                        self->text[self->pos] != '"' &&
+                        self->text[self->pos] != '\\'
+                        && self->text[self->pos] >= 32) self->pos++;
+                    match String::from_utf8(&self->text[start..self->pos]) {
+                        Ok(part) => {
+                            defer drop(part);
+                            mem(s.append_string(&part))?;
+                        }
+                        Err(StringError::Invalid) => return Err(JsonError::Syntax(start)),
+                        Err(StringError::OutOfMemory) => return Err(JsonError::Memory),
+                    }
+                }
+            }
+        }
+        return Ok(s);
+    }
+    fn digits(@mut @borrowed Self* self, @mut @borrowed f64* v) -> i32 {
+        var n = 0;
+        while let Some('0'..'9') = self->peek() {
+            *v = *v * 10.0 + (f64)(self->text[self->pos] - '0');
+            self->pos++;
+            n++;
+        }
+        return n;
+    }
+    fn number(@mut @borrowed Self* self) -> Result<Json, JsonError> {
+        var sign = 1.0;
+        if (self->text[self->pos] == '-') { sign = -1.0; self->pos++; }
+        var f64 v = 0;
+        if (self->digits(&mut v) == 0) return self->fail<Json>();
+        var exp = 0;
+        if let Some('.') = self->peek() {
+            self->pos++;
+            exp = -self->digits(&mut v);
+            if (exp == 0) return self->fail<Json>();
+        }
+        if let Some('e' | 'E') = self->peek() {
+            self->pos++;
+            var minus = false;
+            if let Some('+' | '-') = self->peek() {
+                minus = self->text[self->pos] == '-';
+                self->pos++;
+            }
+            var f64 e = 0;
+            if (self->digits(&mut e) == 0) return self->fail();
+            if (minus) e = -e;
+            exp += (i32)e;
+        }
+        for (; exp > 0; exp--) v *= 10.0;
+        for (; exp < 0; exp++) v /= 10.0;
+        return Ok(Json::Num(sign * v));
+    }
+    fn value(@mut @borrowed Self* self) -> Result<Json, JsonError> {
+        self->depth++;
+        defer self->depth--;
+        if (self->depth > 100) return Err(JsonError::Depth);
+        self->skip();
+        match self->peek() {
+            None => return Err(JsonError::Syntax(self->pos)),
+            Some('n') => return self->word("null", Json::Null),
+            Some('t') => return self->word("true", Json::Bool(true)),
+            Some('f') => return self->word("false", Json::Bool(false)),
+            Some('"') => return Ok(Json::Str(self->str()?)),
+            Some('-' | '0'..'9') => return self->number(),
+            Some('[') => {
+                self->pos++;
+                var list = Vec<Json>::new();
+                defer_on_err drop(list);
+                self->skip();
+                if let Some(']') = self->peek() { self->pos++; return Ok(Json::List(list)); }
+                while (true) {
+                    mem(list.push(self->value()?))?;
+                    self->skip();
+                    if let Some(',') = self->peek() { self->pos++; continue; }
+                    self->expect(']')?;
+                    return Ok(Json::List(list));
+                }
+            }
+            Some('{') => {
+                self->pos++;
+                var list = Vec<Member>::new();
+                defer_on_err drop(list);
+                self->skip();
+                if let Some('}') = self->peek() { self->pos++; return Ok(Json::Object(list)); }
+                while (true) {
+                    self->skip();
+                    let name = self->str()?;
+                    defer_on_err drop(name);
+                    self->expect(':')?;
+                    let value = self->value()?;
+                    mem(list.push(Member { .name = name, .value = value }))?;
+                    self->skip();
+                    if let Some(',') = self->peek() { self->pos++; continue; }
+                    self->expect('}')?;
+                    return Ok(Json::Object(list));
+                }
+            }
+            Some(_) => return Err(JsonError::Syntax(self->pos)),
+        }
+    }
+}
+
+fn parse(@borrowed array<u8> text) -> Result<Json, JsonError> {
+    var p = Parser { .text = text, .pos = 0, .depth = 0 };
+    let v = p.value()?;
+    p.skip();
+    if (p.pos != text.length) { drop(v); return Err(JsonError::Syntax(p.pos)); }
+    return Ok(v);
+}
+
+fn quote(@mut @borrowed String* out, @borrowed array<u8> s) -> Result<(), StringError> {
+    out->append("\"").map_err(|e| StringError::OutOfMemory)?;
+    var start: usize = 0;
+    for (var usize i = 0; i <= s.length; i++) {
+        if (i == s.length || s[i] == '"' || s[i] == '\\' || s[i] < 32) {
+            let part = String::from_utf8(&s[start..i])?;
+            defer drop(part);
+            out->append_string(&part).unwrap();
+            if (i < s.length) {
+                let e = match (s[i] < 32) {
+                    true => format("\\u%04x", s[i])?,
+                    false => format("\\%c", s[i])?,
+                };
+                out->append_string(&e).unwrap();
+                drop(e);
+            }
+            start = i + 1;
+        }
+    }
+    out->append("\"").unwrap();
+    return Ok(());
+}
+
+impl Json {
+    fn print(@borrowed Self* self, @mut @borrowed String* out, i32 indent) {
+        let newline = |@mut @borrowed String* o, i32 n| {
+            if (indent < 0) return;
+            o->append("\n").unwrap();
+            for (var i32 i = 0; i < n; i++) o->append("  ").unwrap();
+        };
+        let inner = match indent { i32::MIN..-1 => -1, _ => indent + 1 };
+        match self {
+            &Json::Null => out->append("null").unwrap(),
+            &Json::Bool(b) => out->append(match b { true => "true", false => "false" }).unwrap(),
+            &Json::Num(n) => {
+                let s = match ((f64)(i64)n == n) {
+                    true => format("%ld", (i64)n),
+                    false => format("%g", n),
+                }.unwrap();
+                defer drop(s);
+                out->append_string(&s).unwrap();
+            }
+            &Json::Str(ref s) => quote(out, s->as_bytes()).unwrap(),
+            &Json::List(ref l) => {
+                out->append("[").unwrap();
+                for (var usize i = 0; i < l->len(); i++) {
+                    if (i > 0) out->append(",").unwrap();
+                    newline(out, inner);
+                    (*l)[i].print(out, inner);
+                }
+                if (!l->is_empty()) newline(out, indent);
+                out->append("]").unwrap();
+            }
+            &Json::Object(ref l) => {
+                out->append("{").unwrap();
+                var first = true;
+                for (let m in l) {
+                    if (!first) out->append(",").unwrap();
+                    first = false;
+                    newline(out, inner);
+                    quote(out, m->name.as_bytes()).unwrap();
+                    out->append(match (indent < 0) { true => ":", false => ": " }).unwrap();
+                    m->value.print(out, inner);
+                }
+                if (!l->is_empty()) newline(out, indent);
+                out->append("}").unwrap();
+            }
+        }
+    }
+    fn get(@borrowed Self* self, string name) -> @borrowed Json*? {
+        if let &Json::Object(ref members) = self {
+            for (let m in members) { if (m->name.equals(name)) return &m->value; }
+        }
+        return null;
+    }
+    fn at(@borrowed Self* self, usize i) -> @borrowed Json*? {
+        if let &Json::List(ref l) = self { return l->get(i); }
+        return null;
+    }
+    fn sum(@borrowed Self* self) -> f64 {
+        return match self {
+            &Json::Num(n) => n,
+            &Json::List(ref l) => { var t = 0.0; for (let v in l) t += v->sum(); return t; }
+            &Json::Object(ref l) => { var t = 0.0; for (let v in l) t += v->value.sum(); return t; }
+            _ => 0.0,
+        };
+    }
+}
+
+fn show(@borrowed array<u8> text, i32 indent) {
+    match parse(text) {
+        Ok(v) => {
+            defer drop(v);
+            var out = String::new();
+            defer drop(out);
+            v.print(&mut out, indent);
+            printf("%s\n", out.as_bytes());
+        }
+        Err(JsonError::Syntax(at)) => printf("error at %zu in <%s>\n", at, text),
+        Err(JsonError::Depth) => printf("too deep\n"),
+        Err(JsonError::Memory) => printf("no memory\n"),
+    }
+}
+
+fn main() {
+    show("  [1, 2.5, -3e2, true, false, null, \"a\\nb\\u00e9\\ud83d\\ude00\"]", -1);
+    show(
+        "{\"name\": \"CC30\", \"tags\": [\"safe\", \"c\"], \"empty\": {}, \"none\": [], \"deep\": {\"x\": [[1]]}}",
+        0,
+    );
+    for (let s in [
+        "",
+        "[1,",
+        "[1 2]",
+        "{\"a\" 1}",
+        "\"abc",
+        "nul",
+        "[1]x",
+        "\"\\q\"",
+        "\"\\u12g4\"",
+        "-",
+        "{\"a\":1,}",
+        "[\"ok\", {\"k\": [1, {\"z\": \"\\ud800\"}]}]",
+    ])
+        show(s, -1);
+    var deep = String::new();
+    defer drop(deep);
+    for (var i32 i = 0; i < 200; i++) deep.append("[").unwrap();
+    show(deep.as_bytes(), -1);
+    let doc = match parse(
+        "{\"items\": [{\"price\": 3}, {\"price\": 4.25}, {\"price\": 1e1}], \"count\": 3}",
+    ) { Ok(v) => v, Err(_) => panic("parse") };
+    defer drop(doc);
+    printf("%.2f\n", doc.sum());
+    guard items = doc.get("items") else { panic("items"); }
+    guard second = items->at(1) else { panic("second"); }
+    guard price = second->get("price") else { panic("price"); }
+    printf("%.2f %d\n", price->sum(), items->at(3) == null && doc.get("nope") == null);
+}

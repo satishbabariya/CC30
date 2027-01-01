@@ -1,0 +1,31 @@
+// Moving a borrowed pointer along a list must not hide the borrows it left behind.
+struct N { i32 v; @owned N*? next; }
+struct Cur { @mut @borrowed N* at; }
+fn fine1(@mut @borrowed N* n) -> @mut @borrowed N* { var c = n; while (c->next != null) { c = c->next; } return c; }
+fn fine2(@mut @borrowed Cur* c) { while (c->at->next != null) { c->at = &mut *c->at->next; c->at->v++; } }
+fn fine3(@mut @borrowed N* n, @mut @borrowed N* m) { var c = n; let a = &mut c->v; c = m; *a = 1; c->v = 2; }
+fn start_again(@mut @borrowed N* n) { var c = n; while (c->next != null) { c = c->next; } n->v = 1; c->v = 2; } //~ E2002
+fn kept(@mut @borrowed N* n) { var c = n; let a = &mut c->v; while (c->next != null) { c = c->next; } *a = 2; } //~ E2001 E2005
+fn other(@mut @borrowed N* n, @mut @borrowed N* m) { var c = n; let a = &c->v; c = m; n->v = 2; printf("%d\n", *a); } //~ E2002
+fn local() {
+    var i32 a = 1;
+    var i32 b = 2;
+    var c = &mut a;
+    let q = &*c;
+    c = &mut b;
+    a = 3; //~ E2002
+    printf("%d %d\n", *q, *c);
+}
+fn back_and_forth() {
+    var i32 a = 1;
+    var c = &mut a;
+    {
+        var i32 b = 2;
+        c = &mut b; //~ E0406
+        let q = &mut *c;
+        c = &mut a;
+        c = q;
+    }
+    *c = 1;
+}
+fn main() {}

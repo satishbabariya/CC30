@@ -1,5 +1,4 @@
 //! flags: -I $DIR/legacy_c
-//! err: 'flags_t' in <lib.h> cannot be used: C's name for u32
 //! err: macros with parameters have no equivalent in CC30
 //! err: it is an inline function
 import legacy "lib.h";
@@ -19,7 +18,8 @@ fn skipped() {
         let w = WORDS; //~ E0319
         let x = precise(1.0); //~ E0319
     }
-    var flags_t f = 0; //~ E0312
+    var flags_t f = 0; // C's name for u32
+    let u32 g = f;
 }
 
 fn opaque() {

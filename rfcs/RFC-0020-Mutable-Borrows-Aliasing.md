@@ -134,6 +134,32 @@ method may not return a borrow of them.
 let count = counts.get(&key);   // borrows `counts`, but not `key`
 ```
 
+### 5.5 Borrows Stored Behind a Parameter
+
+A function may store one parameter behind another, and then the caller's borrow
+lasts as long as the variable it was stored in. It may not store a borrow of
+what a parameter gives access to behind that same parameter, because no caller
+could tell that the value now refers to itself (`E0406`):
+
+```c
+fn remember(@mut @borrowed Parser* p) { p->word = &p->text[0..3]; }   // error if the parser owns `text`
+fn advance(@mut @borrowed Cursor* c) { c->at = &mut *c->at->next; }   // fine: replaces the only way there
+```
+
+Store an index instead. Text that the parser itself only borrows can be stored,
+as it belongs to somebody else.
+
+### 5.6 Moving a Borrowed Pointer Along
+
+Once a borrowed pointer is given a new target, borrows made through its old
+target no longer concern it. They still count for what they were borrowed from.
+
+```c
+var at = list;                                   // @mut @borrowed Node*
+while (at->next != null) at = at->next;          // each step gives up the node before it
+at->value = 1;
+```
+
 ---
 
 ## 6. Function Parameters

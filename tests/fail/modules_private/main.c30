@@ -7,6 +7,7 @@ fn main() {
     printf("%d\n", other::absent); //~ E0319
 }
 
+fn binds(i32 n) -> i32 { return match n { hidden => hidden }; } // a new name
 fn methods() -> i32 {
     return other::S::secret() + other::S::open(); //~ E0602
 }

@@ -1,0 +1,254 @@
+//! out: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+//! out: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+//! out: 248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1
+//! out: cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0
+//! out: cbf43926 414fa339
+//! out: []0;[Zg==]1;[Zm8=]2;[Zm9v]3;[Zm9vYg==]4;[Zm9vYmE=]5;[Zm9vYmFy]6;
+//! out: 83 -> 34: she sells sea shells by the sea shore, the shells she sells are sea shells for sure
+// Checksums, encodings and compression, checked against published values.
+comptime u32[64] K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+fn rotr(u32 x, u32 n) -> u32 { return x >> n | x << (32 - n); }
+
+struct Sha256 { u32[8] h; u8[64] block; usize used; u64 total; }
+
+impl Sha256 {
+    fn new() -> Sha256 {
+        return Sha256 {
+            .h = [
+                0x6a09e667,
+                0xbb67ae85,
+                0x3c6ef372,
+                0xa54ff53a,
+                0x510e527f,
+                0x9b05688c,
+                0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            .block = [0], .used = 0, .total = 0,
+        };
+    }
+    fn round(@mut @borrowed Self* self) {
+        var u32[64] w;
+        for (var usize i = 0; i < 16; i++) {
+            for (var usize k = 0; k < 4; k++) w[i] = w[i] << 8 | (u32)self->block[i * 4 + k];
+        }
+        for (var usize i = 16; i < 64; i++) {
+            let s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ w[i - 15] >> 3;
+            let s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ w[i - 2] >> 10;
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        var v = self->h;
+        for (var usize i = 0; i < 64; i++) {
+            let s1 = rotr(v[4], 6) ^ rotr(v[4], 11) ^ rotr(v[4], 25);
+            let ch = v[4] & v[5] ^ ~v[4] & v[6];
+            let t1 = v[7] + s1 + ch + K[i] + w[i];
+            let s0 = rotr(v[0], 2) ^ rotr(v[0], 13) ^ rotr(v[0], 22);
+            let maj = v[0] & v[1] ^ v[0] & v[2] ^ v[1] & v[2];
+            for (var usize k = 7; k > 0; k--) v[k] = v[k - 1];
+            v[4] += t1;
+            v[0] = t1 + s0 + maj;
+        }
+        for (var usize i = 0; i < 8; i++) self->h[i] += v[i];
+        self->used = 0;
+    }
+    fn add(@mut @borrowed Self* self, @borrowed array<u8> data) {
+        for (let b in data) {
+            self->block[self->used++] = b;
+            if (self->used == 64) self->round();
+        }
+        self->total += (u64)data.length;
+    }
+    fn finish(@mut @borrowed Self* self) -> u8[32] {
+        let bits = self->total * 8;
+        self->add(&[0x80]);
+        while (self->used != 56) self->add(&[0]);
+        for (var u32 i = 0; i < 8; i++) self->add(&[(u8)(bits >> (56 - i * 8) & 0xff)]);
+        var u8[32] out;
+        for (var usize i = 0; i < 32; i++)
+            out[i] = (u8)(self->h[i / 4] >> (24 - (u32)(i % 4) * 8) & 0xff);
+        return out;
+    }
+}
+
+fn hex(@borrowed array<u8> data) { for (let b in data) printf("%02x", b); printf("\n"); }
+
+comptime fn crc_table() -> u32[256] {
+    var u32[256] t;
+    for (var u32 i = 0; i < 256; i++) {
+        var c = i;
+        for (var i32 k = 0; k < 8; k++) { if (c & 1) c = 0xEDB88320 ^ c >> 1; else c >>= 1; }
+        t[i] = c;
+    }
+    return t;
+}
+comptime u32[256] CRC = crc_table();
+fn crc32(@borrowed array<u8> data) -> u32 {
+    var c = 0xFFFFFFFF_u32;
+    for (let b in data) c = CRC[(c ^ (u32)b) & 0xff] ^ c >> 8;
+    return ~c;
+}
+
+comptime string DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+fn base64(@borrowed array<u8> data) -> Result<Vec<u8>, MemError> {
+    var out = Vec<u8>::new();
+    defer_on_err drop(out);
+    for (var usize i = 0; i < data.length; i += 3) {
+        var u32 bits = 0;
+        for (var usize k = 0; k < 3; k++) {
+            bits <<= 8;
+            if (i + k < data.length) bits |= (u32)data[i + k];
+        }
+        for (var usize k = 0; k < 4; k++) {
+            if (i + k > data.length) out.push('=')?;
+            else out.push(DIGITS[bits >> (18 - 6 * (u32)k) & 63])?;
+        }
+    }
+    return Ok(out);
+}
+fn unbase64(@borrowed array<u8> text) -> Result<Vec<u8>, MemError> {
+    var out = Vec<u8>::new();
+    defer_on_err drop(out);
+    var u32 bits = 0;
+    var have = 0;
+    for (let c in text) {
+        let u32 v = match c {
+            'A'..'Z' => (u32)(c - 'A'),
+            'a'..'z' => (u32)(c - 'a') + 26,
+            '0'..'9' => (u32)(c - '0') + 52,
+            '+' => 62,
+            '/' => 63,
+            _ => break,
+        };
+        bits = bits << 6 | v;
+        have += 6;
+        if (have >= 8) { have -= 8; out.push((u8)(bits >> (u32)have & 0xff))?; }
+    }
+    return Ok(out);
+}
+
+// Huffman coding.
+struct Node { u32 weight; i32 left; i32 right; }
+struct Code { u32 bits; u32 length; }
+struct Huffman { Vec<Node> nodes; Code[256] codes; }
+
+impl Huffman {
+    fn build(@borrowed array<u8> data) -> Result<Huffman, MemError> {
+        var h = Huffman { .nodes = Vec::new(), .codes = [Code { .bits = 0, .length = 0 }] };
+        defer_on_err drop(h);
+        for (var i32 i = 0; i < 256; i++)
+            h.nodes.push(Node { .weight = 0, .left = -1, .right = -1 })?;
+        for (let b in data) h.nodes[b].weight++;
+        var i32[256] live;
+        var n: usize = 0;
+        for (var usize i = 0; i < 256; i++) { if (h.nodes[i].weight > 0) live[n++] = (i32)i; }
+        while (n > 1) {
+            let a = lightest(&h.nodes, &mut live[0..n]);
+            n--;
+            let b = lightest(&h.nodes, &mut live[0..n]);
+            live[n - 1] = (i32)h.nodes.len();
+            h.nodes.push(Node {
+                .weight = h.nodes[a].weight + h.nodes[b].weight,
+                .left = a,
+                .right = b,
+            })?;
+        }
+        h.assign(live[0], 0, 0);
+        return Ok(h);
+    }
+    fn assign(@mut @borrowed Self* self, i32 at, u32 bits, u32 length) {
+        let n = self->nodes[at];
+        if (n.left < 0) { self->codes[at] = Code { .bits = bits, .length = length }; return; }
+        self->assign(n.left, bits << 1, length + 1);
+        self->assign(n.right, bits << 1 | 1, length + 1);
+    }
+    fn encode(@borrowed Self* self, @borrowed array<u8> data) -> Result<Vec<u8>, MemError> {
+        var out = Vec<u8>::new();
+        defer_on_err drop(out);
+        var u32 fill = 0;
+        for (let b in data) {
+            let c = self->codes[b];
+            for (var u32 i = c.length; i > 0; i--) {
+                if (fill % 8 == 0) out.push(0)?;
+                let last = out.len() - 1;
+                out[last] |= (u8)(c.bits >> (i - 1) & 1) << (7 - fill % 8);
+                fill++;
+            }
+        }
+        return Ok(out);
+    }
+    fn decode(
+        @borrowed Self* self,
+        @borrowed array<u8> bits,
+        usize count,
+    ) -> Result<Vec<u8>, MemError> {
+        var out = Vec<u8>::new();
+        defer_on_err drop(out);
+        let root = self->nodes.len() - 1;
+        var usize pos = 0;
+        while (out.len() < count) {
+            var at = root;
+            while (self->nodes[at].left >= 0) {
+                let bit = bits[pos / 8] >> (7 - (u32)(pos % 8)) & 1;
+                at = (usize)match bit { 0 => self->nodes[at].left, _ => self->nodes[at].right };
+                pos++;
+            }
+            out.push((u8)at)?;
+        }
+        return Ok(out);
+    }
+}
+// Takes out the lightest one and moves the last one to its place.
+fn lightest(@borrowed Vec<Node>* nodes, @mut @borrowed array<i32> live) -> i32 {
+    var usize best = 0;
+    for (var usize i = 1; i < live.length; i++) {
+        if ((*nodes)[live[i]].weight < (*nodes)[live[best]].weight) best = i;
+    }
+    let found = live[best];
+    live[best] = live[live.length - 1];
+    return found;
+}
+
+fn work() -> Result<(), MemError> {
+    for (let s in ["", "abc", "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"]) {
+        var sha = Sha256::new();
+        sha.add(s);
+        let sum = sha.finish();
+        hex(&sum);
+    }
+    var sha = Sha256::new();
+    for (var i32 i = 0; i < 10000; i++)
+        sha.add(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        );
+    let sum = sha.finish();
+    hex(&sum);
+    printf("%08x %08x\n", crc32("123456789"), crc32("The quick brown fox jumps over the lazy dog"));
+    for (let s in ["", "f", "fo", "foo", "foob", "fooba", "foobar"]) {
+        let e = base64(s)?;
+        defer drop(e);
+        let d = unbase64(e.as_slice())?;
+        defer drop(d);
+        printf("[%s]%zu;", e.as_slice(), d.len());
+    }
+    printf("\n");
+    let text = "she sells sea shells by the sea shore, the shells she sells are sea shells for sure";
+    let h = Huffman::build(text)?;
+    defer drop(h);
+    let small = h.encode(text)?;
+    defer drop(small);
+    let back = h.decode(small.as_slice(), text.length)?;
+    defer drop(back);
+    printf("%zu -> %zu: %s\n", text.length, small.len(), back.as_slice());
+    return Ok(());
+}
+fn main() { work().unwrap(); }

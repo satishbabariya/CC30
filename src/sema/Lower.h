@@ -140,7 +140,8 @@ private:
   void finishClosure();
   void ownCaptures();
   bool release(const Place &p, Type *t, Loc l, int depth = 0);
-  bool canRelease(Type *t, int depth = 0);
+  bool canRelease(Type *t);
+  bool canRelease(Type *t, std::set<Type *> &seen, int depth);
   bool findDrop(Type *t, FnRef &m);
   void dropArray(Val items, Loc l);
   void privateField(Type *t, size_t field, Loc l);
@@ -244,6 +245,7 @@ private:
   int unsafe_ = 0;
   const Expr *letInit_ = nullptr; // initializer of the 'let' being lowered
   bool inDefer_ = false, comptime_ = false;
+  size_t deferScopes_ = 0; // scopes around the deferred statement being run
   bool returned_ = false; // a 'return' with a value was seen
   mir::Overflow overflow_ = mir::Overflow::Trap;
   // Set while lowering the body of a closure.

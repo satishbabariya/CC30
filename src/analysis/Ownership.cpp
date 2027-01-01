@@ -535,8 +535,7 @@ private:
       return;
     auto from = origin_.find(a.place.local);
     Path shown = from == origin_.end() ? Path{a.place.local} : from->second;
-    size_t base = from == origin_.end() ? 1 : q.size() - 1;
-    shown.insert(shown.end(), bad.begin() + base, bad.end());
+    shown.insert(shown.end(), bad.begin() + 1, bad.end());
     if (auto *e = error(l, "E0422", "this frees memory while " + name(unpath(shown)) + " may still own a value"))
       e->help("move that value out and release it first");
   }
