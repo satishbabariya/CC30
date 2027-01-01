@@ -6,7 +6,6 @@
 #include "llvm/IR/Verifier.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
-#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_ostream.h"
@@ -161,11 +160,10 @@ private:
         if (!f.isDeclaration())
           f.addFnAttr(O.sanitize == CodeGenOptions::Address ? llvm::Attribute::SanitizeAddress : llvm::Attribute::SanitizeThread);
     if (O.sanitize == CodeGenOptions::Address) {
+      llvm::AddressSanitizerOptions options;
       // Apple's runtime has the same interface, but its version check has another name.
-      if (llvm::Triple(M.getTargetTriple()).isOSDarwin())
-        if (auto *check = llvm::cl::getRegisteredOptions().lookup("asan-guard-against-version-mismatch"))
-          static_cast<llvm::cl::opt<bool> *>(check)->setValue(false);
-      mpm.addPass(llvm::AddressSanitizerPass({}));
+      options.InsertVersionCheck = !llvm::Triple(M.getTargetTriple()).isOSDarwin();
+      mpm.addPass(llvm::AddressSanitizerPass(options));
     } else if (O.sanitize == CodeGenOptions::Thread) {
       mpm.addPass(llvm::ModuleThreadSanitizerPass());
       mpm.addPass(llvm::createModuleToFunctionPassAdaptor(llvm::ThreadSanitizerPass()));

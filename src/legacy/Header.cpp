@@ -114,7 +114,7 @@ CType wrap(CType::Kind k, CType of, uint64_t n = 0) {
 
 class Translator {
 public:
-  Translator(Header &h) : H(h) {}
+  Translator(Header &h, bool apple) : H(h), apple_(apple) {}
 
   void unit(const json::Object &tu) {
     each(tu, [&](const json::Object &d) { first(d); });
@@ -651,13 +651,16 @@ private:
     H.source += (link == safe(name) ? "" : "@link_name(\"" + link + "\") ") + "export extern fn " + safe(name) + "(" + params + ")" +
                 (*r == "void" ? "" : " -> " + *r) + ";\n";
   }
-  static std::string symbol(const json::Object &d, const std::string &name) {
+  // What the linker calls it, as LLVM wants to hear it.
+  std::string symbol(const json::Object &d, const std::string &name) const {
     std::string s = str(d, "mangledName");
-#if defined(__APPLE__)
-    if (!s.empty() && s[0] == '_')
-      s.erase(0, 1);
-#endif
-    return s.empty() ? name : s;
+    if (s.empty())
+      return name;
+    if (!apple_)
+      return s;
+    // Apple's linker has '_' before every name of C, which LLVM adds itself,
+    // unless there is a '\1'. Names given with __asm__ can be without.
+    return s[0] == '_' ? s.substr(1) : '\1' + s;
   }
 
   void variable(const std::string &name, const json::Object &d) {
@@ -714,6 +717,7 @@ private:
   }
 
   Header &H;
+  bool apple_; // is it for one of their systems?
   std::vector<Rec> records_;
   std::map<std::string, int> ids_, tags_;
   std::map<std::string, std::string> typedefs_;
@@ -836,7 +840,7 @@ Header readHeader(const std::string &name, const std::vector<std::string> &dirs,
     return h;
   auto builtin = macros(false);
 
-  Translator t(h);
+  Translator t(h, builtin.count("__APPLE__"));
   std::ofstream src(c);
   src << "#include \"" << name << "\"\n#line 1 \"" << kProbe << "\"\n";
   std::vector<std::pair<std::string, std::string>> strings, reals;
