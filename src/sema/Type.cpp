@@ -85,10 +85,26 @@ Type *TypeCtx::array(Type *elem, uint64_t n) {
   t.count = n;
   return intern(std::move(t));
 }
+Type *TypeCtx::array(Type *elem, Type *length) {
+  length = shallow(length);
+  if (length->k != TK::Infer)
+    return length->k == TK::Number ? array(elem, length->count) : error;
+  Type t;
+  t.k = TK::Array;
+  t.elem = elem;
+  t.args = {length};
+  return intern(std::move(t));
+}
 Type *TypeCtx::unsized(Type *elem) {
   Type t;
   t.k = TK::Unsized;
   t.elem = elem;
+  return intern(std::move(t));
+}
+Type *TypeCtx::number(uint64_t n) {
+  Type t;
+  t.k = TK::Number;
+  t.count = n;
   return intern(std::move(t));
 }
 Type *TypeCtx::fn(std::vector<Type *> params, Type *ret) {
@@ -137,9 +153,11 @@ Type *TypeCtx::complete(Type *t) {
   return t;
 }
 
-Type *TypeCtx::shallow(Type *t) const {
+Type *TypeCtx::shallow(Type *t) {
   while (t->k == TK::Infer && t->bound)
     t = t->bound;
+  if (t->k == TK::Array && !t->args.empty() && shallow(t->args[0])->k != TK::Infer)
+    return array(t->elem, t->args[0]);
   return t;
 }
 
@@ -147,6 +165,8 @@ Type *TypeCtx::resolve(Type *t) {
   t = shallow(t);
   if (!t->elem && t->args.empty())
     return t;
+  if (t->k == TK::Array && !t->args.empty())
+    return array(resolve(t->elem), t->args[0]);
   Type *elem = t->elem ? resolve(t->elem) : nullptr;
   std::vector<Type *> args;
   bool same = elem == t->elem;
@@ -218,6 +238,10 @@ bool TypeCtx::unify1(Type *a, Type *b) {
   }
   if (a->k == TK::Error || b->k == TK::Error)
     return true;
+  if (a->k == TK::Array && b->k == TK::Array && a->args.size() + b->args.size() > 0) {
+    auto length = [&](Type *t) { return t->args.empty() ? number(t->count) : t->args[0]; };
+    return unify1(length(a), length(b)) && unify1(a->elem, b->elem);
+  }
   if (a->k != b->k || a->decl != b->decl || a->own != b->own || a->mut != b->mut || a->nullable != b->nullable ||
       a->count != b->count || a->bits != b->bits || a->isSigned != b->isSigned || a->isSize != b->isSize ||
       a->args.size() != b->args.size() || !a->elem != !b->elem)
@@ -311,6 +335,8 @@ static void collect(TypeCtx &c, Type *t, bool borrows, std::set<Type *> &seen, s
       if (pointees && t->own == Own::Borrowed)
         pointees->insert(c.strip(t->elem));
       collect(c, t->elem, borrows, seen, pointees);
+    } else if (t->own == Own::Raw) {
+      collect(c, t->elem, borrows, seen, pointees);
     }
     return;
   }
@@ -319,20 +345,30 @@ static void collect(TypeCtx &c, Type *t, bool borrows, std::set<Type *> &seen, s
   if (!t->isNominal())
     return;
   c.complete(t);
+  for (auto *a : t->args) // may be stored in raw memory, as in a HashMap
+    collect(c, a, borrows, seen, pointees);
   for (auto &f : t->fields)
     collect(c, f.type, borrows, seen, pointees);
   for (auto &v : t->variants)
     for (auto *p : v.payload)
       collect(c, p, borrows, seen, pointees);
 }
-bool TypeCtx::canPointInto(Type *to, Type *from) {
+bool TypeCtx::canPointInto(Type *to, Type *from, bool through, bool other) {
   std::set<Type *> seen, pointees, inside;
   collect(*this, to, true, seen, &pointees);
-  collect(*this, from, false, inside, nullptr);
-  auto any = [](Type *t) { return t->k == TK::Infer || t->k == TK::Dynamic; }; // may be or contain anything
-  if (!pointees.empty() && std::any_of(inside.begin(), inside.end(), any))
+  collect(*this, from, through, inside, nullptr);
+  if (other && std::any_of(seen.begin(), seen.end(), [](Type *t) { return t->k == TK::Closure; }))
+    return true; // the closure may have captured anything
+  auto plain = [&](Type *t) { t = strip(t); return t->k == TK::Int || t->k == TK::Void; };
+  auto any = [&](Type *t) { // may be or contain anything
+    return t->k == TK::Infer || t->k == TK::Dynamic || (other && (t->k == TK::Closure || t->k == TK::Void || t->k == TK::RawUnion)) || t->k == TK::Error ||
+           (t->isPtrLike() && t->own == Own::Raw && plain(t->elem)); // as in an Arena
+  };
+  if (pointees.empty())
+    return false;
+  if (std::any_of(inside.begin(), inside.end(), any))
     return true;
-  return std::any_of(pointees.begin(), pointees.end(), [&](Type *t) { return inside.count(t) || any(t); });
+  return std::any_of(pointees.begin(), pointees.end(), [&](Type *t) { return inside.count(t) || any(t) || (t->k == TK::Int && t->bits == 8 && inside.count(string)); });
 }
 bool TypeCtx::zeroValid(Type *t) {
   t = strip(t);
@@ -464,14 +500,25 @@ std::string TypeCtx::str(Type *t) {
     return q + e + "*" + (t->nullable && t->own != Own::Raw ? "?" : "");
   }
   case TK::Slice: return q + "array<" + str(t->elem) + ">";
-  case TK::Array: return str(t->elem) + "[" + std::to_string(t->count) + "]";
+  case TK::Array: return str(t->elem) + "[" + (t->args.empty() ? std::to_string(t->count) : str(t->args[0])) + "]";
   case TK::Unsized: return str(t->elem) + "[]";
   case TK::Fn: return "fn(" + list(t->args) + ") -> " + str(t->elem);
   case TK::Closure: {
     static const char *const kind[] = {"", "@mut ", "@owned ", "@move "};
     return kind[(int)t->closure()] + ("closure(" + list(t->args) + ") -> ") + str(t->elem);
   }
-  default: return t->decl->name + (t->args.empty() ? "" : "<" + list(t->args) + ">");
+  case TK::Number: return std::to_string(t->count);
+  default: {
+    std::vector<Type *> as = t->args; // without those that are what they would be anyway
+    while (!as.empty()) {
+      auto &def = t->decl->generics[as.size() - 1].def;
+      Type *last = shallow(as.back());
+      if (!def || def->kind != TypeExpr::Path || !last->decl || !last->args.empty() || def->path.back() != last->decl->name)
+        break;
+      as.pop_back();
+    }
+    return t->decl->name + (as.empty() ? "" : "<" + list(as) + ">");
+  }
   }
 }
 

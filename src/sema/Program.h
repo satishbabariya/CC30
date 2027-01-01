@@ -31,7 +31,9 @@ struct TypeScope {
   Module *mod;
   const GenericEnv *env = nullptr;
   PtrDefault def = PtrDefault::Raw;
-  bool inferArgs = false; // missing generic arguments become inference variables
+  bool inferArgs = false; // if there are no generic arguments, they become inference variables
+  bool inferRest = false; // so do those at the end that were left out, instead of taking their defaults
+  bool numbers = false;   // `comptime usize N` may stand here
 };
 
 // A function together with (possibly still inferred) generic arguments.
@@ -89,6 +91,8 @@ public:
   bool checkComplete(Type *t, Loc l);
   Type *resolveType(const TypeExpr &t, const TypeScope &s);
   Type *nominalType(Decl *d, Module *m, const std::vector<TypeExprP> &args, const TypeScope &s, Loc loc);
+  bool rightKind(const GenericParam &g, Type *t, Loc l); // a number for a number, or a type for a type?
+  void settle(Type *t); // generic arguments inside t that nothing decided take their defaults
   Signature signature(const FnRef &f);
   FnRef genericRef(Decl *d, Module *m); // fresh inference variables for each parameter
   bool findMethod(Type *recv, const std::string &name, FnRef &out);
@@ -133,6 +137,8 @@ private:
   int completing_ = 0;
   std::map<std::string, Decl *> exports_; // by symbol name
   bool containsByValue(Type *in, Type *what, std::set<Type *> &seen);
+  bool waits(const Expr &e, const GenericEnv &env); // does it need a generic number that is not known yet?
+  Type *defaultArg(Decl *d, Module *m, const std::vector<Type *> &before, size_t i);
   void checkImpl(Module *m, Decl *d);
   void checkDynamic(Decl *d);
   void checkDecl(Module *m, Decl *d);

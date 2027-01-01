@@ -350,6 +350,30 @@ fn create_map<K: Hashable + Comparable, V>(usize capacity) -> Result<@owned Map<
 * Constrained generics are checked at compile time
 * Unconstrained generics accept any type (existing behavior)
 
+### 11.3 Numbers
+
+A generic parameter can stand for a number that is known at compile time:
+
+```c
+struct Ring<T, comptime usize N> { T[N] items; usize next; }
+
+fn length<T, comptime usize N>(@borrowed T[N]* a) -> usize { return N; }
+```
+
+* The type of such a parameter is `usize`
+* An argument is a literal or the name of a constant: `Ring<i32, 8>`, `Ring<u8, SIZE>`
+* `Ring<i32, 8>` and `Ring<i32, 9>` are different types
+* The length of an array is inferred where it is the parameter itself. A length
+  such as `T[N + 1]` is computed once `N` is known from something else
+
+### 11.4 Defaults
+
+The last parameters of a type can have defaults, which may use the ones before
+them: `struct Vec<T, A: Allocator = Heap>`. Where a type is written in a
+declaration, `Vec<i32>` means `Vec<i32, Heap>`. In an expression the arguments
+that are left out are inferred, and take their default if nothing decides them.
+Functions have no defaults, because their arguments are always inferred.
+
 ---
 
 ## 12. Const & Immutability

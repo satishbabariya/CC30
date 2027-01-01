@@ -436,8 +436,6 @@ bool Lowerer::checkAllocation(const Inst &s) {
   unsigned before = d.errors();
   Type *t = c.env.types.at(0).second;
   checkStorage(t, s.loc);
-  if (tc.layout(t).align > 16)
-    d.error(s.loc, "E0100", "allocating types aligned to more than 16 bytes is not implemented yet (RFC-0009)");
   if (!vec && c.decl->name == "alloc" && !tc.zeroValid(t))
     d.error(s.loc, "E0354", "alloc() returns zeroed memory, which is not a valid " + tc.str(t))
         .help("make pointers inside it nullable with '*?', or give its enums a variant with value 0");
@@ -471,6 +469,8 @@ void Lowerer::finalize() {
     if (t)
       t = tc.resolve(t);
   };
+  for (auto &l : B.locals)
+    P.settle(l.ty);
   for (auto &l : B.locals) {
     fix(l.ty);
     if (tc.hasInfer(l.ty) && !bad) {

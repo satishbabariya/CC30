@@ -549,6 +549,11 @@ private:
       Place at = i.dest;
       for (size_t k = 1; k < o->size(); k++)
         at.proj.push_back({(Proj::Kind)(((*o)[k] >> 24) - 1), (*o)[k] & 0xFFFFFF});
+      for (size_t k = 0; k < at.proj.size(); k++) // the insides of a Vec are not the user's business
+        if (Type *t = tc.strip(placeType(tc, B, at, k)); at.proj[k].k == Proj::Field && t->mod && t->mod->isPrelude) {
+          at.proj.resize(k);
+          break;
+        }
       DiagRecord *e = nullptr;
       if (v.name.empty())
         e = error(v.loc, "E0422", "this expression returns ownership of a value that is never released");

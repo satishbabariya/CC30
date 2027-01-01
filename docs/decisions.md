@@ -162,6 +162,24 @@ to the language, so the RFC in question should be amended once it is confirmed.
   (RFC-0020 §5.4), so the key given to `get` is free again after the call.
 - Methods of library types that are not exported cannot be called.
 
+## Allocators (RFC-0009 §4.2, RFC-0003 §11.3 and §11.4)
+
+- RFC-0009 wanted allocators to return `@owned T*`. Such a pointer could be given
+  to `free`, which would be wrong for any other allocator, and `T` would have to
+  be valid when zeroed. So `Allocator` works with raw memory and is `unsafe`.
+- Containers name their allocator in their type, as in Rust, instead of calling
+  it through a pointer. `Vec<T>` costs nothing extra for it.
+- RFC-0009 §11 asks for containers with a capacity set at compile time. That
+  needed numbers as generic arguments and defaults, which RFC-0003 now has.
+- `String` always uses the heap. Text in an arena can be built in a
+  `Vec<u8, @borrowed Arena*>`.
+- `make<4>()` and `f(i < 4, j > (k))` start alike. A list whose last argument is
+  a number and that is followed by `(` is a list of generic arguments.
+- A call may store an argument behind another one only if the types allow it:
+  after `v.extend(&xs)` a `Vec<i32, @borrowed Arena*>` cannot hold a borrow of
+  `xs`. An `Arena` and raw memory can contain any type.
+- `&[1, 2]` takes its element type from where it is used, as `[1, 2]` does.
+
 ## Debug information (RFC-0021 §6.2)
 
 - `-g` adds DWARF, at every optimization level. Without it there is none, and
@@ -199,8 +217,6 @@ name for library parts.
 
 - opaque structs outside of C headers, conditional imports, `.c30i`
   interface files (RFC-0006, RFC-0010)
-- the `Allocator` protocol, so containers always use the system heap, and
-  containers with a fixed capacity (RFC-0009)
 - `c30.toml`, incremental builds, `fmt`, `doc`, cross compilation, sanitizers
   (RFC-0021)
 

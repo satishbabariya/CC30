@@ -240,7 +240,7 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
       std::vector<Type *> own;
       for (size_t i = r.fn.impl->generics.size(); i < r.fn.env.types.size(); i++)
         own.push_back(r.fn.env.types[i].second);
-      explicitArgs(own, seg.args, seg.name, e.loc);
+      explicitArgs(own, seg.args, *r.fn.decl, e.loc);
       if (!quiet && r.fn.impl->kind == Decl::Impl && r.fn.impl->protocol.empty() && !r.fn.decl->exported && r.fn.mod != mod)
         d.error(e.loc, "E0602", "method '" + seg.name + "' is private to module '" + r.fn.mod->name + "'")
             .help("mark it 'export' to use it from other modules");
@@ -282,6 +282,12 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
   Module *owner = mod;
   Decl *decl = nullptr;
   Type *t = first == "Self" && env.self ? env.self : env.findType(first);
+  if (t && path.size() == 1 && tc.shallow(t)->k == TK::Number) {
+    r.k = PathRes::Const;
+    r.value = Value::integer(tc.shallow(t)->count);
+    r.type = tc.usize;
+    return r;
+  }
   if (!t)
     t = tc.prim(first);
   if (!t && path.size() > 1) {
@@ -325,7 +331,7 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
   if (decl) {
     switch (decl->kind) {
     case Decl::Struct: case Decl::Enum: case Decl::Union: case Decl::RawUnion: case Decl::Alias:
-      t = P.nominalType(decl, owner, path[at].args, {mod, &env, PtrDefault::Required, true}, e.loc);
+      t = P.nominalType(decl, owner, path[at].args, {mod, &env, PtrDefault::Required, true, true}, e.loc);
       break;
     case Decl::Fn: {
       r.k = PathRes::Fn;
@@ -333,7 +339,7 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
       std::vector<Type *> own;
       for (auto &g : r.fn.env.types)
         own.push_back(g.second);
-      explicitArgs(own, path[at].args, decl->name, e.loc);
+      explicitArgs(own, path[at].args, *decl, e.loc);
       break;
     }
     case Decl::Const: {
@@ -623,16 +629,20 @@ Lowerer::PlaceV Lowerer::indexPlace(const Expr &e, bool forWrite) {
 }
 
 // Gives the generic parameters `to` the types written in `name<args>`.
-void Lowerer::explicitArgs(const std::vector<Type *> &to, const std::vector<TypeExprP> &args, const std::string &name, Loc l) {
+void Lowerer::explicitArgs(const std::vector<Type *> &to, const std::vector<TypeExprP> &args, const Decl &of, Loc l) {
   if (args.empty())
     return;
   if (args.size() != to.size()) {
-    d.error(l, "E0310", "'" + name + "' takes " + std::to_string(to.size()) + " generic arguments, but " +
+    d.error(l, "E0310", "'" + of.name + "' takes " + std::to_string(to.size()) + " generic arguments, but " +
                             std::to_string(args.size()) + " given");
     return;
   }
   for (size_t i = 0; i < args.size(); i++) {
-    Type *t = typeOf(*args[i], PtrDefault::Required, true);
+    TypeScope in{mod, &env, PtrDefault::Required, true};
+    in.numbers = true;
+    Type *t = P.resolveType(*args[i], in);
+    if (!P.rightKind(of.generics[i], tc.shallow(t), args[i]->loc))
+      t = tc.error;
     if (!tc.unify(to[i], t))
       mismatch(to[i], t, args[i]->loc, nullptr);
   }
@@ -921,7 +931,16 @@ Lowerer::Val Lowerer::refExpr(const Expr &e, Type *want) {
       return errorVal();
     }
   }
-  PlaceV p = place(*e.a, e.flag);
+  PlaceV p;
+  Type *to = want ? tc.strip(want) : nullptr, *elem = to && to->isPtrLike() ? tc.shallow(to->elem) : nullptr;
+  if (e.a->kind == Expr::ArrayLit && elem && elem->k != TK::Infer && !e.a->args.empty()) { // `&[1, 2]` as an array<u8>
+    Val v = expr(*e.a, to->k == TK::Slice ? tc.array(elem, e.a->args.size()) : elem);
+    p.p = toPlace(v, e.loc);
+    p.ty = tc.shallow(v.ty);
+    p.temp = true;
+  } else {
+    p = place(*e.a, e.flag);
+  }
   if (tc.shallow(p.ty)->k == TK::Error || (e.flag && !checkWritable(p, e.loc, true)))
     return errorVal();
   // In unsafe code `T* p = &x` makes a raw pointer that may write.
@@ -1306,7 +1325,7 @@ Lowerer::Val Lowerer::cast(const Expr &e) {
 Lowerer::Val Lowerer::structLit(const Expr &e, Type *want) {
   Type *t = want ? tc.shallow(want) : nullptr;
   if (e.type) {
-    Type *named = typeOf(*e.type, PtrDefault::Raw, true);
+    Type *named = P.resolveType(*e.type, {mod, &env, PtrDefault::Raw, true, true});
     if (named->k == TK::Error)
       return errorVal();
     if (!(t && t->decl == named->decl && tc.unify(named, t)))
@@ -1410,7 +1429,7 @@ Lowerer::Val Lowerer::arrayLit(const Expr &e, Type *want) {
   if (bad)
     return errorVal();
   uint64_t n = r.ops.size();
-  if (w && w->k == TK::Array && n == 1 && w->count != 1) { // `u8[256] b = [0]` fills (RFC-0019 §5.1)
+  if (w && w->k == TK::Array && n == 1 && w->args.empty() && w->count != 1) { // `u8[256] b = [0]` fills (RFC-0019 §5.1)
     if (!tc.isCopy(elem)) {
       d.error(e.loc, "E0340", "only copyable values can fill an array");
       return errorVal();
@@ -1580,7 +1599,7 @@ Lowerer::Val Lowerer::call(const Expr &e, Type *want) {
       std::vector<Type *> own;
       for (size_t i = m.impl->generics.size(); i < m.env.types.size(); i++)
         own.push_back(m.env.types[i].second);
-      explicitArgs(own, f.path[0].args, f.op, f.loc);
+      explicitArgs(own, f.path[0].args, *m.decl, f.loc);
     }
     return finishCall(m, e, &obj, want);
   }
@@ -1963,6 +1982,19 @@ Lowerer::Val Lowerer::finishCall(FnRef f, const Expr &e, const PlaceV *self, Typ
   }
   if (bad)
     return errorVal();
+  if (std::any_of(dc.generics.begin(), dc.generics.end(), [](auto &g) { return g.isNumber; }) ||
+      (f.impl && std::any_of(f.impl->generics.begin(), f.impl->generics.end(), [](auto &g) { return g.isNumber; }))) {
+    Signature now = P.signature(f); // lengths such as `N + 1` can be computed now
+    for (size_t n = 0; n < now.params.size(); n++)
+      if (!tc.unify(now.params[n], sig.params[n])) {
+        mismatch(now.params[n], sig.params[n], n < first ? e.loc : e.args[n - first].value->loc, "argument");
+        return errorVal();
+      }
+    if (!tc.unify(now.ret, sig.ret)) {
+      mismatch(sig.ret, now.ret, e.loc, "result");
+      return errorVal();
+    }
+  }
   i.callee.decl = f.decl;
   i.callee.mod = f.mod;
   i.callee.impl = f.impl;

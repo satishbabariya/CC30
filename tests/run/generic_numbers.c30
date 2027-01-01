@@ -1,0 +1,52 @@
+//! out: 8 3 5 16
+//! out: 7 2
+//! out: 12 11
+//! out: 3 5 1
+//! out: 7
+//! out: 9 4
+//! out: 32
+//! out: 4
+//! out: 5 3
+//! out: 1
+// Numbers as generic arguments, and defaults (RFC-0015).
+const usize CAP = 3;
+struct Buf<T, comptime usize N> { T[N] items; usize n; }
+struct Def<T, A = i32, comptime usize N = 2> { T a; A b; u8[N] c; }
+impl<T: Copy, comptime usize N> Buf<T, N> {
+    fn of(T fill) -> Buf<T, N> { return Buf<T, N> { .items = [fill], .n = N }; }
+    fn cap(@borrowed Self* self) -> usize { return N * 2; }
+    fn first(@borrowed Self* self) -> T { return self->items[N - 1]; }
+}
+fn size<T, comptime usize N>(@borrowed Buf<T, N>* b) -> usize { return N; }
+fn main() {
+    let b = Buf<i32, 4>::of(7);
+    let c = Buf<i8, CAP>::of(2);
+    let Buf<u8, 5> d = Buf::of(1);
+    printf("%zu %zu %zu %zu\n", b.cap(), size(&c), size(&d), sizeof(Buf<i8, CAP>));
+    printf("%d %d\n", b.first(), c.first());
+    Def<i8> x = Def { .a = 1, .b = 2, .c = [0] };
+    let y = Def<i8, u8, 9> { .a = 1, .b = 2, .c = [0] };
+    printf("%zu %zu\n", sizeof(Def<i8>), sizeof(Def<i8, u8, 9>));
+    lengths();
+}
+
+// Lengths that are inferred, or computed from ones that are.
+struct Row<T, comptime usize N> { T[N] items; }
+fn length<T, comptime usize N>(@borrowed T[N]* a) -> usize { return N; }
+fn twice<T: Copy, comptime usize N>(T[N] a, T[N + 1] b) -> usize { return N * 2 + b.length; }
+fn make<comptime usize N>() -> u8[N] { return [0]; }
+fn both<T: Copy, comptime usize A, comptime usize B>(T[A] a, T[B] b) -> T { return a[A - 1] + b[B - 1]; }
+fn lengths() {
+    let i32[5] x = [0];
+    printf("%zu %zu %zu\n", length(&[1, 2, 3]), length(&x), length(&["a"]));
+    printf("%zu\n", twice([1, 2], [1, 2, 3]));
+    let u8[9] m = make();
+    printf("%zu %zu\n", m.length, make<4>().length);
+    printf("%d\n", both([1, 2], [1, 2, 30]));
+    let b = Row { .items = [1, 2, 3, 4] };
+    printf("%zu\n", b.items.length);
+    rest();
+}
+fn pad<comptime usize N>(u8[N] a) -> u8[N + 2] { var u8[N + 2] r = [0]; for (var usize i = 0; i < N; i++) r[i] = a[i]; return r; }
+fn rest() { let p = pad([1_u8, 2, 3]); printf("%zu %d\n", p.length, p[2] + p[4]); let i = 1; let j = 2; both2(i < 4, j > (i)); }
+fn both2(bool a, bool b) { printf("%d\n", (i32)(a && b)); }
