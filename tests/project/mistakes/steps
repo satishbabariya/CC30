@@ -8,7 +8,7 @@ error: project.c30.toml:3: 'name' is set twice
 error: project.c30.toml:2: this string does not end
 error: project.c30.toml:3: a version has three numbers, such as "1.0.0"
 error: project.c30.toml:4: unknown key 'speed' in [build]
-error: project.c30.toml:4: 'http' needs a path, because there is no package registry yet
+error: project.c30.toml:4: 'http' needs a 'path' or 'git', because there is no package registry
 error: project.c30.toml:4: cannot use 'wrong': cannot read 'missing/project.c30.toml'
 error: project.c30.toml:4: the project in 'wrong' is called 'wrong'
 error: project.c30.toml:4: 'wrong' has version 1.0.0, but "2.0.0" is needed

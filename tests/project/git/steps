@@ -1,0 +1,75 @@
+$ cd shapes && sh ../commit one v1.0.0
+$ cd app && c30c build --locked
+error: project.c30.toml:5: 'shapes' is not in project.c30.lock as it is here, and --locked does not let it change
+$ cd app && c30c run && c30c build && cat project.c30.lock && ls .c30cache/git
+fetching shapes from ../shapes
+4
+# Made by c30c: the commits that the dependencies in project.c30.toml stand for.
+# Keep it under version control. 'c30c update' looks for newer ones.
+
+[shapes]
+git = "../shapes"
+tag = "v1.0.0"
+commit = "2f8b77949203f92944a8b915de66d40c24b3bd2c"
+shapes-2f8b77949203f92944a8b915de66d40c24b3bd2c
+$ cd shapes && sed -i 's/return 3/return 5/' extra/src/extra.c30 && sh ../commit two v1.1.0
+$ cd app && c30c update && c30c run --locked
+fetching shapes from ../shapes
+4
+$ cd app && sed -i 's/tag = "v1.0.0"/branch = "main"/' project.c30.toml && c30c run --locked; c30c run && c30c build --locked
+error: project.c30.toml:5: 'shapes' is not in project.c30.lock as it is here, and --locked does not let it change
+fetching shapes from ../shapes
+6
+$ cd shapes && sed -i 's/return 5/return 7/' extra/src/extra.c30 && sh ../commit three
+$ cd app && c30c run && c30c update shapes && c30c run && c30c update; c30c update other
+6
+fetching shapes from ../shapes
+shapes: b75ec6827f49 -> dd24f8ca2453
+8
+fetching shapes from ../shapes
+error: there is no dependency 'other' from a git repository
+$ cd app && mv ../shapes ../gone && c30c clean && c30c run && c30c fmt --check && GIT_DIR=/nowhere c30c check; rm -r .c30cache; c30c run 2>&1 | tail -1; mv ../gone ../shapes
+8
+error: project.c30.toml:5: cannot get 'shapes' from ../shapes
+$ cd app && ls -A && GIT_DIR=/nowhere c30c run
+.c30cache
+project.c30.lock
+project.c30.toml
+src
+target
+fetching shapes from ../shapes
+8
+$ cd app && sed -i 's/branch = "main"/rev = "5dd1b1d9"/' project.c30.toml && c30c run
+error: project.c30.toml:5: 'rev' has to be the complete hash of a commit
+$ cd app && sed -i "s/5dd1b1d9/$(git -C ../shapes rev-parse v1.0.0^0)/" project.c30.toml && c30c run; cat project.c30.lock | grep rev
+fetching shapes from ../shapes
+4
+rev = "2f8b77949203f92944a8b915de66d40c24b3bd2c"
+$ cd app && sed -i 's/commit = "..../commit = "0000/; s/^rev.*//; s/^git.*/&\nbranch = "main"/' project.c30.lock; sed -i 's/rev = "[^"]*"/branch = "main"/' project.c30.toml; c30c run 2>&1 | tail -1
+error: project.c30.toml:5: ../shapes has no commit 000077949203f92944a8b915de66d40c24b3bd2c; 'c30c update shapes' takes a newer one
+$ cd app && sed -i 's/branch = "main"/tag = "v9"/' project.c30.toml; c30c run 2>&1 | tail -1
+error: project.c30.toml:5: cannot get tag 'v9' of 'shapes' from ../shapes
+$ cd shapes && sed -i 's/path = "extra"/path = "..\/..\/..\/..\/shapes\/extra"/' project.c30.toml && sh ../commit four v2.0.0 && cd ../app && sed -i 's/"v9", version = "1.0.0"/"v2.0.0"/' project.c30.toml && c30c run
+fetching shapes from ../shapes
+error: .c30cache/git/shapes-57a9d370fb3872c9256ca38667cbe1d587eb7bcd/project.c30.toml:6: '../../../../shapes/extra' is outside of the repository
+$ cd app && sed -i 's/shapes = .*/extra = { git = "..\/shapes", path = "extra", tag = "v1.0.0" }/; ' project.c30.toml && sed -i 's/shape::sides/extra::base/; s/shape/extra/' src/main.c30 && c30c run && c30c clean && ls .c30cache
+fetching extra from ../shapes
+3
+git
+$ cd app && for d in 'git = "-x"' 'git = ""' 'tag = "v1"' 'git = "x", tag = "a b"' 'git = "x", tag = "a:b"' 'git = "x", tag = "a", branch = "b"'; do printf '[project]\nname = "x"\n[dependencies]\ny = { %s }\n' "$d" > project.c30.toml; c30c build; done
+error: project.c30.toml:4: '-x' cannot be the address of a repository
+error: project.c30.toml:4: 'y' needs a 'path' or 'git', because there is no package registry
+error: project.c30.toml:4: 'y' needs a 'path' or 'git', because there is no package registry
+error: project.c30.toml:4: 'a b' cannot be the name of a tag
+error: project.c30.toml:4: 'a:b' cannot be the name of a tag
+error: project.c30.toml:4: only one of 'tag', 'branch' and 'rev' can be given
+$ cd app && printf '[project]\nname = "x"\n' > project.c30.toml; echo '[a]' > project.c30.lock; c30c check; rm project.c30.lock; c30c check
+error: project.c30.lock:1: [a] needs a 'commit', the complete hash
+error[E0605]: cannot find module 'extra'
+  --> src/main.c30:1:8
+    |
+  1 | import extra;
+    |        ^^^^^
+    = note: looked for src/extra.c30, src/extra/mod.c30
+
+1 error

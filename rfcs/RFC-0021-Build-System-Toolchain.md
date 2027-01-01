@@ -59,6 +59,7 @@ c30c test [options]                     # build and run tests
 c30c fmt [options]                      # format source code
 c30c doc [options]                      # generate documentation
 c30c clean                              # remove build artifacts
+c30c update [<names>]                   # newer commits of dependencies
 ```
 
 ### 4.2 Compilation Modes
@@ -86,7 +87,7 @@ authors = ["Alice <alice@example.com>"]
 description = "A safe networking library"
 
 [dependencies]
-crypto = { version = "2.1.0" }
+crypto = { git = "https://example.com/crypto.git", tag = "v2.1.0" }
 io     = { version = "1.0.0", path = "../io" }
 
 [build]
@@ -119,10 +120,13 @@ constant, the project comes first, and `-D` before both.
 
 ### 5.2 Dependency Resolution
 
-* Dependencies are resolved from a **local path** or a **package registry**
+* Dependencies are resolved from a **local path** or a **Git repository**:
+  `{ git = "https://example.com/http.git", tag = "v1.2.0" }`, or `branch`, or `rev` with
+  a complete commit hash. `path` is then a directory in the repository
 * Version constraints use semantic versioning: `">=1.0.0, <2.0.0"`. A plain
   `"1.2.0"` accepts every later version with the same major number
-* Lock file (`project.c30.lock`) ensures reproducible builds
+* Lock file (`project.c30.lock`) ensures reproducible builds: it records the commit of each
+  repository. `c30c update` looks for newer ones, and `--locked` forbids changes
 
 ---
 
@@ -517,8 +521,8 @@ Rejected. Fragmentation is C's #1 ecosystem problem. A standard toolchain lowers
 
 ## 16. Open Questions
 
-1. **Package registry** — Should C 2030 have a centralized package registry (like crates.io)? Or rely on Git URLs and local paths?
-2. **Vendoring** — Should dependencies be vendored (copied into the project) by default?
+1. **Package registry** — Resolved: Git URLs and local paths, no central registry.
+2. **Vendoring** — Resolved: no. The lock file records what is used.
 3. **Build scripts** — Should projects support custom build scripts for code generation? (`build.c30` that runs before compilation?)
 4. **Workspace support** — Should multi-project workspaces (monorepos) be first-class?
 5. **IDE protocol** — Should `c30c` implement LSP (Language Server Protocol) directly?

@@ -61,13 +61,15 @@ name = "hello"
 
 [dependencies]
 shapes = { path = "../shapes" }
+# or from Git: { git = "https://example.com/shapes.git", tag = "v1.0.0" }
 ```
 
 `c30c build` compiles what changed to `target/debug/hello`. `c30c run`, `test`,
 `check` and `clean` work the same way, and `--release` optimizes.
 `--target=aarch64-linux` compiles for 64-bit ARM, and `--sanitize=address` or
 `thread` helps to find mistakes in `unsafe` and C code. `c30c build --emit-makefile`
-prints a Makefile that builds the project.
+prints a Makefile that builds the project. `project.c30.lock` records the commits of
+dependencies from Git, and `c30c update` looks for newer ones.
 
 ## License
 

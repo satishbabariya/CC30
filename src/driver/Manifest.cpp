@@ -206,7 +206,89 @@ bool constraints(const std::string &s, const std::function<bool(const std::strin
   return any;
 }
 
+const Item &need(const Item &v, const std::string &key, Item::Kind k) {
+  static const char *const names[] = {"a string", "a number", "true or false", "a list", "a table"};
+  if (v.kind != k)
+    throw TomlError{v.line, "'" + key + "' has to be " + names[k]};
+  return v;
+}
+
+bool isFileName(const std::string &s) {
+  return !s.empty() && s[0] != '.' && s.find('/') == std::string::npos && s.find('\n') == std::string::npos;
+}
+
+// Could git take it for something other than the name of a tag or branch?
+bool isRef(const std::string &s) {
+  if (s.empty() || s[0] == '-' || s.find("..") != std::string::npos || s.find("@{") != std::string::npos)
+    return false;
+  for (char c : s)
+    if ((unsigned char)c <= ' ' || c == 127 || std::string("~^:?*[\\\"").find(c) != std::string::npos)
+      return false;
+  return true;
+}
+bool isRepository(const std::string &s) {
+  for (char c : s)
+    if ((unsigned char)c < ' ' || c == 127)
+      return false;
+  return !s.empty() && s[0] != '-';
+}
+
 } // namespace
+
+bool isCommit(const std::string &s) {
+  return (s.size() == 40 || s.size() == 64) && s.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+std::string readLock(const std::string &file, Lock &lock) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in)
+    return "";
+  std::stringstream ss;
+  ss << in.rdbuf();
+  std::string text = ss.str();
+  try {
+    Item root = Toml(text).run();
+    for (auto &[name, t] : root.entries) {
+      Locked l;
+      for (auto &[k, v] : t.entries) {
+        std::string s = need(v, k, Item::Str).text;
+        if (k == "git")
+          l.git = s;
+        else if (k == "commit")
+          l.commit = s;
+        else if (k == "tag" || k == "branch" || k == "rev")
+          l.refKind = k, l.ref = s;
+        else
+          throw TomlError{v.line, "unknown key '" + k + "'"};
+      }
+      if (!isCommit(l.commit))
+        throw TomlError{t.line, "[" + name + "] needs a 'commit', the complete hash"};
+      lock[name] = l;
+    }
+  } catch (TomlError &e) {
+    return file + ":" + std::to_string(e.line) + ": " + e.message;
+  }
+  return "";
+}
+
+std::string lockText(const Lock &lock) {
+  auto quoted = [](const std::string &s) {
+    std::string out = "\"";
+    for (char c : s)
+      out += c == '"' || c == '\\' ? std::string("\\") + c : c == '\t' ? "\\t" : std::string(1, c);
+    return out + "\"";
+  };
+  std::string out = "# Made by c30c: the commits that the dependencies in project.c30.toml stand for.\n"
+                    "# Keep it under version control. 'c30c update' looks for newer ones.\n";
+  for (auto &[name, l] : lock) {
+    bool plain = name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == std::string::npos;
+    out += "\n[" + (plain ? name : quoted(name)) + "]\ngit = " + quoted(l.git) + "\n";
+    if (!l.refKind.empty())
+      out += l.refKind + " = " + quoted(l.ref) + "\n";
+    out += "commit = " + quoted(l.commit) + "\n";
+  }
+  return out;
+}
 
 bool satisfies(const std::string &version, const std::string &constraint) {
   std::array<unsigned, 3> have;
@@ -224,12 +306,6 @@ std::string readManifest(const std::string &file, Manifest &m) {
   std::string text = ss.str();
   try {
     Item root = Toml(text).run();
-    auto need = [](const Item &v, const std::string &key, Item::Kind k) -> const Item & {
-      static const char *const names[] = {"a string", "a number", "true or false", "a list", "a table"};
-      if (v.kind != k)
-        throw TomlError{v.line, "'" + key + "' has to be " + names[k]};
-      return v;
-    };
     auto list = [&](const Item &v, const std::string &key) {
       std::vector<std::string> out;
       for (auto &i : need(v, key, Item::Array).items)
@@ -242,7 +318,7 @@ std::string readManifest(const std::string &file, Manifest &m) {
         std::array<unsigned, 3> parsed;
         if (table == "project" && k == "name") {
           m.name = str();
-          if (m.name.empty() || m.name[0] == '.' || m.name.find('/') != std::string::npos)
+          if (!isFileName(m.name))
             throw TomlError{v.line, "this name cannot be used for a file"};
         } else if (table == "project" && k == "version") {
           m.version = str();
@@ -256,6 +332,8 @@ std::string readManifest(const std::string &file, Manifest &m) {
           Manifest::Dependency d;
           d.name = k;
           d.line = v.line;
+          if (!isFileName(k))
+            throw TomlError{v.line, "this name cannot be used for a dependency"};
           if (v.kind == Item::Str)
             d.version = v.text;
           else
@@ -264,12 +342,28 @@ std::string readManifest(const std::string &file, Manifest &m) {
                 d.version = need(dv, dk, Item::Str).text;
               else if (dk == "path")
                 d.path = need(dv, dk, Item::Str).text;
+              else if (dk == "git")
+                d.git = need(dv, dk, Item::Str).text;
+              else if (dk == "tag" || dk == "branch" || dk == "rev") {
+                if (!d.refKind.empty())
+                  throw TomlError{dv.line, "only one of 'tag', 'branch' and 'rev' can be given"};
+                d.refKind = dk;
+                d.ref = need(dv, dk, Item::Str).text;
+                if (!isRef(d.ref))
+                  throw TomlError{dv.line, "'" + d.ref + "' cannot be the name of a " + (dk == "rev" ? "commit" : dk)};
+                if (dk == "rev" && !isCommit(d.ref))
+                  throw TomlError{dv.line, "'rev' has to be the complete hash of a commit"};
+              }
               else
                 throw TomlError{dv.line, "unknown key '" + dk + "' for a dependency"};
           if (!d.version.empty() && !constraints(d.version, [](auto &, auto &) { return true; }))
             throw TomlError{v.line, "'" + d.version + "' is not a version such as \"1.0.0\" or \">=1.0.0, <2.0.0\""};
-          if (d.path.empty())
-            throw TomlError{v.line, "'" + k + "' needs a path, because there is no package registry yet"};
+          if (d.path.empty() && d.git.empty())
+            throw TomlError{v.line, "'" + k + "' needs a 'path' or 'git', because there is no package registry"};
+          if (d.git.empty() && !d.refKind.empty())
+            throw TomlError{v.line, "'" + d.refKind + "' needs 'git', the repository it is in"};
+          if (!d.git.empty() && !isRepository(d.git))
+            throw TomlError{v.line, "'" + d.git + "' cannot be the address of a repository"};
           m.dependencies.push_back(d);
         } else if (table == "build" && k == "optimization") {
           m.optimization = str();

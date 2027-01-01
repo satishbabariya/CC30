@@ -3,6 +3,7 @@
 #include "driver/Manifest.h"
 #include "sema/Program.h"
 #include <functional>
+#include <set>
 
 namespace c30 {
 
@@ -13,11 +14,35 @@ struct Project {
   bool isLibrary = false;
 };
 
+// What to do about dependencies from git repositories.
+struct Resolve {
+  enum Mode { Fetch, Ignore, Update } mode = Fetch; // Ignore: leave out all dependencies
+  bool locked = false;         // the lock file must not change
+  std::set<std::string> names; // Update: only these, if any are given
+};
+
 // Looks for a project in the current directory and those around it, and makes
 // its directory the current one. Prints an error if there is none or it is broken.
-bool openProject(Project &p);
+bool openProject(Project &p, const Resolve &how = {});
 // Every .c30 file in `dir`, sorted.
 std::vector<std::string> sourcesIn(const std::string &dir);
+
+// The dependencies of a project that come from git repositories. They are kept in
+// .c30cache/git, and project.c30.lock has their commits.
+class Packages {
+public:
+  explicit Packages(const Resolve &how) : how_(how) {}
+  bool open(); // reads the lock file
+  // Makes sure that there is a copy of the repository, and says where.
+  bool get(const Manifest::Dependency &d, const std::string &where, std::string &directory);
+  bool close(); // writes the lock file if it has to change
+
+private:
+  bool download(const Manifest::Dependency &d, const std::string &where, std::string &commit, std::string &directory);
+
+  const Resolve &how_;
+  Lock old_, new_;
+};
 
 // A process that runs at the same time as others.
 struct Job {

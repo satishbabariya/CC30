@@ -1,0 +1,4 @@
+module shape;
+import extra;
+
+export fn sides() -> i32 { return extra::base() + 1; }

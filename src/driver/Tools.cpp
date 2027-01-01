@@ -38,7 +38,7 @@ int formatCommand(const std::vector<std::string> &args) {
   }
   if (!given) {
     Project p;
-    if (!openProject(p))
+    if (!openProject(p, {Resolve::Ignore, false, {}}))
       return 1;
     add("src");
     add("tests");
