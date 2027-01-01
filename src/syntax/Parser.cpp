@@ -18,7 +18,8 @@ const std::unordered_set<std::string> kPrimNames = {"i8",  "i16", "i32",   "i64"
 
 class Parser {
 public:
-  Parser(Diag &d, uint32_t file, bool prelude) : d_(d), t_(lex(d, file)), prelude_(prelude) {}
+  Parser(Diag &d, uint32_t file, bool prelude, bool legacy)
+      : d_(d), t_(lex(d, file, legacy)), legacy_(legacy), prelude_(prelude) {}
 
   ModuleAST run() {
     ModuleAST m;
@@ -143,6 +144,14 @@ private:
     return n;
   }
 
+  // "linux/list.h" is the module linux.list.
+  static std::string legacyName(const std::string &header) {
+    std::string n = header.substr(0, header.rfind('.') > header.rfind('/') + 1 ? header.rfind('.') : header.size());
+    for (char &c : n)
+      c = c == '/' ? '.' : isalnum((unsigned char)c) ? c : '_';
+    return n;
+  }
+
   void topLevel(ModuleAST &m) {
     Loc l = cur().loc;
     if (accept("module")) {
@@ -160,11 +169,18 @@ private:
       return;
     }
     if (accept("import")) {
-      if (atIdent("legacy"))
-        unsupported(cur().loc, "legacy header imports", "RFC-0006");
       ImportDecl i;
       i.loc = cur().loc;
-      i.name = dottedName();
+      if (atIdent("legacy") && cur(1).kind == Tok::Str) {
+        p_++;
+        i.header = cur().text;
+        if (i.header.empty() || i.header.find_first_of("\"\\\n\r<>") != std::string::npos)
+          fail(cur().loc, "this is not the name of a header");
+        i.name = legacyName(i.header);
+        p_++;
+      } else {
+        i.name = dottedName();
+      }
       i.loc = i.loc.to(prevLoc());
       expect(";");
       m.imports.push_back(std::move(i));
@@ -459,8 +475,12 @@ private:
   }
 
   void fieldList(Decl &d) {
-    if (at(";"))
-      unsupported(d.nameLoc, "opaque struct declarations", "RFC-0006");
+    if (at(";")) {
+      if (!legacy_)
+        unsupported(d.nameLoc, "opaque struct declarations", "RFC-0006");
+      d.opaque = true;
+      return;
+    }
     expect("{");
     while (!accept("}")) {
       Field f;
@@ -1464,6 +1484,7 @@ private:
   std::vector<Token> t_;
   size_t p_ = 0;
   std::vector<std::pair<size_t, Token>> splits_;
+  bool legacy_;         // the translation of a C header
   bool prelude_;        // may declare names that are keywords
   bool spawns_ = false; // saw 'spawn_scoped' since the enclosing block began
   std::set<size_t> notCast_; // '(' tokens already known not to start a cast
@@ -1472,6 +1493,6 @@ private:
 
 } // namespace
 
-ModuleAST parseModule(Diag &diag, uint32_t file, bool prelude) { return Parser(diag, file, prelude).run(); }
+ModuleAST parseModule(Diag &diag, uint32_t file, bool prelude, bool legacy) { return Parser(diag, file, prelude, legacy).run(); }
 
 } // namespace c30

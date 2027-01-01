@@ -1,0 +1,7 @@
+//! err: missing.h
+//! err: not for you
+import legacy "missing.h"; //~ E0611
+import legacy "broken.h"; //~ E0611
+import legacy "bad<name>"; //~ E0101
+
+fn main() {}

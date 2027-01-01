@@ -1,0 +1,6 @@
+module other;
+// Another module may import headers that share declarations.
+import legacy "more.h";
+
+export fn first_id(@raw shape* s) -> i32 { unsafe { return s->anon0.id; } }
+export fn largest() -> i32 { return more_limit; }

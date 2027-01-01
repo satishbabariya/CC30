@@ -17,6 +17,8 @@ struct Module {
   std::string path;
   ModuleAST ast;
   bool isPrelude = false;
+  bool isLegacy = false; // a C header
+  std::map<std::string, std::string> missing; // names of the header that CC30 cannot use, and why
   std::map<std::string, Decl *> symbols;
   std::vector<Module *> imports;
   int state = 0; // import cycle detection
@@ -50,6 +52,7 @@ struct Options {
   unsigned recursionLimit = 256;  // RFC-0016 §5.3
   uint64_t iterationLimit = 65536; // RFC-0016 §5.4
   bool freestanding = false;
+  std::vector<std::string> includeDirs; // for C headers
 };
 
 class Program {
@@ -78,6 +81,10 @@ public:
   Decl *lookup(Module *from, const std::string &name, Module *&owner, Loc loc);
   Module *findImport(Module *from, const std::vector<PathSeg> &path, size_t &used);
   Decl *lookupIn(Module *m, Module *from, const std::string &name, Loc loc);
+  // Adds why a name that a C header declares cannot be used.
+  void explainMissing(DiagRecord &r, Module *from, const std::string &name);
+  // Reports an error if values of type t cannot exist because its layout is unknown.
+  bool checkComplete(Type *t, Loc l);
   Type *resolveType(const TypeExpr &t, const TypeScope &s);
   Type *nominalType(Decl *d, Module *m, const std::vector<TypeExprP> &args, const TypeScope &s, Loc loc);
   Signature signature(const FnRef &f);
@@ -112,6 +119,8 @@ private:
   bool visit(Module *m, std::vector<Module *> &stack);
   void collect(Module *m, std::vector<DeclP> &decls);
   void resolveComptimeIfs(Module *m, std::vector<DeclP> &decls);
+  Module *loadHeader(Module *from, const ImportDecl &i);
+  void collectHeaders();
   void completeType(Type *t);
   int completing_ = 0;
   std::map<std::string, Decl *> exports_; // by symbol name
@@ -123,6 +132,7 @@ private:
 
   std::vector<std::unique_ptr<Module>> modules_;
   std::vector<Module *> order_;
+  std::map<std::string, Module *> headers_;
   std::string root_, stdlib_;
   Module *prelude_ = nullptr;
   Decl *resultDecl_ = nullptr;

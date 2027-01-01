@@ -119,13 +119,29 @@ to the language, so the RFC in question should be amended once it is confirmed.
   and `receiver`.
 - Waiting uses futexes on Linux and short sleeps elsewhere.
 
+## C headers and C files (RFC-0006, RFC-0010)
+
+- "Legacy mode" is the C compiler: `.c` files on the command line are compiled
+  by `$CC` and linked. CC30 does not implement C's rules itself.
+- `import legacy "x.h"` needs clang at compile time (`$CLANG`, `clang-18` or
+  `clang`). RFC-0006 lists how each C declaration is translated, and
+  `c30c header x.h` prints the result.
+- `_GNU_SOURCE` and other macros cannot be set yet; a small header that defines
+  them and includes the real one does it.
+- Files that import C headers may use names starting with `__`, which are
+  otherwise reserved.
+- A constant string can be passed where C expects `char*`. The compiler puts a
+  zero byte behind every string literal. Other strings may not have one.
+- `%s` prints a `@raw u8*` up to its zero byte, in `unsafe` code.
+
 ## Not implemented yet
 
 Using any of these reports `E0100` with the RFC that defines it, or an unknown
 name for library parts.
 
 - `@dynamic` protocols (RFC-0015 §5.5)
-- legacy C mode, `import legacy`, opaque structs, conditional imports, `.c30i`
+- structs passed to or from C by value (RFC-0012), opaque structs outside of C
+  headers, conditional imports, `.c30i`
   interface files (RFC-0006, RFC-0010)
 - arenas, other allocators, `HashMap`, files and strings (RFC-0009)
 - `c30.toml`, incremental builds, `fmt`, `doc`, cross compilation, sanitizers

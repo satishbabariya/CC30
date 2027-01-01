@@ -159,6 +159,7 @@ struct Decl {
   std::string name;
   bool exported = false, isExtern = false, isComptime = false, isUnsafe = false, variadic = false;
   bool threadLocal = false;    // Static
+  bool opaque = false;         // Struct, RawUnion: only its name is known (C headers)
   std::vector<Attr> attrs;
   std::vector<GenericParam> generics;
   std::vector<Param> params;
@@ -182,6 +183,7 @@ inline Expr::~Expr() = default;
 
 struct ImportDecl {
   std::string name;
+  std::string header; // import legacy "...";
   Loc loc;
 };
 

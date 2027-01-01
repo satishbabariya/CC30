@@ -319,6 +319,17 @@ private:
     if (slot)
       return slot;
     Module *m = P.ownerOf(d);
+    if (d->isExtern) {
+      auto *t = P.resolveType(*d->type, {m, nullptr, PtrDefault::Required, false});
+      std::string n = d->name;
+      if (auto *a = d->attr("link_name"); a && !a->args.empty() && a->args[0].value->kind == Expr::Str)
+        n = a->args[0].value->str;
+      slot = M.getGlobalVariable(n);
+      if (!slot)
+        slot = new llvm::GlobalVariable(M, type(t), false, llvm::GlobalValue::ExternalLinkage, nullptr, n);
+      slot->setThreadLocal(d->threadLocal);
+      return slot;
+    }
     auto c = P.constant(d, m);
     auto *init = constant(c.first, c.second);
     bool isStatic = d->kind == Decl::Static;
@@ -848,6 +859,9 @@ private:
           LV on = ir.CreateICmpNE(v, ir.getInt8(0));
           args.push_back(width(ir.CreateSelect(on, ir.getInt64(4), ir.getInt64(5))));
           args.push_back(ir.CreateSelect(on, text("true"), text("false")));
+        } else if (t->k == TK::Ptr) { // ends at the first zero byte
+          args.push_back(ir.getInt32(most));
+          args.push_back(v);
         } else {
           args.push_back(width(ir.CreateExtractValue(v, 1)));
           args.push_back(ir.CreateExtractValue(v, 0));

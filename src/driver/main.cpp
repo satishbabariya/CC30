@@ -1,5 +1,6 @@
 // c30c: command line driver (RFC-0021 §4).
 #include "codegen/CodeGen.h"
+#include "legacy/Header.h"
 #include "sema/Program.h"
 #include <chrono>
 #include <cstdlib>
@@ -19,6 +20,9 @@ static const char kUsage[] = R"(usage: c30c <files> [options]         compile an
        c30c run <files> [options]     compile, link and run
        c30c check <files> [options]   report errors without generating code
        c30c test <files> [options]    run @test functions
+       c30c header <name.h> [options] show what 'import legacy' makes of a C header
+
+A .c file among <files> is compiled by the C compiler ($CC or cc) and linked in.
 
 options:
   -o <file>                 output file
@@ -29,6 +33,7 @@ options:
   -D NAME=VALUE             set a 'comptime' constant
   --root=<dir>              where imported modules are looked up
                             (default: directory of the first file)
+  -I <dir>                  where C headers are looked up
   --stdlib=<dir>            additional module directory
   --freestanding            no libc: traps use a trap instruction
   --link-lib=<name>  --link-path=<dir>
@@ -103,7 +108,7 @@ static int runTests(Program &p, const std::string &exe, const std::string &filte
 }
 
 int main(int argc, char **argv) {
-  std::vector<std::string> files, inputs, link;
+  std::vector<std::string> files, cFiles, inputs, link;
   std::string out, root, stdlib, filter, mode = "compile", emit = "obj";
   CodeGenOptions cg;
   Options opt;
@@ -115,7 +120,7 @@ int main(int argc, char **argv) {
   int i = 1;
   if (argc > 1) {
     std::string a = argv[1];
-    if (a == "run" || a == "check" || a == "test") {
+    if (a == "run" || a == "check" || a == "test" || a == "header") {
       mode = a;
       i++;
     } else if (a == "build" || a == "fmt" || a == "doc" || a == "clean") {
@@ -142,6 +147,7 @@ int main(int argc, char **argv) {
       opt.defines[d.substr(0, eq)] = eq == std::string::npos ? "true" : d.substr(eq + 1);
     } else if (starts("--root=")) root = val();
     else if (starts("--stdlib=")) stdlib = val();
+    else if (starts("-I")) opt.includeDirs.push_back(a.size() > 2 ? a.substr(2) : next());
     else if (a == "--freestanding") opt.freestanding = true;
     else if (starts("--link-lib=")) link.push_back("-l" + val());
     else if (starts("--link-path=")) link.push_back("-L" + val());
@@ -153,10 +159,29 @@ int main(int argc, char **argv) {
     else if (a[0] == '-') return usage("unknown option '" + a + "'");
     else if (fs::path(a).extension() == ".o" || fs::path(a).extension() == ".c30o" || fs::path(a).extension() == ".a" || fs::path(a).extension() == ".so")
       inputs.push_back(a); // archives resolve in the order given
+    else if (fs::path(a).extension() == ".c") cFiles.push_back(a);
     else files.push_back(a);
   }
   if (files.empty())
     return usage("no input files");
+  if (mode == "header") {
+    std::vector<std::string> dirs = {"."};
+    dirs.insert(dirs.end(), opt.includeDirs.begin(), opt.includeDirs.end());
+    for (auto &f : files) {
+      Header h = readHeader(f, dirs);
+      if (!h.error.empty()) {
+        fprintf(stderr, "error: cannot import '%s': %s\n", f.c_str(), h.error.c_str());
+        return 1;
+      }
+      fputs(h.source.c_str(), stdout);
+      for (auto &[name, why] : h.skipped)
+        if (name[0] != '_')
+          printf("// %s: %s\n", name.c_str(), why.c_str());
+    }
+    return 0;
+  }
+  if (!cFiles.empty() && mode == "compile" && (objOnly || emit != "obj"))
+    return usage("C files are only used when linking; compile '" + cFiles[0] + "' with the C compiler");
   if (emit != "obj" && emit != "asm" && emit != "llvm-ir" && emit != "mir")
     return usage("unknown --emit kind '" + emit + "'");
   if (release && cg.opt == '0')
@@ -231,6 +256,11 @@ int main(int argc, char **argv) {
   if (generate(prog, cg, obj)) {
     const char *cc = getenv("CC");
     std::vector<std::string> cmd = {cc && *cc ? cc : "cc", "-o", exe, obj};
+    if (!cFiles.empty())
+      cmd.push_back(std::string("-O") + cg.opt);
+    for (auto &d : opt.includeDirs)
+      cmd.push_back("-I" + d);
+    cmd.insert(cmd.end(), cFiles.begin(), cFiles.end());
     cmd.insert(cmd.end(), inputs.begin(), inputs.end());
     cmd.insert(cmd.end(), link.begin(), link.end());
     if (opt.freestanding)

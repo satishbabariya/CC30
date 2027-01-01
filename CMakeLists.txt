@@ -23,6 +23,7 @@ add_executable(c30c
   src/support/Diag.cpp
   src/syntax/Lexer.cpp
   src/syntax/Parser.cpp
+  src/legacy/Header.cpp
   src/sema/Type.cpp
   src/sema/Program.cpp
   src/sema/Lower.cpp
