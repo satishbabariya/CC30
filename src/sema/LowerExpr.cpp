@@ -591,27 +591,36 @@ Lowerer::PlaceV Lowerer::indexPlace(const Expr &e, bool forWrite) {
     d.error(e.b->loc, "E0328", "index " + i.op.cv.key() + " is out of bounds for " + tc.str(b.ty));
     return {b.p, tc.error};
   }
-  // Widen to usize; negative values become huge and fail the bounds check.
-  int idx = rawLocal(raw ? tc.isize : tc.usize, e.loc);
-  Rvalue r;
-  r.ty = B.locals[idx].ty;
-  r.a = i.op;
-  if (it != r.ty)
-    r.k = Rvalue::Cast;
-  if (i.op.k == Operand::Const) {
-    r.k = Rvalue::Use;
-    r.a.ty = r.ty;
-  }
-  Place ip;
-  ip.local = idx;
-  assign(ip, r, e.loc);
+  auto cast = [&](Operand from, Type *fromTy, Type *to) {
+    int l = rawLocal(to, e.loc);
+    Rvalue r;
+    r.ty = to;
+    r.a = std::move(from);
+    if (fromTy != to)
+      r.k = Rvalue::Cast;
+    if (r.a.k == Operand::Const) {
+      r.k = Rvalue::Use;
+      r.a.ty = to;
+    }
+    Place p;
+    p.local = l;
+    assign(p, r, e.loc);
+    return l;
+  };
+  // Widen to usize; negative values become huge and fail the bounds check. An
+  // index that is wider than usize is checked before it loses bits.
+  bool wide = !raw && it->bits > tc.usize->bits;
+  int checked = wide ? cast(i.op, it, tc.u64) : -1;
+  int idx = wide ? cast(copyOf(checked), tc.u64, tc.usize) : cast(i.op, it, raw ? tc.isize : tc.usize);
   if (!raw) {
     int ok = rawLocal(tc.boolT, e.loc);
     Rvalue c;
     c.k = Rvalue::Bin;
     c.op = "<";
-    c.a = copyOf(idx);
+    c.a = copyOf(wide ? checked : idx);
     c.b = elementCount(b, e.loc);
+    if (wide)
+      c.b = copyOf(cast(c.b, tc.usize, tc.u64));
     c.ty = tc.boolT;
     Place op;
     op.local = ok;
@@ -1312,7 +1321,7 @@ Lowerer::Val Lowerer::cast(const Expr &e) {
     return errorVal();
   }
   if ((pa && pb) || (a->k == TK::Slice && b->k == TK::Slice && tc.unify(a->elem, b->elem)) ||
-      (pa && b->k == TK::Int && b->bits == 64) || (a->k == TK::Int && a->bits == 64 && pb)) {
+      (pa && b->k == TK::Int && b->bits >= tc.usize->bits) || (a->k == TK::Int && a->bits == tc.usize->bits && pb)) {
     needUnsafe(e.loc, "casting pointers");
     if (a->k == TK::Null)
       return constVal(Value::of(Value::Null), to);
@@ -2466,7 +2475,7 @@ Lowerer::Val Lowerer::expr1(const Expr &e, Type *want) {
     if (!P.checkComplete(t, e.loc))
       return errorVal();
     Layout l = tc.layout(t);
-    if (l.size > kMaxSize) {
+    if (l.size > tc.maxSize) {
       d.error(e.loc, "E0353", tc.str(t) + " is too large to exist in memory");
       return errorVal();
     }

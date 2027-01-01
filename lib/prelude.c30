@@ -156,7 +156,7 @@ fn give_up<T>(T value) {
 
 // --- target description (RFC-0016 §10.1), set by the compiler ---
 
-export enum Architecture : u8 { x86_64, aarch64, riscv64 }
+export enum Architecture : u8 { x86_64, aarch64, riscv64, arm }
 export enum OS : u8 { linux, macos, freebsd, none }
 export enum Endian : u8 { little, big }
 
@@ -288,10 +288,15 @@ fn hash_bytes(@borrowed array<u8> s) -> u64 {
 @link_name("memcpy") extern fn c_memcpy(@raw void* to, @raw void* from, usize size) -> @raw void*;
 @link_name("memset") extern fn c_memset(@raw void* to, i32 byte, usize size) -> @raw void*;
 
+// No object is larger. Half of the address space, and room for alignment.
+comptime usize LARGEST = (~0_usize >> 1) - 255;
+// malloc aligns for every type that C has.
+comptime usize MALLOC_ALIGN = 2 * sizeof(usize);
+
 // The size of `count` values, or 0 if no object can be that large.
 fn bytes_of<T>(usize count) -> usize {
     let size = if_zero(sizeof(T));
-    if (count > 0x7FFFFFFFFFFFFF00_usize / size) return 0;
+    if (count > LARGEST / size) return 0;
     return if_zero(count) * size;
 }
 
@@ -300,7 +305,7 @@ fn heap_alloc<T>(usize count) -> @raw void* {
     let size = bytes_of<T>(count);
     if (size == 0) return null;
     unsafe {
-        comptime if (alignof(T) > 16) {
+        comptime if (alignof(T) > MALLOC_ALIGN) {
             return c_aligned_alloc(alignof(T), (size + alignof(T) - 1) / alignof(T) * alignof(T));
         } else {
             return c_malloc(size);
@@ -312,7 +317,7 @@ fn heap_alloc<T>(usize count) -> @raw void* {
 // well defined.
 export fn alloc<T>(count: usize) -> Result<@owned T*, MemError> {
     unsafe {
-        comptime if (alignof(T) > 16) {
+        comptime if (alignof(T) > MALLOC_ALIGN) {
             let p = heap_alloc<T>(count);
             if (p == null) return Err(MemError::OutOfMemory);
             c_memset(p, 0, bytes_of<T>(count));
@@ -395,7 +400,7 @@ impl Allocator for Heap {
         usize old,
         usize count,
     ) -> Result<@raw T*, MemError> {
-        comptime if (alignof(T) > 16) {
+        comptime if (alignof(T) > MALLOC_ALIGN) {
             return move_to_new<T, Heap>(self, ptr, old, count);
         } else {
             let size = bytes_of<T>(count);
@@ -476,7 +481,7 @@ impl<T, A: Allocator> Vec<T, A> {
     export fn reserve(@mut @borrowed Self* self, usize extra) -> Result<(), MemError> {
         if (extra <= self->capacity - self->length) return Ok(());
         let size = if_zero(sizeof(T));
-        let most = 0x7FFFFFFFFFFFFFFF_usize / size;
+        let most = LARGEST / size;
         if (extra > most - self->length) return Err(MemError::OutOfMemory);
         var grown = self->length + extra;
         if (grown < 4) grown = 4;
@@ -786,7 +791,7 @@ impl<K: Hashable + Comparable, V, A: Allocator> HashMap<K, V, A> {
     }
 
     fn new_table(@borrowed A* a, usize capacity) -> Result<@raw u64*, MemError> {
-        if (capacity > 0x3FFFFFFFFFFFFFFF_usize / (sizeof(u64) + sizeof(Entry<K, V>)))
+        if (capacity > LARGEST / 2 / (sizeof(u64) + sizeof(Entry<K, V>)))
             return Err(MemError::OutOfMemory);
         unsafe {
             comptime if (alignof(Entry<K, V>) > alignof(u64)) {
@@ -1361,11 +1366,15 @@ fn exchanged<T>(T old, T expected) -> Result<T, T> {
 
 // --- waiting ---
 
-@link_name("syscall") extern fn c_syscall(i64 number, ...) -> i64;
+@link_name("syscall") extern fn c_syscall(isize number, ...) -> isize;
 @link_name("sched_yield") extern fn c_sched_yield() -> i32;
 @link_name("usleep") extern fn c_usleep(u32 microseconds) -> i32;
 
-comptime i64 FUTEX = match ARCH { Architecture::x86_64 => 202, _ => 98 };
+comptime isize FUTEX = match ARCH {
+    Architecture::x86_64 => 202,
+    Architecture::arm => 240,
+    _ => 98,
+};
 
 // Sleeps while `*a` is `expected`. May also return early.
 fn wait_while(@borrowed atomic<i32>* a, i32 expected) {
@@ -1522,20 +1531,20 @@ impl SpinLock {
 // --- threads (RFC-0008 §3) ---
 
 @link_name("pthread_create") extern fn c_pthread_create(
-    @raw u64* handle,
+    @raw usize* handle,
     @raw void* attr,
     fn(@raw void*) -> @raw void* main,
     @raw void* arg,
 ) -> i32;
-@link_name("pthread_join") extern fn c_pthread_join(u64 handle, @raw void* result) -> i32;
-@link_name("pthread_detach") extern fn c_pthread_detach(u64 handle) -> i32;
+@link_name("pthread_join") extern fn c_pthread_join(usize handle, @raw void* result) -> i32;
+@link_name("pthread_detach") extern fn c_pthread_detach(usize handle) -> i32;
 @link_name("pthread_exit") extern fn c_pthread_exit(@raw void* result);
 
 export enum ThreadError : u8 { Panic }
 
 struct Job {
     @raw Job* next; // scoped threads: the one that was started before
-    u64 handle;
+    usize handle; // pthread_t
     atomic<bool> released; // set by the thread when it ends, and by detach()
     bool detachable;
     bool panicked;
@@ -1857,7 +1866,7 @@ comptime if (TARGET_OS == OS::linux) {
     comptime i32 O_CREAT = 0x200;
     comptime i32 O_TRUNC = 0x400;
     comptime i32 O_APPEND = 0x8;
-    comptime i32 O_CLOEXEC = 0x1000000;
+    comptime i32 O_CLOEXEC = match TARGET_OS { OS::freebsd => 0x100000, _ => 0x1000000 };
     @link_name("__error") extern fn c_errno() -> @raw i32*;
 }
 

@@ -9,7 +9,7 @@ comptime i32 LEVEL = 0;
 
 comptime if (arch(x86_64)) {
     import arch.known;
-} else if (ARCH == Architecture::aarch64 || arch(riscv64)) {
+} else if (ARCH == Architecture::aarch64 || arch(riscv64) || arch(arm)) {
     import arch.known;
 } else {
     import arch.missing;      // never looked for

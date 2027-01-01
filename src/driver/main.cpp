@@ -56,8 +56,8 @@ options:
                             (default: directory of the first file); again for more
   -I <dir>                  where C headers are looked up
   --stdlib=<dir>            additional module directory
-  --target=<arch>-<os>      compile for another machine: x86_64, aarch64 or riscv64,
-                            linux or none. $CC or a cross compiler links it
+  --target=<arch>-<os>      compile for another machine: x86_64, aarch64, riscv64 or
+                            arm, '-', and linux, freebsd or none. $CC or a cross compiler links it
   --sysroot=<dir>           where that machine's C headers and libraries are
   --runner=<command>        (run, test) start programs with it, such as qemu-aarch64
   --sanitize=address|thread check memory or threads in unsafe and C code
@@ -130,7 +130,7 @@ static const char kHostOS[] = "linux";
 struct Target {
   std::string arch = kHostArch, os = kHostOS, abi, triple; // triple: as LLVM and clang write it; empty for this machine
   // The name of a cross compiler, such as aarch64-linux-gnu-gcc.
-  std::string gcc() const { return arch + "-linux-" + abi + "-gcc"; }
+  std::string gcc() const { return arch + "-linux-" + abi + (arch == "arm" ? "eabihf" : "") + "-gcc"; }
 };
 
 static bool parseTarget(const std::string &s, Target &t) {
@@ -140,15 +140,18 @@ static bool parseTarget(const std::string &s, Target &t) {
   t.arch = s.substr(0, a);
   t.os = s.substr(a + 1, b == std::string::npos ? b : b - a - 1);
   t.abi = b == std::string::npos ? "" : s.substr(b + 1);
-  if ((t.arch != "x86_64" && t.arch != "aarch64" && t.arch != "riscv64") || (t.os != "linux" && t.os != "none"))
+  bool arm = t.arch == "arm"; // 32 bits, ARMv7
+  if ((t.arch != "x86_64" && t.arch != "aarch64" && t.arch != "riscv64" && !arm) || (t.os != "linux" && t.os != "freebsd" && t.os != "none"))
     return false;
   if (t.os == "none")
-    return t.triple = t.arch + "-unknown-none-elf", t.abi.empty();
+    return t.triple = arm ? "armv7a-unknown-none-eabi" : t.arch + "-unknown-none-elf", t.abi.empty() || (arm && t.abi == "eabi");
+  if (t.os == "freebsd")
+    return t.triple = (arm ? "armv7" : t.arch) + "-unknown-freebsd14.0" + (arm ? "-gnueabihf" : ""), t.abi.empty();
   if (t.abi.empty() && t.arch == kHostArch && t.os == kHostOS)
     return true; // whatever the C library of this machine is
   if (t.abi.empty())
     t.abi = "gnu";
-  t.triple = t.arch + "-unknown-linux-" + t.abi;
+  t.triple = (arm ? "armv7" : t.arch) + "-unknown-linux-" + t.abi + (arm ? "eabihf" : "");
   return t.abi == "gnu" || t.abi == "musl";
 }
 
@@ -326,7 +329,7 @@ int main(int argc, char **argv) {
     return usage("no input files");
   Target to;
   if (!targetName.empty() && !parseTarget(targetName, to))
-    return usage("cannot compile for '" + targetName + "'; targets are x86_64, aarch64 or riscv64, '-', linux or none, and for linux maybe '-gnu' or '-musl'");
+    return usage("cannot compile for '" + targetName + "'; targets are x86_64, aarch64, riscv64 or arm, '-', linux, freebsd or none, and for linux maybe '-gnu' or '-musl'");
   bool foreign = to.arch != kHostArch || to.os != kHostOS; // cannot run here without help
   cg.triple = to.triple;
   std::vector<std::string> ccFlags;
@@ -343,6 +346,10 @@ int main(int argc, char **argv) {
     else
       cc = {inPath("clang-18") ? "clang-18" : "clang", "--target=" + to.triple, "-fuse-ld=lld"};
   }
+  opt.pointerSize = to.arch == "arm" ? 4 : 8;
+  if (to.arch == "arm" && to.os == "none")
+    for (auto *v : {&ccFlags, &opt.clangFlags})
+      v->insert(v->end(), {"-march=armv7-a", "-mfloat-abi=soft"});
   if (to.arch == "riscv64" && to.os == "none") // with floating-point registers, as on Linux
     for (auto *v : {&ccFlags, &opt.clangFlags})
       v->insert(v->end(), {"-march=rv64gc", "-mabi=lp64d"});

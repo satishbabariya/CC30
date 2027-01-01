@@ -51,24 +51,25 @@ llvm::DIType *DebugInfo::record(const std::string &name, Type *t, const std::vec
 
 llvm::DIType *DebugInfo::make(Type *t) {
   auto none = llvm::DINode::FlagZero;
+  const unsigned bits = 8 * tc.pointerSize;
   std::string name = tc.str(t);
   Layout l = tc.layout(t);
-  auto *bytes = D.createPointerType(D.createBasicType("char", 8, dw::DW_ATE_unsigned_char), 64);
-  auto *address = D.createPointerType(nullptr, 64);
+  auto *bytes = D.createPointerType(D.createBasicType("char", 8, dw::DW_ATE_unsigned_char), bits);
+  auto *address = D.createPointerType(nullptr, bits);
   switch (t->k) {
   case TK::Bool: return D.createBasicType(name, 8, dw::DW_ATE_boolean);
   case TK::Int: return D.createBasicType(name, t->bits, t->isSigned ? dw::DW_ATE_signed : dw::DW_ATE_unsigned);
   case TK::Float: return D.createBasicType(name, t->bits, dw::DW_ATE_float);
-  case TK::String: return record(name, t, {{"data", bytes}, {"length", type(tc.usize)}}, {0, 8});
-  case TK::Slice: return record(name, t, {{"data", D.createPointerType(type(t->elem), 64)}, {"length", type(tc.usize)}}, {0, 8});
+  case TK::String: return record(name, t, {{"data", bytes}, {"length", type(tc.usize)}}, {0, tc.pointerSize});
+  case TK::Slice: return record(name, t, {{"data", D.createPointerType(type(t->elem), bits)}, {"length", type(tc.usize)}}, {0, tc.pointerSize});
   case TK::Ptr:
-    return tc.isFat(t) ? record(name, t, {{"data", address}, {"functions", address}}, {0, 8})
-                       : D.createPointerType(tc.strip(t->elem)->k == TK::Void ? nullptr : type(t->elem), 64);
+    return tc.isFat(t) ? record(name, t, {{"data", address}, {"functions", address}}, {0, tc.pointerSize})
+                       : D.createPointerType(tc.strip(t->elem)->k == TK::Void ? nullptr : type(t->elem), bits);
   case TK::Fn: {
     std::vector<llvm::Metadata *> ts = {tc.strip(t->elem)->k == TK::Void ? nullptr : type(t->elem)};
     for (auto *a : t->args)
       ts.push_back(type(a));
-    return D.createPointerType(D.createSubroutineType(D.getOrCreateTypeArray(ts)), 64);
+    return D.createPointerType(D.createSubroutineType(D.getOrCreateTypeArray(ts)), bits);
   }
   case TK::Closure: return record(name, t, {{"code", address}, {"release", address}}, {0, 8});
   case TK::Array:

@@ -26,7 +26,7 @@ static bool readFile(const std::string &p, std::string &out) {
   return true;
 }
 
-Program::Program(Diag &d, Options o) : diag(d), opts(std::move(o)) {
+Program::Program(Diag &d, Options o) : diag(d), opts(std::move(o)), tc(opts.pointerSize) {
   tc.completer = [this](Type *t) { completeType(t); };
 }
 

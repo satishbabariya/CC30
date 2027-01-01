@@ -1,0 +1,24 @@
+//! out: local 0, parameter 0, sum 60
+// '@aligned' holds for locals and parameters, also where the processor's calling
+// convention aligns arguments less.
+@aligned(64) struct Line { i32[32] n; }
+
+fn at(Line line, i32 more) -> usize {
+    unsafe {
+        printf(
+            "parameter %d, sum %d\n",
+            (i32)((usize)(@raw Line*)&line % 64),
+            line.n[0] + line.n[31] + more,
+        );
+    }
+    return 0;
+}
+
+fn main() {
+    i32 before = 10;
+    var Line line = Line { .n = [0] };
+    line.n[0] = 20;
+    line.n[31] = 30;
+    unsafe { printf("local %d, ", (i32)((usize)(@raw Line*)&line % 64)); }
+    at(line, before);
+}

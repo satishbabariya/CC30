@@ -2,7 +2,9 @@
 
 They pass structs and numbers of every kind, and both sides print what arrives.
 generate(seed, directory) writes main.c30, calls.c and calls.h, and returns the
-lines that the program has to print.
+lines that the program has to print. With an even seed the program imports
+calls.h. With an odd one it declares everything itself, and some structs have
+@aligned, which an imported header cannot have.
 """
 import os, random
 
@@ -14,6 +16,7 @@ STRUCTS, FUNCTIONS = 14, 40
 
 def generate(seed, directory):
     rand = random.Random(seed)
+    own = seed % 2 == 1
     structs = []  # each a list of (type, length of the array or 0)
 
     def c_type(t):
@@ -43,7 +46,7 @@ def generate(seed, directory):
         paths = [name + path for name, t in names for path, _ in leaves(t)]
         return "0.0" + "".join(f" + {n}.0*({cast}){p}" for n, p in enumerate(paths, 1))
 
-    header = ""
+    header, declared = "", ""
     for n in range(STRUCTS):
         fields = []
         for _ in range(rand.randint(1, 4)):
@@ -53,11 +56,15 @@ def generate(seed, directory):
             fields.append((t, rand.choice([0, 0, 0, 1, 2, 3])))
         structs.append(fields)
         body = " ".join(f"{c_type(t)} f{i}{f'[{count}]' if count else ''};" for i, (t, count) in enumerate(fields))
-        header += f"struct s{n} {{ {body} }};\nstruct s{n} zero_s{n}(void);\n"
+        aligned = rand.choice([0, 0, 4, 8, 16, 64]) if own else 0
+        declared += f"@aligned({aligned})\n" * bool(aligned) + f"struct s{n} {{ "
+        declared += " ".join(f"{t}{f'[{count}]' if count else ''} f{i};" for i, (t, count) in enumerate(fields))
+        declared += f" }}\nextern fn zero_s{n}() -> s{n};\n"
+        header += f"struct {f'__attribute__((aligned({aligned}))) ' * bool(aligned)}s{n} {{ {body} }};\nstruct s{n} zero_s{n}(void);\n"
 
     c = '#include "calls.h"\n#include <stdarg.h>\n#include <stdio.h>\n'
     c += "".join(f"struct s{n} zero_s{n}(void) {{ struct s{n} r = {{0}}; return r; }}\n" for n in range(STRUCTS))
-    module, main, expected = 'import legacy "calls.h";\n', "", []
+    module, main, expected = "", "", []
     for k in range(FUNCTIONS):
         types = [rand.choice(list(C_NAMES) + [f"s{n}" for n in range(STRUCTS)] * 2) for _ in range(rand.randint(1, 7))]
         ret = rand.choice([f"s{rand.randrange(STRUCTS)}"] * 4 + ["f32", "i32", "u32", "u8"])
@@ -78,6 +85,8 @@ def generate(seed, directory):
 
         # CC30 calls C.
         header += f"{c_type(ret)} c{k}({c_params});\ndouble got{k}(void);\n"
+        params = ", ".join(f"{t} {a}" for a, t in args[:named]) + (", ..." if named < len(types) else "")
+        declared += f"extern fn c{k}({params}) -> {ret};\nextern fn got{k}() -> f64;\n"
         c += f"static double t{k};\ndouble got{k}(void) {{ return t{k}; }}\n{c_type(ret)} c{k}({c_params}) {{\n"
         if named < len(types):
             c += f"  va_list v;\n  va_start(v, a{named - 1});\n"
@@ -95,11 +104,13 @@ def generate(seed, directory):
         module += f'        printf("z{k} %.1f\\n", {total(args, "f64")});\n        var {ret} r = {zero(ret)};\n'
         module += assign("r", ret, result, " " * 8) + "        return r;\n    }\n}\n"
         header += f"void call{k}(void);\n"
+        declared += f"extern fn call{k}() -> void;\n"
         c += f"extern {c_type(ret)} z{k}({c_params});\nvoid call{k}(void) {{\n" + "".join(f"  {c_type(t)} {a};\n" for a, t in args)
         c += "".join(assign(a, t, vs, "  ") for (a, t), vs in zip(args, values))
         c += f'  {c_type(ret)} r = z{k}({names});\n  printf("%.1f\\n", {total([("r", ret)], "double")});\n}}\n'
         main += f"        call{k}();\n"
         expected += [f"z{k} {passed:.1f}", f"{returned:.1f}"]
+    module = (declared if own else 'import legacy "calls.h";\n') + module
     for name, text in (("calls.h", header), ("calls.c", c), ("main.c30", f"{module}fn main() {{\n    unsafe {{\n{main}    }}\n}}\n")):
         with open(os.path.join(directory, name), "w") as f:
             f.write(text)

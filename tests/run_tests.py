@@ -5,14 +5,16 @@ tests/run   programs that must compile and behave as described. A directory is
             a multi-module program whose entry is main.c30. Directives:
               //! out: <line>     expected stdout, one directive per line; $TEST is
                                   the path of the program
+              //! arm: <line>     what comes instead of the line before on 32-bit ARM
               //! exit: <code>    expected exit status (default 0; `trap` = abort)
               //! err: <text>     must appear on stderr
               //! flags: <args>   extra compiler arguments; $DIR is the directory of
                                   the program
               //! mode: test      use `c30c test` instead of `c30c run`
             Every program runs at -O0 and at -O2, and once more on emulated ARM
-            and RISC-V processors (aarch64/..., riscv64/...). That is skipped if
-            qemu-<arch> or <arch>-linux-gnu-gcc is missing, except under CI.
+            and RISC-V processors (aarch64/..., riscv64/..., arm/...). That is
+            skipped if qemu-<arch> or the C compiler for it is missing, except
+            under CI.
 tests/calls.py makes random programs of CC30 and C functions that call each other
             (calls/...), for each of these processors.
 tests/debug programs for a debugger. gdb stops at each call of `stop` and runs:
@@ -39,12 +41,15 @@ import calls
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def directives(path):
+def directives(path, arch=""):
     d = {"out": [], "err": [], "exit": "0", "flags": [], "mode": "run"}
     for m in re.finditer(r"^//! ?(\w+): ?(.*)$", open(path).read(), re.M):
         k, v = m.groups()
         if k in ("out", "err"):
             d[k].append(v)
+        elif k == "arm":
+            if arch == "arm":
+                d["out"][-1] = v
         elif k == "flags":
             d[k] += v.replace("$DIR", os.path.dirname(path)).split()
         elif k in d:
@@ -66,9 +71,9 @@ def run(cmd, timeout=60):
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
-def run_test(c30c, path, levels=("-O0", "-O2"), options=()):
+def run_test(c30c, path, levels=("-O0", "-O2"), options=(), arch=""):
     main = os.path.join(path, "main.c30") if os.path.isdir(path) else path
-    d = directives(main)
+    d = directives(main, arch)
     for opt in levels:
         p = run([c30c, d["mode"], main, opt, *options, *d["flags"]])
         want = "".join(l + "\n" for l in d["out"]).replace("$TEST", main)
@@ -84,22 +89,26 @@ def run_test(c30c, path, levels=("-O0", "-O2"), options=()):
     return None
 
 
-OTHER = ("aarch64", "riscv64")
+OTHER = ("aarch64", "riscv64", "arm")
+
+
+def tools(arch):
+    return f"{arch}-linux-gnu" + ("eabihf" if arch == "arm" else "")
 
 
 def can_run(arch):
-    return os.environ.get("CI") or (shutil.which(f"qemu-{arch}") and shutil.which(f"{arch}-linux-gnu-gcc"))
+    return os.environ.get("CI") or (shutil.which(f"qemu-{arch}") and shutil.which(f"{tools(arch)}-gcc"))
 
 
 def target(arch):
-    return [f"--target={arch}-linux", f"--runner=qemu-{arch} -L /usr/{arch}-linux-gnu"] if arch else []
+    return [f"--target={arch}-linux", f"--runner=qemu-{arch} -L /usr/{tools(arch)}"] if arch else []
 
 
 def other_test(c30c, path, arch):
     # Tests that fail on purpose also show what qemu says about them.
     if not can_run(arch) or path.endswith("test_mode.c30") or "sanitize" in path:
         return None
-    return run_test(c30c, path, ("-O2",), target(arch))
+    return run_test(c30c, path, ("-O2",), target(arch), arch)
 
 
 def calls_test(c30c, seed, arch):

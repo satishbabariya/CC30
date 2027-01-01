@@ -1,0 +1,12 @@
+//! out: 7 8
+//! err: index out of bounds
+//! exit: trap
+// An index may be wider than usize. It is checked before it is cut off.
+fn at(@borrowed array<i32> xs, u64 i) -> i32 { return xs[i]; }
+
+fn main() {
+    let i32[2] xs = [7, 8];
+    let i64 one = 1;
+    printf("%d %d\n", at(&xs, 0), xs[one]);
+    printf("%d\n", at(&xs, 0x100000001));
+}
