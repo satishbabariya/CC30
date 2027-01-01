@@ -191,7 +191,7 @@ def fmt_other_test(c30c, _):
             shutil.copy(f, f"{tmp}/{n}_.c30")
         p = run([c30c, "fmt", tmp])
         if p.returncode:
-            return p.stderr
+            return f"exit {p.returncode}\n{p.stderr}"
         p = run([c30c, "fmt", "--check", tmp, lib])
         if p.returncode:
             return "not finished after formatting once:\n" + p.stdout

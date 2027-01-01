@@ -184,7 +184,8 @@ private:
       return;
     }
     if (atIdent("version") && (cur(1).kind == Tok::Float || cur(1).kind == Tok::Int)) {
-      while (!at(";") && cur().kind != Tok::End) // RFC-0014 §3; recorded once separate compilation exists
+      p_++;
+      while (cur().kind == Tok::Float || cur().kind == Tok::Int || at(".")) // RFC-0014 §3
         p_++;
       expect(";");
       return;

@@ -153,16 +153,23 @@ private:
     const Piece &q = t_[i - 1];
     int want = std::min(p.lines, 2);
     bool first = p.parent == i - 1 && p.parent >= 0;
-    if (p.comment)
+    if (p.comment) {
+      // One that belongs to the item after it goes to a new line with that.
+      bool split = p.parent >= 0 && t_[p.parent].split && i + 1 < (int)t_.size() && !p.line && !t_[i + 1].lines && !closes(t_[i + 1]);
+      if (split && (first || separates(i - 1) || t_[i + 1].marks & Item))
+        want = std::max(want, 1);
       return first ? std::min(want, 1) : want;
+    }
     int least = q.line ? 1 : 0;
     if (closes(p))
       return t_[p.partner].broken ? 1 : least;
     bool inside = p.parent < 0 || t_[p.parent].broken;
     if (p.marks & Item)
-      return !inside ? least : first ? 1 : q.comment && i > 1 && q.lines && !want ? 0 : std::max(want, 1);
+      return !inside ? least : first ? 1 : q.comment && i > 1 && q.nl && !want ? 0 : std::max(want, 1);
     if (first)
       return inside ? 1 : least;
+    if (q.comment && q.nl && !want)
+      return least;
     if (q.comment && want)
       return inside ? want : 1;
     if (p.marks & SoftItem || p.marks & Nested)

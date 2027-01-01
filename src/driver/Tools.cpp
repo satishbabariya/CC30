@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -65,9 +66,20 @@ int formatCommand(const std::vector<std::string> &args) {
     } else if (f == "-") {
       fputs(out.c_str(), stdout);
     } else if (out != text) {
-      std::ofstream to(f, std::ios::binary);
-      to << out;
-      if (!to.flush()) {
+      // The old file stays until the new one is complete.
+      std::error_code ec;
+      fs::path to = fs::canonical(f, ec), tmp = to.string() + ".tmp" + std::to_string(getpid());
+      std::ofstream os(tmp, std::ios::binary);
+      os << out;
+      os.close();
+      bool ok = !ec && os;
+      if (ok)
+        fs::permissions(tmp, fs::status(to).permissions(), ec);
+      if (ok && !ec)
+        fs::rename(tmp, to, ec);
+      if (!ok || ec) {
+        std::error_code ignored;
+        fs::remove(tmp, ignored);
         fprintf(stderr, "error: cannot write %s\n", f.c_str());
         failed = true;
       }

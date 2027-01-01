@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -24,6 +25,7 @@ struct Item {
 };
 struct Page {
   std::string module, doc;
+  std::string file; // without its extension; no two are the same
   std::vector<Item> items;
 };
 
@@ -298,27 +300,36 @@ public:
 
   std::vector<std::string> missing; // references to nothing
 
-  static std::string fileOf(const Page &p, bool html) { return p.module + (html ? ".html" : ".md"); }
+  static std::string fileOf(const Page &p, bool html) { return p.file + (html ? ".html" : ".md"); }
+  // The same as a URL. File names can contain anything.
+  static std::string urlOf(const Page &p, bool html) {
+    std::string out;
+    for (unsigned char c : fileOf(p, html)) {
+      char hex[4];
+      snprintf(hex, sizeof hex, "%%%02X", c);
+      out += isalnum(c) || strchr("._-", c) ? std::string(1, (char)c) : hex;
+    }
+    return out;
+  }
 
   std::string index() {
-    page_ = nullptr;
+    page_ = nullptr; // names are looked up in `scope_`, but links start from here
     std::string out = html_ ? "<h1>" + escape(title_) + "</h1>\n" : "# " + title_ + "\n\n";
     if (html_)
       out += "<table>\n";
     for (auto &p : pages_) {
-      page_ = &p;
+      scope_ = &p;
       std::string line = summary(p.doc);
       if (html_)
-        out += "<tr><td><a href=\"" + fileOf(p, true) + "\"><code>" + escape(p.module) + "</code></a></td><td>" + inlines(line) + "</td></tr>\n";
+        out += "<tr><td><a href=\"" + urlOf(p, true) + "\"><code>" + escape(p.module) + "</code></a></td><td>" + inlines(line) + "</td></tr>\n";
       else
-        out += "- [`" + p.module + "`](" + fileOf(p, false) + ")" + (line.empty() ? "" : ": " + inlines(line)) + "\n";
+        out += "- [`" + p.module + "`](" + urlOf(p, false) + ")" + (line.empty() ? "" : ": " + inlines(line)) + "\n";
     }
-    page_ = nullptr;
     return html_ ? frame(title_, out + "</table>\n") : out;
   }
 
   std::string page(const Page &p) {
-    page_ = &p;
+    page_ = scope_ = &p;
     std::string out;
     if (html_)
       out = "<h1><span class=\"kind\">module</span> " + escape(p.module) + "</h1>\n" + block(p.doc, 2);
@@ -361,24 +372,29 @@ private:
 
   std::string link(const std::string &name) const {
     auto it = names_.find(name);
-    // What the page itself declares comes first.
-    if (page_ && name.find('.') == std::string::npos) {
-      auto own = names_.find(page_->module + "." + name.substr(0, name.find("::")));
+    // What the module itself declares comes first.
+    if (scope_ && name.find('.') == std::string::npos) {
+      auto own = names_.find(scope_->module + "." + name.substr(0, name.find("::")));
       if (own != names_.end()) {
         size_t sep = name.find("::");
         if (sep == std::string::npos)
           it = own;
-        else if (it != names_.end() && it->second.first != page_)
-          for (auto &i : page_->items)
+        else if (it != names_.end() && it->second.first != scope_)
+          for (auto &i : scope_->items)
             for (auto &m : i.members)
               if (i.name + "::" + m.name == name)
-                return "#" + m.anchor;
+                return url(*scope_, m.anchor);
       }
     }
     if (it == names_.end())
       return "";
     auto &[p, anchor] = it->second;
-    return (p == page_ ? "" : fileOf(*p, html_)) + (anchor.empty() ? "" : "#" + anchor);
+    return url(*p, anchor);
+  }
+  std::string url(const Page &p, const std::string &anchor) const {
+    if (&p == page_)
+      return "#" + anchor;
+    return urlOf(p, html_) + (anchor.empty() ? "" : "#" + anchor);
   }
 
   // CC30 code as HTML, with links to what it mentions.
@@ -441,7 +457,7 @@ private:
           if (to.empty() && name.ends_with("()"))
             to = link(name.substr(0, name.size() - 2));
           if (to.empty())
-            missing.push_back((page_ ? page_->module : title_) + ": '" + name + "'");
+            missing.push_back(scope_->module + ": '" + name + "'");
           std::string shown = html_ ? "<code>" + escape(name) + "</code>" : "`" + name + "`";
           out += to.empty() ? shown : html_ ? "<a href=\"" + to + "\">" + shown + "</a>" : "[" + shown + "](" + to + ")";
           i = e + 2;
@@ -543,7 +559,7 @@ private:
         }
       } else if (!html_) {
         int n = hashes(s);
-        out += n ? std::string(std::min(6, n + level - 2), '#') + " " + inlines(trim(s.substr(n))) : inlines(lines[i]);
+        out += n ? std::string(std::min(6, n + level - 1), '#') + " " + inlines(trim(s.substr(n))) : inlines(lines[i]);
         out += '\n';
       } else if (int n = hashes(s)) {
         endList();
@@ -577,7 +593,7 @@ private:
   std::string frame(const std::string &title, const std::string &body) const {
     std::string nav = "<a class=\"home\" href=\"index.html\">" + escape(title_) + "</a>\n";
     for (auto &p : pages_) {
-      nav += "<a href=\"" + fileOf(p, true) + "\"" + (&p == page_ ? " aria-current=\"page\"" : "") + ">" + escape(p.module) + "</a>\n";
+      nav += "<a href=\"" + urlOf(p, true) + "\"" + (&p == page_ ? " aria-current=\"page\"" : "") + ">" + escape(p.module) + "</a>\n";
       if (&p == page_)
         for (auto &i : p.items)
           nav += "<a class=\"item\" href=\"#" + i.anchor + "\">" + i.name + "</a>\n";
@@ -620,7 +636,7 @@ td { padding: .35rem 1.5rem .35rem 0; vertical-align: top; }
   std::vector<Page> &pages_;
   const std::string title_;
   const bool html_;
-  const Page *page_ = nullptr;
+  const Page *page_ = nullptr, *scope_ = nullptr;
   std::map<std::string, std::pair<const Page *, std::string>> names_;
 };
 
@@ -677,6 +693,17 @@ int docCommand(const std::vector<std::string> &args) {
     return 1;
   }
   std::sort(pages.begin(), pages.end(), [](const Page &a, const Page &b) { return a.module < b.module; });
+  std::set<std::string> used = {html ? "index" : "readme"}; // some file systems ignore case
+  for (auto &p : pages) {
+    auto lower = [](std::string s) {
+      for (char &c : s)
+        c = (char)tolower((unsigned char)c);
+      return s;
+    };
+    p.file = p.module;
+    for (int n = 2; !used.insert(lower(p.file)).second; n++)
+      p.file = p.module + "-" + std::to_string(n);
+  }
 
   Writer w(pages, title, html);
   std::error_code ec;

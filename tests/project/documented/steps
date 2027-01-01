@@ -3,6 +3,7 @@ warning: net.tcp: 'nothing' is not an exported declaration
 target/doc/README.md
 # netkit
 
+- [`index`](index.md): The module [`index`](index.md) shows [`sample`](index.md#sample) on two pages.
 - [`net.tcp`](net.tcp.md): Connections over TCP.
 - [`net.text`](net.text.md): Helpers for <text> & such, used by [`net.tcp`](net.tcp.md).
 # net.tcp
@@ -91,7 +92,7 @@ Connects to a remote server at the given address.
 Returns a connection on success, or a [`TcpError`](#TcpError)
 if it cannot be established.
 
-### Example
+#### Example
 
 ```c
 let conn = connect("localhost", 80)?; // may fail
@@ -135,6 +136,7 @@ export fn trim_all<T: Copy, comptime usize N>(
 $ rm -r target; c30c doc && ls target/doc && sed -n '/<main>/,$p' target/doc/net.tcp.html
 warning: net.tcp: 'nothing' is not an exported declaration
 target/doc/index.html
+index-2.html
 index.html
 net.tcp.html
 net.text.html
