@@ -21,15 +21,17 @@ fn code(IOError e) -> i32 {
     return match e { IOError::NotFound => 1, IOError::PermissionDenied => 2, IOError::Unknown => 3 };
 }
 
-extern fn getpid() -> i32;
+extern fn mkdtemp(@raw u8* template) -> @raw u8*;
+extern fn rmdir(@raw u8* path) -> i32;
 extern fn unlink(@raw u8* path) -> i32;
 
 fn main() {
-    var i32 id = 0;
-    unsafe { id = getpid(); }
-    let name = format("/tmp/c30-files-test-%d\0", id).unwrap();
-    defer drop(name);
-    let path = &name.as_bytes()[0..name.len() - 1];
+    var dir = String::from("/tmp/c30-files-XXXXXX\0").unwrap();
+    defer drop(dir);
+    unsafe { assert(mkdtemp((@raw u8*)dir.as_bytes().data) != null); }
+    let name = format("%s/data", &dir.as_bytes()[0..dir.len() - 1]).unwrap();
+    defer drop(name); // format leaves a null byte after the text
+    let path = name.as_bytes();
 
     let f = File::open(path, FileMode::Write).unwrap();
     printf("wrote %zu\n", f.write("first line|\n").unwrap());
@@ -70,5 +72,8 @@ fn main() {
     printf("%zu bytes back, equal %d\n", back.len(), same);
     drop(back);
     drop(big);
-    unsafe { unlink((@raw u8*)path.data); }
+    unsafe {
+        unlink((@raw u8*)path.data);
+        assert(rmdir((@raw u8*)dir.as_bytes().data) == 0);
+    }
 }

@@ -141,6 +141,8 @@ private:
   void ownCaptures();
   bool release(const Place &p, Type *t, Loc l, int depth = 0);
   bool canRelease(Type *t, int depth = 0);
+  bool findDrop(Type *t, FnRef &m);
+  void dropArray(Val items, Loc l);
   void privateField(Type *t, size_t field, Loc l);
   void setFlag(int flag, Loc l);
   void checkStorage(Type *t, Loc l, bool bounds = true);

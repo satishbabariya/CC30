@@ -81,3 +81,21 @@ comptime {
 }
 
 fn main() {}
+
+fn dangling() -> HashMap<i32, @borrowed i32*> {
+    let i32 x = 1;
+    var m = HashMap<i32, @borrowed i32*>::new();
+    m.insert(1, &x).unwrap(); //~ E0406
+    return m;
+}
+
+struct Window { @borrowed i32* first; }
+impl Window {
+    fn other(@borrowed Self* self, @borrowed array<i32> xs) -> @borrowed array<i32> {
+        return xs; //~ E2007
+    }
+}
+
+fn cut_short() {
+    printf("a\0b"); //~ E0346
+}

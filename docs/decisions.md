@@ -43,7 +43,8 @@ to the language, so the RFC in question should be amended once it is confirmed.
 - `alloc<T>` is rejected if zeroed memory is not a valid `T`, for example when
   `T` holds a pointer that cannot be null.
 - `Vec.push` and `HashMap.insert` release the new element if they fail for lack
-  of memory, because their signatures cannot give it back.
+  of memory, because their signatures cannot give it back. An element that the
+  compiler cannot release, such as a `@move closure`, leaks in that case.
 - Fields of `@packed` structs that need alignment cannot be borrowed.
 
 **Statements**
@@ -147,7 +148,12 @@ to the language, so the RFC in question should be amended once it is confirmed.
 - `String` gives access to its text as `@borrowed array<u8>`. The type `string`
   has no lifetime, so it only ever refers to constants. A `string` converts to
   `@borrowed array<u8>` by itself.
-- `format("...", args)` takes what `printf` takes and returns a `String`.
+- `format("...", args)` takes what `printf` takes and returns a
+  `Result<String, StringError>`. The error is `Invalid` if the output is not
+  UTF-8, for example because a precision cut a character in half. No format may
+  contain `\0`, where C would silently stop.
+- `String::from` and `append` stop the program if the constant they are given is
+  not valid UTF-8 (`"\xFF"`). That is a mistake in the program, not in its input.
 - An `Arena` lends its memory instead of returning `@owned` pointers, which
   would have to be freed one by one. `reset` needs every loan to have ended.
 - A method that borrows `self` and returns a borrow returns a part of `self`

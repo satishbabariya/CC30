@@ -319,19 +319,36 @@ impl<T> Vec<T> {
     export fn push(@mut @borrowed Self* self, T value) -> Result<(), MemError> {
         unsafe {
             if (self->length == self->capacity) {
-                let usize grown = match self->capacity == 0 { true => 4, false => self->capacity * 2 };
-                let p = c_realloc((@raw void*)self->ptr, grown * if_zero(sizeof(T)));
-                if (p == null) {
-                    give_up(move(value));
-                    return Err(MemError::OutOfMemory);
+                match self->reserve(1) {
+                    Ok(_) => {}
+                    Err(e) => {
+                        give_up(move(value));
+                        return Err(e);
+                    }
                 }
-                self->ptr = (@owned T*)p;
-                self->capacity = grown;
             }
             let base = (@raw T*)&*self->ptr;
             base[self->length] = move(value);
             self->length += 1;
         }
+        return Ok(());
+    }
+
+    // Makes room for `extra` more elements, so that adding them cannot fail.
+    export fn reserve(@mut @borrowed Self* self, usize extra) -> Result<(), MemError> {
+        if (extra <= self->capacity - self->length) return Ok(());
+        let size = if_zero(sizeof(T));
+        let most = 0x7FFFFFFFFFFFFFFF_usize / size;
+        if (extra > most - self->length) return Err(MemError::OutOfMemory);
+        var grown = self->length + extra;
+        if (grown < 4) grown = 4;
+        if (self->capacity <= most / 2 && grown < self->capacity * 2) grown = self->capacity * 2;
+        unsafe {
+            let p = c_realloc((@raw void*)self->ptr, grown * size);
+            if (p == null) return Err(MemError::OutOfMemory);
+            self->ptr = (@owned T*)p;
+        }
+        self->capacity = grown;
         return Ok(());
     }
 
@@ -409,8 +426,9 @@ impl<T> Vec<T> {
 }
 
 impl<T: Copy> Vec<T> {
-    // Adds copies of `items` at the end.
+    // Adds copies of `items` at the end: all of them or, on failure, none.
     export fn extend(@mut @borrowed Self* self, @borrowed array<T> items) -> Result<(), MemError> {
+        self->reserve(items.length)?;
         for (let item in items) {
             self->push(item)?;
         }
@@ -427,9 +445,10 @@ struct Entry<K, V> {
 
 // Open addressing with linear probing. The table starts with one tag per slot:
 // 0 for an empty one, otherwise the key's hash with the highest bit set. The
-// entries follow.
+// entries follow. The type of `table` names the entries, so that the map is known
+// to hold whatever they borrow.
 export struct HashMap<K, V> {
-    private @owned u64*? table;
+    private @owned Entry<K, V>*? table;
     private usize capacity; // zero or a power of two
     private usize length;
 }
@@ -493,7 +512,7 @@ impl<K: Hashable + Comparable, V> HashMap<K, V> {
                 }
                 c_free((@raw void*)old);
             }
-            forget(replace(&mut self->table, (@owned u64*)tags));
+            forget(replace(&mut self->table, (@owned Entry<K, V>*)tags));
             self->capacity = capacity;
         }
         return Ok(());
@@ -626,7 +645,7 @@ impl<K: Hashable + Comparable, V> HashMap<K, V> {
     export fn drop(Self self) {
         var map = move(self);
         map.clear();
-        free(map.table);
+        unsafe { free(map.table); } // there is nothing left inside
     }
 }
 
@@ -674,9 +693,14 @@ export fn is_utf8(@borrowed array<u8> bytes) -> bool {
     return true;
 }
 
-fn formatted(@raw array<u8> text) -> Result<String, MemError> {
+// Takes over the output of `format`. A precision can cut a character in half.
+fn formatted(@raw array<u8> text) -> Result<String, StringError> {
     unsafe {
-        if (text.data == null) return Err(MemError::OutOfMemory);
+        if (text.data == null) return Err(StringError::OutOfMemory);
+        if (!is_utf8((@borrowed array<u8>)text)) {
+            c_free((@raw void*)text.data);
+            return Err(StringError::Invalid);
+        }
         return Ok(String { .bytes = Vec<u8> { .ptr = (@owned u8*)text.data, .length = text.length, .capacity = text.length + 1 } });
     }
 }
@@ -720,6 +744,7 @@ impl String {
     }
 
     export fn append(@mut @borrowed Self* self, string text) -> Result<(), MemError> {
+        assert(is_utf8(text), "not valid UTF-8");
         return self->bytes.extend(text);
     }
 
@@ -731,6 +756,7 @@ impl String {
     export fn push(@mut @borrowed Self* self, u32 c) -> Result<(), MemError> {
         assert(c <= 0x10FFFF && (c < 0xD800 || c >= 0xE000), "not a Unicode character");
         if (c < 0x80) return self->bytes.push((u8)c);
+        self->bytes.reserve(4)?; // never leaves part of a character behind
         if (c < 0x800) {
             self->bytes.push((u8)(0xC0 | (c >> 6)))?;
         } else {

@@ -5,7 +5,7 @@
 //! out: 1000 entries, sum 499500
 //! out: 500 entries, sum 249500, wrong 0
 //! out: 501 after
-//! out: a: 2 b: 1 c: 3
+//! out: a: 4 b: 2 c: 6
 //! out: names 2, Ada has 2 letters' worth
 //! out: cleared 0
 fn must<T>(Result<T, MemError> r) -> T { return r.expect("out of memory"); }
@@ -82,7 +82,7 @@ fn main() {
         let slot = counts.get_mut(&c);
         if (slot != null) { *slot += 1; } else { must(counts.insert(c, 1)); }
     }
-    counts.each_mut(|k, v| { *v *= 1; });
+    counts.each_mut(|k, v| { *v *= 2; });
     printf("a: %d b: %d c: %d\n", at(&counts, 'a'), at(&counts, 'b'), at(&counts, 'c'));
     drop(counts);
 

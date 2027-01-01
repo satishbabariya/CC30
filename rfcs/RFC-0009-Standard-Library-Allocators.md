@@ -141,6 +141,7 @@ Example:
 
 ```c
 var v = Vec<i32>::new();
+defer_on_err drop(v);
 v.push(10)?;
 v.push(20)?;
 drop(v);
@@ -199,7 +200,7 @@ impl String {
     fn drop(Self self);
 }
 
-format("%d of %d", 1, 2)      // Result<String, MemError>, with the rules of printf
+format("%d of %d", 1, 2)      // Result<String, StringError>, with the rules of printf
 fn is_utf8(@borrowed array<u8> bytes) -> bool;
 fn parse_int(@borrowed array<u8> text) -> Result<i64, ParseError>;
 ```

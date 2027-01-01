@@ -1,0 +1,121 @@
+//! out: dropped 1
+//! out: dropped 2
+//! out: dropped 3
+//! out: dropped 5
+//! out: dropped 6
+//! out: dropped 7
+//! out: once
+//! out: slices 2 5
+//! out: picked 2
+//! out: invalid invalid ok 0
+//! out: room 100
+//! out: borrowed 7 8
+//! out: end
+// What the compiler releases on behalf of a program, and borrows from methods.
+
+struct Noisy { @owned i32* n; }
+
+impl Noisy {
+    fn new(i32 n) -> Noisy {
+        let p = alloc<i32>(1).unwrap();
+        *p = n;
+        return Noisy { .n = p };
+    }
+    fn drop(Self self) {
+        printf("dropped %d\n", *self.n);
+        free(self.n);
+    }
+}
+
+union Slot { Empty, Full(@owned String*?) }
+
+// This 'drop' does not consume the value, so the fields are released instead.
+struct Odd { Noisy inner; }
+impl Odd {
+    fn drop(@borrowed Self* self) { printf("never called\n"); }
+}
+
+struct Text { @owned i32* data; }
+impl Text {
+    fn part(@borrowed Self* self, @borrowed i32* unrelated) -> @borrowed array<i32> {
+        unsafe { return (@borrowed array<i32>)array<i32> { .data = (@raw i32*)&*self->data, .length = 1 }; }
+    }
+}
+
+// Only methods lend from 'self' alone.
+fn pick(@borrowed i32* self, @borrowed i32* other) -> @borrowed i32* {
+    return other;
+}
+
+fn verdict(Result<String, StringError> r) {
+    match move(r) {
+        Ok(s) => { printf("ok %zu\n", s.len()); drop(s); }
+        Err(StringError::Invalid) => printf("invalid "),
+        Err(StringError::OutOfMemory) => printf("memory "),
+    }
+}
+
+fn main() {
+    var arrays = Vec<Noisy[2]>::new();
+    arrays.push([Noisy::new(1), Noisy::new(2)]).unwrap();
+    drop(arrays);
+    let Option<Noisy[1]> one = Some([Noisy::new(3)]);
+    drop(one);
+
+    let p = alloc<String>(1).unwrap();
+    drop(replace(p, String::from("full").unwrap()));
+    let full = Slot::Full(p);
+    drop(full);
+    let none = Slot::Full(null);
+    drop(none);
+
+    var odd = Vec<Odd>::new();
+    odd.push(Odd { .inner = Noisy::new(5) }).unwrap();
+    drop(odd);
+
+    {
+        let x = Some(Noisy::new(6));
+        defer drop(x);
+        drop(x);
+        let y = Some(Noisy::new(7));
+        defer drop(y);
+    }
+    printf("once\n");
+
+    let t = Text { .data = alloc<i32>(1).unwrap() };
+    *t.data = 2;
+    var i32 other = 1;
+    let part = t.part(&other);
+    other = 5; // not borrowed any more
+    printf("slices %d %d\n", part[0], other);
+    free(t.data);
+
+    let i32 a = 1;
+    let i32 b = 2;
+    printf("picked %d\n", *pick(&a, &b));
+
+    verdict(format("%.1s", "é"));
+    verdict(format("%c", (u8)0xE9));
+    verdict(format(""));
+
+    var v = Vec<i32>::new();
+    v.reserve(100).unwrap();
+    var usize before = 0;
+    var usize after = 0;
+    unsafe { before = (usize)(@raw i32*)v.as_slice().data; }
+    for (var i32 i = 0; i < 100; i++) { v.push(i).unwrap(); }
+    unsafe { after = (usize)(@raw i32*)v.as_slice().data; }
+    if (before == after) printf("room %zu\n", v.len());
+    drop(v);
+
+    let i32 x = 7;
+    let i32 y = 8;
+    var m = HashMap<i32, @borrowed i32*>::new();
+    m.insert(1, &x).unwrap();
+    m.insert(2, &y).unwrap();
+    let first = m.get(&1);
+    let two = m.get(&2);
+    if (first != null && two != null) printf("borrowed %d %d\n", **first, **two);
+    drop(m);
+    printf("end\n");
+}

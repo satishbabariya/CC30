@@ -12,6 +12,8 @@
 //! out: ab, cd, ef
 fn must<T>(Result<T, MemError> r) -> T { return r.expect("out of memory"); }
 
+fn text(Result<String, StringError> r) -> String { return r.expect("out of memory"); }
+
 fn greet(string name) -> Result<String, MemError> {
     var s = String::from("hello")?;
     defer_on_err drop(s);
@@ -58,12 +60,12 @@ fn main() {
     let u8[1] stray = [0x80];
     printf(" %d %d %d %d\n", valid(&surrogate), valid(&cut), valid(&overlong), valid(&stray));
 
-    let f = must(format("%d + %d = %d, %.2f, %s, %s, %s", 3, 4, 3 + 4, 2.5, "ok", true, s.as_bytes()));
+    let f = text(format("%d + %d = %d, %.2f, %s, %s, %s", 3, 4, 3 + 4, 2.5, "ok", true, s.as_bytes()));
     printf("%s\n", f.as_bytes());
     drop(f);
     var total: usize = 0;
     for (var i32 i = 0; i < 100; i++) {
-        var part = must(format("%03d", i));
+        var part = text(format("%03d", i));
         must(part.append(""));
         total += part.len();
         drop(part);

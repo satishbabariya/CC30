@@ -1944,6 +1944,10 @@ Lowerer::Val Lowerer::formatted(const Expr &e, size_t from, Callee::Kind k, bool
   }
   const Expr &fe = *e.args[from].value;
   const std::string &fmt = fe.str;
+  if (fmt.find('\0') != std::string::npos) {
+    d.error(fe.loc, "E0346", "a format cannot contain '\\0'").help("the output would end there; print one with '%c'");
+    return unit;
+  }
   Inst inst{};
   inst.k = Inst::Call;
   inst.loc = e.loc;
@@ -2245,20 +2249,28 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
         d.error(e.loc, "E0415", tc.str(t) + " owns nothing to release");
         return unit;
       }
-      Val items = use(v, e.loc);
-      core("drop_array", {items, constVal(Value::of(Value::Null), tc.ptr(t->elem, Own::Raw, false, true)),
-                          constVal(Value::integer(t->count), tc.usize)}, e.loc);
+      dropArray(use(v, e.loc), e.loc);
       return unit;
     }
+    // Takes over the whole value first, which cancels its deferred cleanup.
+    auto releaseAll = [&](Type *t) {
+      Rvalue r;
+      r.a = use(v, e.loc).op;
+      r.ty = t;
+      Place whole;
+      whole.local = rawLocal(t, e.loc);
+      assign(whole, r, e.loc);
+      return release(whole, t, e.loc);
+    };
     if (Type *t = tc.strip(v.ty); t->k == TK::Union && !P.findMethod(t, "drop", m0) && canRelease(t)) {
       if (!tc.needsFree(t))
         d.error(e.loc, "E0415", tc.str(t) + " owns nothing to release");
       else
-        release(v.p, t, e.loc);
+        releaseAll(t);
       return unit;
     }
-    if (Type *t = tc.strip(v.ty); mod->isPrelude && (t->isPtrLike() || !P.findMethod(v.ty, "drop", m0))) { // on behalf of the user
-      if (!release(v.p, t, e.loc))
+    if (Type *t = tc.strip(v.ty); mod->isPrelude && (t->isPtrLike() || !findDrop(t, m0))) { // on behalf of the user
+      if (!releaseAll(t))
         d.error(e.loc, "E0320", tc.str(v.ty) + " has no method 'drop'").help("define 'fn drop(Self self)' for it");
       return unit;
     }
