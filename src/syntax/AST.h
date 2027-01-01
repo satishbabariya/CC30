@@ -129,7 +129,7 @@ struct Attr {
 struct Field { // struct field, raw union member, enum or tagged union variant
   std::string name;
   TypeExprP type;
-  bool isConst = false;
+  bool isConst = false, isPrivate = false;
   std::vector<TypeExprP> payload;
   ExprP value;
   Loc loc;

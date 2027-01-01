@@ -10,3 +10,16 @@ fn main() {
 fn methods() -> i32 {
     return other::S::secret() + other::S::open(); //~ E0602
 }
+
+fn fields(@mut @borrowed other::Counter* c) -> i32 {
+    c->step = 2;
+    c->n = 1; //~ E0602
+    let p = &c->n; //~ E0602
+    return match *c { Counter { n: x, step: _ } => x, }; //~ E0602
+}
+
+fn visible_part(@borrowed other::Counter* c) -> i32 {
+    return match *c { Counter { step: s } => s, } + c->value();
+}
+
+fn build() { let c = other::Counter { .n = 1, .step = 1 }; } //~ E0602

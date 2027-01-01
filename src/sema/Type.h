@@ -25,7 +25,7 @@ struct Module;
 struct FieldT {
   std::string name;
   Type *type;
-  bool isConst;
+  bool isConst, isPrivate;
 };
 struct VariantT {
   std::string name;

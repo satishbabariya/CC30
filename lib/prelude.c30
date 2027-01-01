@@ -153,9 +153,9 @@ export fn free_array<T>(@owned array<T> items) {
 // --- Vec (RFC-0009 §5.1) ---
 
 export struct Vec<T> {
-    @owned T*? ptr;
-    usize length;
-    usize capacity;
+    private @owned T*? ptr;
+    private usize length;
+    private usize capacity;
 }
 
 impl<T> Vec<T> {

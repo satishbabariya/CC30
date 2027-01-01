@@ -10,7 +10,7 @@ const std::unordered_set<std::string> kKeywords = {
     // RFC-0002 §5.1 - §5.5
     "if", "else", "switch", "match", "for", "while", "do", "break", "continue", "return", "goto",
     "defer", "guard", "fn", "struct", "union", "enum", "type", "const", "static", "extern",
-    "export", "import", "module", "let", "var", "protocol", "impl", "void", "bool", "unsafe",
+    "export", "private", "import", "module", "let", "var", "protocol", "impl", "void", "bool", "unsafe",
     "closure", "thread", "spawn", "join", "atomic", "comptime",
     // §5.6, reserved for legacy mode. `sizeof` is also used by RFC-0016.
     "auto", "register", "volatile", "restrict", "sizeof", "typedef", "inline",
