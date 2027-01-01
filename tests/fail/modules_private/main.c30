@@ -23,3 +23,4 @@ fn visible_part(@borrowed other::Counter* c) -> i32 {
 }
 
 fn build() { let c = other::Counter { .n = 1, .step = 1 }; } //~ E0602
+fn bits() { let b = other::Bits { .n = 7 }; } //~ E0602

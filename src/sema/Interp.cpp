@@ -387,9 +387,19 @@ private:
       }
       if (r.cast == CastK::Ptr)
         return fail(l, "E1609", "pointer casts are not available in compile-time code");
+      if (r.cast == CastK::Closure) {
+        out = std::move(a);
+        return true;
+      }
       return foldCast(tc, a, r.a.ty, r.ty, r.cast, out, trap) || fail(l, "E1613", trap);
     }
     case Rvalue::Ref: {
+      if (r.lend) {
+        Value *v = place(f, r.place, l);
+        if (v)
+          out = *v;
+        return v;
+      }
       if (r.place.proj.size() && r.place.proj.back().k == Proj::Deref) { // &*p is p
         Place q = r.place;
         q.proj.pop_back();
@@ -436,6 +446,12 @@ private:
         out.elems.emplace_back();
         if (!operand(f, o, out.elems.back(), l))
           return false;
+      }
+      if (t->k == TK::Closure) {
+        Value env = std::move(out);
+        out = Value::of(Value::Agg);
+        out.fn = r.fn;
+        out.elems.push_back(std::move(env));
       }
       if (t->k == TK::Array)
         while (out.elems.size() < t->count)
@@ -487,10 +503,28 @@ private:
       fn = p.fn;
       break;
     }
+    case Callee::Closure: case Callee::Release: {
+      Value c;
+      if (!operand(f, s.callee.ptr, c, s.loc))
+        return false;
+      Value *v = c.k == Value::Ref ? c.ref : &c;
+      if (v->k != Value::Agg || !v->fn)
+        return undefined(s.loc) != nullptr;
+      fn = s.callee.k == Callee::Closure ? v->fn : v->fn->release;
+      if (!fn)
+        return true;
+      if (tc.strip(fn->params.back())->k == TK::Ptr) {
+        args.push_back(Value::of(Value::Ref));
+        args.back().ref = &v->elems[0];
+      } else {
+        args.push_back(v->elems[0]);
+      }
+      break;
+    }
     case Callee::Fn:
       break;
     }
-    if (!fn->decl->isComptime)
+    if (!fn->decl->isComptime && !fn->captures)
       return fail(s.loc, "E1601", "cannot call non-comptime function '" + fn->decl->name + "' in comptime context");
     if (fn->lowering && !fn->lowered)
       return fail(s.loc, "E1605", "'" + fn->name + "' needs its own result to compile");

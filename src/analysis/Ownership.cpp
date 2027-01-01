@@ -485,7 +485,7 @@ private:
         if (r.variant >= 0 && t->k == TK::Union)
           at.push_back(code({Proj::Downcast, r.variant}));
         Facts g = facts(s, r.ops[n]);
-        if (t->k == TK::Array) { // elements share one obligation
+        if (t->k == TK::Array || t->k == TK::Closure) { // the parts share one obligation
           if (!g.owing.empty())
             f.owing.insert(Path{});
         } else {
@@ -494,7 +494,7 @@ private:
         }
         read(s, r.ops[n], i.loc);
       }
-      if (tc.strip(r.ty)->k == TK::Slice)
+      if (tc.strip(r.ty)->k == TK::Slice || !tc.needsFree(r.ty))
         f.owing.clear();
       break;
     case Rvalue::Discr:
@@ -546,7 +546,10 @@ private:
       if (e) {
         if (i.loc.begin != v.loc.begin)
           e->note(i.loc, "it goes out of scope here");
-        e->help(tc.strip(v.ty)->isPtrLike() ? "free it, move it, or add 'defer free(...)' after creating it"
+        if (Type *t = tc.strip(placeType(tc, B, at)); t->k == TK::Closure)
+          e->help(t->closure() == ClosureKind::Once ? "call it or move it" : "release it with 'drop(...)', or add 'defer drop(...)' after creating it");
+        else
+          e->help(tc.strip(v.ty)->isPtrLike() ? "free it, move it, or add 'defer free(...)' after creating it"
                                             : "consume it, or add 'defer drop(...)' after creating it");
       }
     }
@@ -574,8 +577,8 @@ private:
         auto &c = i.callee;
         bool isFree = c.k == Callee::Fn && c.mod->isPrelude && !c.env.self &&
                       (c.decl->name == "free" || c.decl->name == "free_array" || c.decl->name == "dealloc");
-        if (c.k == Callee::Pointer)
-          read(s, c.ptr, i.loc);
+        if (c.k == Callee::Pointer || c.k == Callee::Closure || c.k == Callee::Release)
+          read(s, c.ptr, i.loc, c.k == Callee::Release);
         for (auto &a : i.args) {
           if (isFree && a.k == Operand::Move)
             checkContents(s, a, i.loc);

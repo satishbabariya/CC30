@@ -23,7 +23,8 @@ using DeclP = std::unique_ptr<Decl>;
 // would be @borrowed or @owned.
 struct Quals {
   bool owned = false, borrowed = false, mut = false, nullable = false, raw = false;
-  bool any() const { return owned || borrowed || mut || nullable || raw; }
+  bool move = false; // closures only, RFC-0017 §4.2
+  bool any() const { return owned || borrowed || mut || nullable || raw || move; }
 };
 
 struct TypeExpr {
@@ -52,6 +53,11 @@ struct FieldInit {
   Loc loc;
 };
 
+struct CaptureItem { // RFC-0017 §5.5
+  std::string mode, name;
+  Loc loc;
+};
+
 struct MatchArm {
   PatternP pat;
   ExprP guard;
@@ -77,6 +83,14 @@ struct Expr {
   TypeExprP type;                  // Cast, SizeOf, StructLit (null: from context)
   std::vector<FieldInit> fields;
   std::vector<MatchArm> arms;
+  // Closure: `op` is the prefix (move, copy, mut), `flag` says that a capture
+  // list was given. The body is fn->body, or fn->value for `|x| x + 1`.
+  std::vector<CaptureItem> captures;
+  DeclP fn;
+  ~Expr();
+  Expr() = default;
+  Expr(Expr &&) = default;
+  Expr &operator=(Expr &&) = default;
 };
 
 struct Pattern {
@@ -161,6 +175,8 @@ struct Decl {
     return nullptr;
   }
 };
+
+inline Expr::~Expr() = default;
 
 struct ImportDecl {
   std::string name;

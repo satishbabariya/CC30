@@ -503,6 +503,8 @@ private:
     if (!at("@"))
       return false;
     auto &n = cur(1).text;
+    if (n == "move" && cur(2).text == "closure")
+      return true;
     return n == "owned" || n == "borrowed" || n == "mut" || n == "nullable" || n == "raw";
   }
 
@@ -514,7 +516,7 @@ private:
     for (;;) {
       if (atQualifier()) {
         auto &n = cur(1).text;
-        (n == "owned" ? q.owned : n == "borrowed" ? q.borrowed : n == "mut" ? q.mut : n == "nullable" ? q.nullable : q.raw) = true;
+        (n == "owned" ? q.owned : n == "borrowed" ? q.borrowed : n == "mut" ? q.mut : n == "nullable" ? q.nullable : n == "raw" ? q.raw : q.move) = true;
         p_ += 2;
       } else if (at("const")) { // const T*: the default for borrows already
         p_++;
@@ -523,7 +525,7 @@ private:
         break;
       }
     }
-    if (q.owned + q.borrowed + q.raw > 1 || (q.mut && (q.owned || q.raw)))
+    if (q.owned + q.borrowed + q.raw + q.move > 1 || (q.mut && q.move) || (q.mut && (q.owned || q.raw)))
       fail(l.to(prevLoc()), "conflicting ownership qualifiers");
     if (constPointee && q.mut)
       fail(l.to(prevLoc()), "'const' conflicts with '@mut'");
@@ -561,6 +563,7 @@ private:
     while (target->kind == TypeExpr::Array)
       target = target->elem.get();
     q.nullable |= target->quals.nullable;
+    q.move |= target->quals.move;
     if (q.any())
       target->quals = q;
     t->loc = l.to(prevLoc());
@@ -581,6 +584,10 @@ private:
       }
       if (accept("->"))
         t->elem = type();
+      if (t->kind == TypeExpr::Closure && at("@") && cur(1).text == "move") { // `closure() -> void @move`, RFC-0008 §3.1
+        p_ += 2;
+        t->quals.move = true;
+      }
     } else if (accept("(")) {
       expect(")", " in unit type");
       t->kind = TypeExpr::Unit;
@@ -1059,6 +1066,66 @@ private:
     return sure && (at("-") || at("!") || at("~") || at("*") || at("&") || at("["));
   }
 
+  bool atCaptureList() const {
+    auto &m = cur(1);
+    return at("[") && m.kind == Tok::Ident && (m.text == "borrow" || m.text == "move" || m.text == "copy" || m.text == "mut") &&
+           cur(2).kind == Tok::Ident && (cur(3).is(",") || cur(3).is("]"));
+  }
+
+  // RFC-0017 §3: `|i32 x| x + 1`, `move || { ... }`, `[copy x, move buf] || { ... }`
+  ExprP closure() {
+    auto e = mke(Expr::Closure, cur().loc);
+    if (accept("[")) {
+      e->flag = true;
+      do {
+        CaptureItem c;
+        c.loc = cur().loc;
+        c.mode = ident("a capture mode");
+        if (c.mode != "borrow" && c.mode != "move" && c.mode != "copy" && c.mode != "mut")
+          fail(c.loc, "expected 'borrow', 'mut', 'move' or 'copy' before the name of a captured variable");
+        c.name = ident("a variable");
+        c.loc = c.loc.to(prevLoc());
+        e->captures.push_back(std::move(c));
+      } while (accept(","));
+      expect("]");
+      if (!at("|") && !at("||"))
+        fail(cur().loc, "expected '|' after the capture list, found " + describe(cur()));
+    } else if (cur().kind == Tok::Ident) {
+      e->op = ident("a capture mode");
+    }
+    auto f = std::make_unique<Decl>();
+    f->kind = Decl::Fn;
+    f->name = "closure";
+    f->nameLoc = cur().loc;
+    if (!accept("||")) {
+      expect("|");
+      while (!accept("|")) {
+        Param p;
+        p.loc = cur().loc;
+        if (!(cur().kind == Tok::Ident && (cur(1).is(",") || cur(1).is("|"))))
+          p.type = type();
+        p.name = ident("a parameter name");
+        p.loc = p.loc.to(prevLoc());
+        for (auto &q : f->params)
+          if (q.name == p.name && p.name != "_")
+            d_.error(p.loc, "E0608", "parameter '" + p.name + "' is declared twice");
+        f->params.push_back(std::move(p));
+        if (!at("|"))
+          expect(",");
+      }
+    }
+    f->loc = e->loc.to(prevLoc());
+    if (at("{")) {
+      f->body = withStruct([&] { return block(); });
+    } else {
+      f->value = expr();
+      f->body = mk(Stmt::Block, f->value->loc);
+    }
+    e->fn = std::move(f);
+    e->loc = e->loc.to(prevLoc());
+    return e;
+  }
+
   ExprP unary() {
     Nest n(*this);
     Loc l = cur().loc;
@@ -1088,10 +1155,9 @@ private:
       e->flag = true;
       return e;
     }
-    if (at("|") || at("||"))
-      unsupported(l, "closures", "RFC-0017");
-    if ((atIdent("move") || atIdent("copy") || atIdent("mut")) && (cur(1).is("|") || cur(1).is("||")))
-      unsupported(l, "closures", "RFC-0017");
+    if (at("|") || at("||") || atCaptureList() ||
+        ((atIdent("move") || atIdent("copy") || atIdent("mut")) && (cur(1).is("|") || cur(1).is("||"))))
+      return closure();
     if (atIdent("move") && (cur(1).is("(") || cur(1).kind == Tok::Ident)) { // move(x), match move x
       p_++;
       return wrap(Expr::Move, "move");

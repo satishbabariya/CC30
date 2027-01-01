@@ -124,11 +124,15 @@ Lowerer::Val Lowerer::coerce(Val v, Type *to, Loc l, const char *what) {
       return v;
     }
   }
+  if (to->k == TK::Closure && (from->k == TK::Fn || from->k == TK::Closure))
+    return toClosure(v, to, l, what);
   if (tc.unify(from, to)) {
     v.ty = v.op.ty = to;
     return v;
   }
   mismatch(to, from, l, what);
+  if (to->k == TK::Fn && from->k == TK::Closure)
+    d.last().help("only a closure that captures nothing can be used as a function pointer");
   return errorVal();
 }
 
@@ -218,6 +222,12 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
       r.k = PathRes::Local;
       r.local = v;
       r.type = B.locals[v].ty;
+      return r;
+    }
+    if (outer_ && isVar(first)) {
+      r.k = PathRes::Capture;
+      r.local = capture(first, e.loc);
+      r.type = captured_[r.local].inside.ty;
       return r;
     }
     if (auto *c = env.findConst(first)) {
@@ -361,7 +371,7 @@ Lowerer::Val Lowerer::pathValue(const Expr &e, Type *want) {
     if (tc.strip(r.type)->k == TK::Array || tc.strip(r.type)->k == TK::Struct)
       break;
     return constVal(r.value, r.type);
-  case PathRes::Local: case PathRes::Static:
+  case PathRes::Local: case PathRes::Capture: case PathRes::Static:
     break;
   case PathRes::Variant:
     return variantValue(r.type, r.variant, nullptr, want, e.loc);
@@ -418,6 +428,7 @@ Lowerer::PlaceV Lowerer::deref(PlaceV base, Loc l) {
     needUnsafe(l, "dereferencing a raw pointer");
   PlaceV r{base.p.with(Proj::Deref), t->elem};
   r.at = l;
+  r.captured = base.captured;
   // A shared borrow anywhere on the way makes everything behind it read-only.
   if ((t->own == Own::Borrowed && !t->mut) || (base.m == Mutability::Shared && t->own != Own::Raw)) {
     r.m = Mutability::Shared;
@@ -574,6 +585,11 @@ Lowerer::PlaceV Lowerer::place(const Expr &e, bool forWrite) {
         v.m = Mutability::LetBinding;
       return v;
     }
+    if (r.k == PathRes::Capture) {
+      PlaceV v = captured_[r.local].inside;
+      v.ty = tc.shallow(v.ty);
+      return v;
+    }
     if (r.k == PathRes::Static)
       needUnsafe(e.loc, "using a mutable static variable");
     if (r.k == PathRes::Static || (r.k == PathRes::Global && r.type->k != TK::Error)) {
@@ -680,6 +696,15 @@ Lowerer::Val Lowerer::use(const PlaceV &p, Loc l) {
     r.place = p.p.with(Proj::Deref);
     return fromRvalue(r, r.mut ? t : tc.withOwn(t, Own::Borrowed, false), l);
   }
+  if (t->k == TK::Closure && t->closure() == ClosureKind::Mut && !p.temp) { // lent, like a mutable borrow
+    Rvalue r;
+    r.k = Rvalue::Ref;
+    r.mut = r.lend = true;
+    r.place = p.p;
+    if (p.m == Mutability::Shared)
+      d.error(l, "E2004", "cannot use a '@mut closure' through a shared reference");
+    return fromRvalue(r, t, l);
+  }
   Operand o;
   o.k = Operand::Consume;
   o.place = p.p;
@@ -704,7 +729,8 @@ bool Lowerer::checkWritable(const PlaceV &p, Loc l, bool borrow) {
   case Mutability::Shared:
     d.error(l, "E2004", borrow ? "cannot borrow through a shared reference as mutable"
                                : "cannot assign through a shared reference")
-        .help("only '@mut @borrowed' and '@owned' pointers give write access");
+        .help(!p.captured.empty() ? "a closure that changes '" + p.captured + "' must be written 'mut |...| ...'"
+                                  : "only '@mut @borrowed' and '@owned' pointers give write access");
     return false;
   case Mutability::ConstField:
     d.error(l, "E0409", "'" + p.why + "' is constant and cannot be changed after initialization");
@@ -1184,6 +1210,10 @@ Lowerer::Val Lowerer::structLit(const Expr &e, Type *want) {
       tc.complete(s);
       for (size_t i = 0; i < s->fields.size(); i++)
         if (s->fields[i].name == e.fields[0].name) {
+          if (isHidden(s, i)) {
+            privateField(s, i, e.fields[0].loc);
+            return errorVal();
+          }
           r.variant = i;
           r.ops = {exprTo(*e.fields[0].value, s->fields[i].type, nullptr).op};
           return fromRvalue(r, t, e.loc);
@@ -1374,6 +1404,8 @@ Lowerer::Val Lowerer::call(const Expr &e, Type *want) {
       if (r.type->k != TK::Error)
         d.error(f.loc, "E0341", "'" + tc.str(r.type) + "' is a type, not a function");
       return errorVal();
+    case PathRes::Local: case PathRes::Capture: case PathRes::Static:
+      return callPlace(place(f), e);
     default:
       return callPointer(expr(f), e);
     }
@@ -1395,8 +1427,8 @@ Lowerer::Val Lowerer::call(const Expr &e, Type *want) {
     Type *s = tc.strip(t);
     if (s->k == TK::Struct)
       for (auto &fl : tc.complete(s)->fields)
-        if (fl.name == f.op && tc.shallow(fl.type)->k == TK::Fn)
-          return callPointer(expr(f), e);
+        if (fl.name == f.op && (tc.strip(fl.type)->k == TK::Fn || tc.strip(fl.type)->k == TK::Closure))
+          return callPlace(place(f), e);
     FnRef m;
     if (!P.findMethod(t, f.op, m)) {
       d.error(f.loc, "E0320", tc.str(t) + " has no method '" + f.op + "'");
@@ -1411,20 +1443,86 @@ Lowerer::Val Lowerer::call(const Expr &e, Type *want) {
     }
     return finishCall(m, e, &obj, want);
   }
-  return callPointer(expr(f), e);
+  return isPlaceKind(f) ? callPlace(place(f), e) : callPointer(expr(f), e);
+}
+
+// Arguments of a call through a function pointer or closure.
+bool Lowerer::callArgs(Type *t, const Expr &e, std::vector<Operand> &out) {
+  if (e.args.size() != t->args.size()) {
+    d.error(e.loc, "E0343", "expected " + std::to_string(t->args.size()) + " arguments, found " +
+                                std::to_string(e.args.size()));
+    return false;
+  }
+  bool ok = true;
+  for (size_t n = 0; n < e.args.size(); n++) {
+    if (!e.args[n].label.empty())
+      d.error(e.args[n].value->loc, "E0344", "calls through a function pointer or closure do not use labels");
+    Val v = exprTo(*e.args[n].value, t->args[n], nullptr);
+    ok &= tc.shallow(v.ty)->k != TK::Error;
+    out.push_back(pinned(v, e.loc).op);
+  }
+  return ok;
+}
+
+Lowerer::Val Lowerer::callResult(Inst i, Type *ret) {
+  ret = tc.shallow(ret);
+  i.dest.local = temp(ret, i.loc);
+  Operand o;
+  o.k = Operand::Consume;
+  o.place = i.dest;
+  o.ty = ret;
+  emit(std::move(i));
+  return {o, ret};
+}
+
+Lowerer::Val Lowerer::callPlace(const PlaceV &p, const Expr &e) {
+  if (tc.strip(p.ty)->k == TK::Closure)
+    return callClosure(p, e);
+  return callPointer(use(p, e.a->loc), e);
+}
+
+// The closure is borrowed after the arguments are computed, so that they may
+// call it as well.
+Lowerer::Val Lowerer::callClosure(const PlaceV &p, const Expr &e) {
+  Type *t = tc.strip(p.ty);
+  Inst i{};
+  i.k = Inst::Call;
+  i.loc = e.loc;
+  i.callee.k = Callee::Closure;
+  if (!callArgs(t, e, i.args))
+    return errorVal();
+  ClosureKind k = t->closure();
+  if (k == ClosureKind::Once) {
+    i.callee.ptr = use(p, e.a->loc).op;
+  } else {
+    bool mut = k != ClosureKind::Shared;
+    // A 'let' may hold such a closure: calling it does not replace it.
+    if (mut && p.m == Mutability::Shared) {
+      auto &r = d.error(e.a->loc, "E2004", "calling a " + tc.str(t) + " needs exclusive access to it");
+      if (!p.captured.empty())
+        r.help("a closure that calls '" + p.captured + "' must be written 'mut |...| ...'");
+      else
+        r.help("reach it through a variable, '@owned' or '@mut @borrowed' pointer");
+      return errorVal();
+    }
+    i.callee.ptr = refTo(p, mut, e.a->loc).op;
+  }
+  return callResult(std::move(i), t->elem);
 }
 
 Lowerer::Val Lowerer::callPointer(Val fn, const Expr &e) {
   Type *t = tc.strip(fn.ty);
   if (t->k == TK::Error)
     return errorVal();
+  if (t->k == TK::Closure) {
+    PlaceV p;
+    p.p = toPlace(fn, e.a->loc);
+    p.ty = fn.ty;
+    p.temp = true;
+    return callClosure(p, e);
+  }
   if (t->k != TK::Fn) {
     d.error(e.a->loc, "E0341", tc.str(fn.ty) + " is not callable");
-    return errorVal();
-  }
-  if (e.args.size() != t->args.size()) {
-    d.error(e.loc, "E0343", "expected " + std::to_string(t->args.size()) + " arguments, found " +
-                                std::to_string(e.args.size()));
     return errorVal();
   }
   Inst i{};
@@ -1432,25 +1530,7 @@ Lowerer::Val Lowerer::callPointer(Val fn, const Expr &e) {
   i.loc = e.loc;
   i.callee.k = Callee::Pointer;
   i.callee.ptr = pinned(fn, e.loc).op;
-  bool bad = false;
-  for (size_t n = 0; n < e.args.size(); n++) {
-    if (!e.args[n].label.empty())
-      d.error(e.args[n].value->loc, "E0344", "calls through a function pointer do not use labels");
-    Val v = exprTo(*e.args[n].value, t->args[n], nullptr);
-    bad |= tc.shallow(v.ty)->k == TK::Error;
-    i.args.push_back(pinned(v, e.loc).op);
-  }
-  if (bad)
-    return errorVal();
-  Type *ret = tc.shallow(t->elem);
-  i.dest.local = temp(ret, e.loc);
-  Place p = i.dest;
-  emit(std::move(i));
-  Operand o;
-  o.k = Operand::Consume;
-  o.place = p;
-  o.ty = ret;
-  return {o, ret};
+  return callArgs(t, e, i.args) ? callResult(std::move(i), t->elem) : errorVal();
 }
 
 Lowerer::Val Lowerer::finishCall(FnRef f, const Expr &e, const PlaceV *self, Type *want) {
@@ -1863,6 +1943,20 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
     PlaceV v = place(*(e.args[0].value->kind == Expr::Move ? e.args[0].value->a : e.args[0].value));
     if (tc.shallow(v.ty)->k == TK::Error)
       return unit;
+    if (Type *c = tc.strip(v.ty); c->k == TK::Closure) {
+      if (c->closure() != ClosureKind::Owned) {
+        d.error(e.loc, "E0415", "a " + tc.str(c) + (c->closure() == ClosureKind::Once ? " is released by calling it" : " owns nothing to release"));
+        return unit;
+      }
+      Inst i{};
+      i.k = Inst::Call;
+      i.loc = e.loc;
+      i.callee.k = Callee::Release;
+      i.callee.ptr = use(v, e.loc).op;
+      i.dest.local = rawLocal(tc.voidT, e.loc);
+      emit(std::move(i));
+      return unit;
+    }
     FnRef m;
     if (!P.findMethod(v.ty, "drop", m) || m.decl->params.size() != 1) {
       d.error(e.loc, "E0320", tc.str(v.ty) + " has no method 'drop'")
@@ -1954,7 +2048,7 @@ Lowerer::Val Lowerer::expr1(const Expr &e, Type *want) {
     return constVal(Value::integer(e.kind == Expr::SizeOf ? l.size : l.align), tc.usize);
   }
   case Expr::Closure:
-    break;
+    return closureExpr(e, want);
   }
   return errorVal();
 }

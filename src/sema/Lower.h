@@ -53,6 +53,7 @@ private:
     std::string why; // name of the binding or field that forbids mutation
     Loc at;
     bool temp = false; // holds an rvalue
+    std::string captured; // variable that a closure may only read
   };
   struct Var {
     std::string name;
@@ -76,7 +77,7 @@ private:
   };
   enum class Exit { Normal, Ok, Err, Unknown };
   struct PathRes {
-    enum Kind { None, Local, Const, Global, Static, Fn, Variant, TypeName, Builtin } k = None;
+    enum Kind { None, Local, Capture, Const, Global, Static, Fn, Variant, TypeName, Builtin } k = None;
     int local = -1;
     Value value;
     Type *type = nullptr;
@@ -85,6 +86,15 @@ private:
     Module *mod = nullptr;
     FnRef fn;
     std::string name;
+  };
+
+  // A variable of the enclosing function used inside a closure.
+  struct Captured {
+    std::string name;
+    Val value;     // what the enclosing function stores in the closure
+    PlaceV inside; // where the closure's body finds it
+    bool byRef;
+    Loc loc;
   };
 
   // blocks and instructions
@@ -118,6 +128,12 @@ private:
   bool inUnsafe() const { return unsafe_ > 0; }
   void needUnsafe(Loc l, const std::string &what);
   bool isHidden(Type *t, size_t field) const { return t->fields[field].isPrivate && t->mod != mod; }
+  bool isVar(const std::string &n) const; // a variable here or around this closure
+  int capture(const std::string &name, Loc l);
+  bool closureBody(Type *want);
+  void finishClosure();
+  void ownCaptures();
+  bool release(const Place &p, Type *t, Loc l, int depth = 0);
   void privateField(Type *t, size_t field, Loc l);
   void setFlag(int flag, Loc l);
   void checkStorage(Type *t, Loc l, bool bounds = true);
@@ -172,6 +188,12 @@ private:
   Val builtinCall(const std::string &name, const Expr &e, Type *want);
   Val finishCall(FnRef f, const Expr &e, const PlaceV *self, Type *want);
   Val callPointer(Val fn, const Expr &e);
+  Val callPlace(const PlaceV &p, const Expr &e); // calls what is stored there
+  Val callClosure(const PlaceV &p, const Expr &e);
+  bool callArgs(Type *fn, const Expr &e, std::vector<Operand> &out);
+  Val callResult(Inst i, Type *ret);
+  Val closureExpr(const Expr &e, Type *want);
+  Val toClosure(Val v, Type *to, Loc l, const char *what);
   Val variantValue(Type *u, int idx, const Expr *callE, Type *want, Loc l);
   Val formatted(const Expr &e, size_t from, mir::Callee::Kind k);
   void panicWith(std::string fmt, std::vector<Operand> args, Loc l);
@@ -205,7 +227,14 @@ private:
   std::map<int, int> flags_; // variable -> "not moved yet" flag, for deferred cleanup
   int unsafe_ = 0;
   bool inDefer_ = false, comptime_ = false;
+  bool returned_ = false; // a 'return' with a value was seen
   mir::Overflow overflow_ = mir::Overflow::Trap;
+  // Set while lowering the body of a closure.
+  Lowerer *outer_ = nullptr;
+  const Expr *closure_ = nullptr;
+  size_t outerConsts_ = 0; // constants that were visible around the closure
+  std::vector<Captured> captured_;
+  std::vector<std::unique_ptr<Lowerer>> closures_; // waiting for this function's types to be settled
 };
 
 } // namespace c30

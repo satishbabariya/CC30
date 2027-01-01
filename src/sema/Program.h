@@ -88,6 +88,11 @@ public:
   FnInst *instance(const FnRef &f);
   bool analyze(FnInst &f); // ownership and borrow checks, once per function
   bool lower(FnInst *f); // false when the body has errors
+  // A new instance for a closure expression inside `in`.
+  FnInst *closureInst(const FnInst &in, Decl *d, const GenericEnv &env);
+  // Code for a closure of type `to` that passes its call on to a captured
+  // value of type `from`: a function pointer or a borrowed closure.
+  FnInst *forwarder(Type *to, Type *from);
   std::pair<Value, Type *> constant(Decl *d, Module *m);
 
   // Compile-time evaluation. `hidden` lists runtime names in scope, to explain
@@ -124,6 +129,8 @@ private:
   std::vector<std::pair<Module *, Decl *>> impls_;
   std::vector<std::unique_ptr<FnInst>> insts_;
   std::unordered_map<std::string, FnInst *> instMap_;
+  std::vector<std::unique_ptr<Decl>> captureDecls_;
+  std::map<std::pair<Type *, Type *>, FnInst *> forwarders_;
   std::map<Decl *, std::pair<Value, Type *>> consts_;
   std::set<Decl *> constActive_;
   std::vector<std::pair<Module *, FnInst *>> inits_;

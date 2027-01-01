@@ -84,6 +84,19 @@ type Callback = closure(i32) -> bool;
 
 A `closure` type represents a callable value that **may** capture variables. It is represented internally as a struct containing captured data plus a function pointer.
 
+What a closure may do with its captures is part of its type:
+
+| Type | Meaning | Copying and calling |
+|------|---------|---------------------|
+| `closure(...) -> R` | Only reads what it captured | Can be copied; callable through any reference |
+| `@mut closure(...) -> R` | May change what it captured | Passing it on lends it, like a `@mut @borrowed` pointer; a call needs exclusive access |
+| `@owned closure(...) -> R` | Owns part of what it captured | Moves; a call needs exclusive access; released with `drop(c)` |
+| `@move closure(...) -> R` | Gives away what it captured, and borrows nothing | Moves; calling it consumes it, so it runs exactly once |
+
+The compiler picks the first type in this table that fits the body and the captures. `closure(...) -> R @move` is another spelling of the last one (RFC-0008 §3.1).
+
+A closure converts implicitly to a type further down the table, except that an `@owned closure` does not become a `@move closure`, because one call would not release what it owns. An `@owned closure` can be lent where a `@mut closure` is expected.
+
 ### 4.3 Coercion
 
 A closure with **no captures** can be implicitly coerced to a function pointer:
@@ -102,7 +115,9 @@ let f: fn(i32) -> i32 = |i32 x| x + offset;  // ERROR: captures 'offset'
 ### 4.4 Size
 
 * Function pointers: platform pointer size (8 bytes on 64-bit)
-* Closures: variable size depending on captured data. Use `@dynamic` protocol for type-erased storage (see §10).
+* Closures: always 64 bytes, of which 48 are for captured data. A borrowed variable takes one pointer. Capturing more than fits is a compile error (E1704); put the variables in a struct and capture a pointer to it.
+
+A fixed size lets closures of one type be stored in variables, structs and arrays and returned from functions, without the compiler ever allocating memory (RFC-0001 §5.4).
 
 ---
 
@@ -168,8 +183,12 @@ let c = [copy x, move buf] || {
 ```ebnf
 capture_list ::= '[' capture (',' capture)* ']'
 capture      ::= capture_mode identifier
-capture_mode ::= 'borrow' | 'move' | 'copy'
+capture_mode ::= 'borrow' | 'mut' | 'move' | 'copy'
 ```
+
+With a capture list, every variable of the enclosing function that the body uses must be listed (E1706). A list cannot be combined with a prefix.
+
+Captured copies are read-only inside the closure. What the closure owns can be changed if the variable it came from was declared with `var`.
 
 ---
 
@@ -199,14 +218,12 @@ t.join();
 If a closure passed to `spawn` borrows instead of moving, the compiler rejects it:
 
 ```
-error[E1701]: closure passed to 'spawn' must use move capture
+error[E1703]: a '@move closure' cannot hold borrows, but this one borrows from 'data'
   --> src/main.c30:12:25
    |
 12 | @owned Thread t = spawn(|| {
-   |                         ^^ this closure borrows 'data'
-   |
-   = note: borrowed references cannot escape to another thread
-   = help: use 'move ||' to transfer ownership
+   |                         ^^^^
+   = help: capture with 'move' instead, and only values that are not borrows themselves
 ```
 
 ### 6.3 Scoped Threads
@@ -230,8 +247,9 @@ fn scoped_example(@borrowed i32* data) {
 
 Closures themselves are values with ownership semantics:
 
-* A closure created with `move` captures is `@owned` — it owns the captured data
-* Dropping an `@owned` closure drops its captured data
+* A closure that captured an `@owned` value with `move` is `@owned` — it owns the captured data
+* `drop(c)` on an `@owned` closure releases its captured data: pointers are freed, and values that have a `drop` method are dropped. Forgetting to do so is a compile error, as for any owned value
+* A closure that itself frees or moves out what it captured is a `@move closure` and can only be called once
 * Closures can be moved, borrowed, or stored in structs
 
 ### 7.2 Mutable Capture
@@ -246,7 +264,9 @@ mut_c();
 printf("%d\n", count);  // prints 2
 ```
 
-While `mut_c` exists, no other borrows of `count` are permitted (aliasing rule, RFC-0020).
+While `mut_c` is in use, no other borrows of `count` are permitted (aliasing rule, RFC-0020). A `let` binding can hold such a closure: calling it does not replace it.
+
+`mut ||` borrows each captured `var` mutably. A captured `let` is borrowed immutably, unless it is a pointer or closure that gives write access by itself.
 
 ---
 
@@ -278,6 +298,12 @@ printf("%d\n", add5(10));  // 15
 
 ---
 
+### 8.3 Borrows Passed to a Closure
+
+A closure may return a borrow that it received as an argument, but it may not store it in something it captured. Callers can therefore always pass borrows of local variables to a closure. Likewise it may not store a borrow of something it owns outside itself.
+
+---
+
 ## 9. Function Pointer Compatibility
 
 ### 9.1 Conversion Rules
@@ -298,9 +324,11 @@ When passing closures to C functions expecting function pointers, only capture-l
 extern "C" fn qsort(void* base, usize count, usize size, fn(void*, void*) -> i32 cmp);
 
 // OK: no captures
-qsort(data, n, sizeof(i32), |void* a, void* b| {
-    return *(i32*)a - *(i32*)b;
-});
+unsafe {
+    qsort(data, n, sizeof(i32), |a, b| {
+        return *(i32*)a - *(i32*)b;
+    });
+}
 ```
 
 ---
@@ -317,31 +345,34 @@ struct Handler {
 }
 ```
 
-### 10.2 With Type Erasure (`@dynamic` Protocol)
+### 10.2 With Captures
 
-For closures with captures, use the `Callable` protocol (RFC-0015 §5):
+`closure` types have a fixed size (§4.4), so they can be fields like any other value:
 
 ```c
-@dynamic protocol Callable<Ret> {
-    fn call(@borrowed Self* self) -> Ret;
+struct Handler {
+    closure(i32) -> bool accepts;       // may borrow; whoever creates the Handler outlives it
+    @owned closure() -> void on_event;  // released with 'drop(h.on_event)'
 }
 
-struct EventLoop {
-    @owned Callable<void>* handler;  // type-erased closure
-}
+h.on_event();
 ```
+
+A call through such a field looks like a method call. If the type has a field and a method with the same name, the field is called.
 
 ### 10.3 With Generic Type
 
 ```c
 struct Mapper<F> {
-    F transform;  // F is a specific closure type, monomorphized
+    F transform;
 }
 
-fn map_items<F: Callable<i32>>(i32[] items, usize count, F transform) -> i32[] {
-    // ...
+fn apply<F>(F f, i32 x) -> i32 {
+    return f(x);   // F may be a function pointer or a closure type
 }
 ```
+
+No `Callable` protocol is needed: the parameter and return types are part of the closure type, which already hides what was captured.
 
 ---
 
@@ -351,30 +382,33 @@ fn map_items<F: Callable<i32>>(i32[] items, usize count, F transform) -> i32[] {
 
 ```
 error[E1702]: closure borrows 'x' which does not live long enough
-  --> src/main.c30:8:12
+  --> src/main.c30:7:15
    |
- 5 | fn make_closure() -> closure() -> i32 {
- 6 |     var i32 x = 42;
  7 |     return || x;
-   |            ^^^^^ 'x' borrowed here
- 8 | }
-   | - 'x' dropped here while still borrowed
-   |
-   = help: use 'move ||' to take ownership of 'x'
+   |               ^
+   = note: 'x' goes out of scope here while the closure can still run
+   = help: write 'move' before the parameters to give the closure its own copy or ownership
 ```
 
-### 11.2 Missing Move for Spawn
+### 11.2 Missing Move
 
 ```
-error[E1703]: cannot pass borrow-capture closure to 'spawn'
-  --> src/thread.c30:10:23
+error[E1703]: a '@move closure' cannot hold borrows, but this one borrows from 'data'
+  --> src/thread.c30:10:19
    |
 10 |     let t = spawn(|| { use(data); });
    |                   ^^^^^^^^^^^^^^^^^^
-   |
-   = note: 'spawn' requires move capture to prevent dangling references
-   = help: use 'move || { use(data); }' instead
+   = help: capture with 'move' instead, and only values that are not borrows themselves
 ```
+
+### 11.3 Others
+
+| Code | Meaning |
+|------|---------|
+| E1704 | The captured data does not fit in a closure |
+| E1705 | `copy` was used for a value that cannot be copied |
+| E1706 | A variable is missing from the capture list, or listed twice |
+| E1707 | The closure owns a value that the compiler does not know how to release |
 
 ---
 
@@ -407,18 +441,18 @@ struct Button {
     @owned closure() -> void on_click;
 }
 
-fn create_counter_button() -> @owned Button* {
-    var @owned Button* btn = alloc<Button>(1);
-    var @owned i32* count = alloc<i32>(1);
-    *count = 0;
-
-    btn->on_click = move || {
+fn create_counter_button() -> Result<Button, MemError> {
+    let count = alloc<i32>(1)?;
+    return Ok(Button { .on_click = move || {
         *count += 1;
         printf("Clicked %d times\n", *count);
-    };
-
-    return btn;
+    } });
 }
+
+// Usage:
+var button = create_counter_button()?;
+defer drop(button.on_click);
+button.on_click();
 ```
 
 ### 12.3 Sorting
@@ -460,7 +494,7 @@ Rejected. Function pointers cannot capture state, forcing users to pass context 
 
 1. **Recursive closures** — Should closures be able to call themselves? (Requires naming the closure, which contradicts anonymity)
 2. **Async closures** — If C 2030 adds async/await, how do closures interact? (Deferred to async RFC)
-3. **Closure size optimization** — Should the compiler guarantee small-closure optimization (inline storage up to N bytes)?
+3. ~~**Closure size optimization**~~ — settled in §4.4: closures store up to 48 bytes inline and never allocate
 4. **Partial application** — Should C 2030 support partial function application via closures?
 
 ---

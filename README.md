@@ -23,8 +23,8 @@ fn main() {
 
 The core language works end to end: ownership, borrow and null checking,
 generics, protocols, tagged unions and `match`, `Result` and `?`, `defer`,
-modules, compile-time execution, `unsafe` and calls into C. Closures,
-concurrency, legacy C mode and most of the standard library are not there yet.
+closures, modules, compile-time execution, `unsafe` and calls into C.
+Concurrency, legacy C mode and most of the standard library are not there yet.
 [docs/decisions.md](docs/decisions.md) lists what is missing, and what the
 compiler does where the RFCs disagree.
 

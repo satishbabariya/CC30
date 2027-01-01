@@ -304,18 +304,27 @@ Type *Program::resolveType(const TypeExpr &t, const TypeScope &s) {
     }
     return e->k == TK::Error ? e : tc.array(e, (uint64_t)v.i);
   }
-  case TypeExpr::Fn: {
+  case TypeExpr::Fn: case TypeExpr::Closure: {
     TypeScope ps = s, rs = s;
     ps.def = PtrDefault::Borrowed;
     rs.def = PtrDefault::Owned;
     std::vector<Type *> ps2;
     for (auto &a : t.args)
       ps2.push_back(resolveType(*a, ps));
-    return tc.fn(std::move(ps2), t.elem ? resolveType(*t.elem, rs) : tc.voidT);
+    Type *ret = t.elem ? resolveType(*t.elem, rs) : tc.voidT;
+    const Quals &q = t.quals;
+    bool isClosure = t.kind == TypeExpr::Closure;
+    if (q.any() && (!isClosure || q.raw || q.nullable || (q.borrowed && !q.mut))) {
+      diag.error(t.loc, "E0411", "this qualifier needs a pointer type, but '" +
+                                     std::string(isClosure ? "closure(...)" : "fn(...)") + "' is a value")
+          .help(isClosure ? "a closure type may be '@mut', '@owned' or '@move'" : "remove the qualifier");
+      return tc.error;
+    }
+    if (!isClosure)
+      return tc.fn(std::move(ps2), ret);
+    return tc.closure(std::move(ps2), ret, q.owned ? ClosureKind::Owned : q.move ? ClosureKind::Once
+                                           : q.mut ? ClosureKind::Mut : ClosureKind::Shared);
   }
-  case TypeExpr::Closure:
-    diag.error(t.loc, "E0100", "closures are not implemented yet (RFC-0017)");
-    return tc.error;
   case TypeExpr::Computed: {
     Value v;
     if (!eval(*t.expr, tc.meta, s.mod, s.env ? *s.env : GenericEnv(), v))
@@ -648,6 +657,75 @@ FnInst *Program::instance(const FnRef &f) {
   return slot;
 }
 
+FnInst *Program::closureInst(const FnInst &in, Decl *fn, const GenericEnv &env) {
+  auto d = std::make_unique<Decl>();
+  d->kind = Decl::Struct;
+  d->loc = d->nameLoc = fn->loc;
+  d->name = "captures";
+  auto f = std::make_unique<FnInst>();
+  f->decl = fn;
+  f->mod = in.mod;
+  f->env = env;
+  f->name = in.name + "::closure";
+  f->linkName = (in.linkName.empty() ? "comptime" : in.linkName) + ".closure" + std::to_string(captureDecls_.size());
+  f->generation = in.generation;
+  f->lowered = true;
+  f->captures = tc.nominal(TK::Struct, d.get(), in.mod, {});
+  f->captures->completed = true;
+  captureDecls_.push_back(std::move(d));
+  insts_.push_back(std::move(f));
+  return insts_.back().get();
+}
+
+FnInst *Program::forwarder(Type *to, Type *from) {
+  using namespace mir;
+  auto &slot = forwarders_[{to, from}];
+  if (slot)
+    return slot;
+  static Decl decl = [] {
+    Decl d;
+    d.kind = Decl::Fn;
+    d.name = "forward";
+    d.body = std::make_unique<Stmt>();
+    d.body->kind = Stmt::Block;
+    return d;
+  }();
+  FnInst in;
+  in.mod = prelude_;
+  in.linkName = "core";
+  FnInst *f = closureInst(in, &decl, {});
+  f->checked = true; // correct by construction
+  f->captures->fields.push_back({"target", from, false, false});
+  f->params = to->args;
+  Type *env = tc.ptr(f->captures, Own::Borrowed, false, false);
+  f->ret = to->elem;
+  f->body.locals.push_back({"", f->ret, {}});
+  for (auto *p : to->args)
+    f->body.locals.push_back({"", p, {}});
+  f->params.push_back(env);
+  f->body.locals.push_back({"", env, {}});
+  f->body.params = f->params.size();
+  Inst i{};
+  i.k = Inst::Call;
+  i.callee.k = from->k == TK::Fn ? Callee::Pointer : Callee::Closure;
+  i.callee.ptr.k = Operand::Copy;
+  i.callee.ptr.place.local = f->params.size();
+  i.callee.ptr.place = i.callee.ptr.place.with(Proj::Deref).with(Proj::Field, 0);
+  i.callee.ptr.ty = from;
+  for (size_t n = 0; n < to->args.size(); n++) {
+    Operand o;
+    o.k = Operand::Copy;
+    o.place.local = n + 1;
+    o.ty = to->args[n];
+    i.args.push_back(o);
+  }
+  i.dest.local = 0;
+  f->body.blocks.emplace_back();
+  f->body.blocks[0].stmts.push_back(std::move(i));
+  f->body.blocks[0].term.k = Term::Return;
+  return slot = f;
+}
+
 bool Program::analyze(FnInst &f) {
   if (!f.checked && !f.failed && f.decl->body) {
     f.checked = true;
@@ -772,10 +850,10 @@ bool Program::eval(const Expr &e, Type *want, Module *m, const GenericEnv &env, 
     *ty = tc.resolve(f->ret);
   evalDepth_--;
   std::function<bool(const Value &)> escapes = [&](const Value &v) {
-    return v.k == Value::Ref || std::any_of(v.elems.begin(), v.elems.end(), escapes);
+    return v.k == Value::Ref || (v.k == Value::Agg && v.fn) || std::any_of(v.elems.begin(), v.elems.end(), escapes);
   };
   if (ok && escapes(out)) {
-    diag.error(e.loc, "E1608", "a compile-time value cannot point to compile-time storage");
+    diag.error(e.loc, "E1608", "a compile-time value cannot point to compile-time storage or be a closure with captures");
     ok = false;
   }
   return ok;
@@ -934,7 +1012,7 @@ void Program::checkDecl(Module *m, Decl *d) {
       std::vector<Type *> all = f->params;
       all.push_back(f->ret);
       for (auto *t : all)
-        if (auto k = tc.strip(t)->k; k == TK::Struct || k == TK::Union || k == TK::RawUnion || k == TK::Array)
+        if (auto k = tc.strip(t)->k; k == TK::Struct || k == TK::Union || k == TK::RawUnion || k == TK::Array || k == TK::Closure)
           diag.error(d->loc, "E0100", "passing " + tc.str(t) + " by value to a foreign function is not implemented yet (RFC-0012)")
               .help("pass a pointer");
     }

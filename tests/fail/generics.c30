@@ -21,3 +21,5 @@ fn calls(usize n) {
     let d = sized(n); //~ E1604
     let e = id<string>(4); //~ E0304
 }
+
+fn unknown_closure() { let f = |x| x; } //~ E0301

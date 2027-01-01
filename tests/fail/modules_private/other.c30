@@ -11,3 +11,4 @@ impl Counter {
     export fn new(i32 step) -> Counter { return Counter { .n = 0, .step = step }; }
     export fn value(@borrowed Self* self) -> i32 { return self->n; }
 }
+export union Bits { private i32 n; u32 m; }

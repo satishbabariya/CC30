@@ -98,6 +98,16 @@ Type *TypeCtx::fn(std::vector<Type *> params, Type *ret) {
   t.elem = ret;
   return intern(std::move(t));
 }
+Type *TypeCtx::closure(std::vector<Type *> params, Type *ret, ClosureKind k) {
+  Type t;
+  t.k = TK::Closure;
+  t.args = std::move(params);
+  t.elem = ret;
+  t.own = k == ClosureKind::Owned || k == ClosureKind::Once ? Own::Owned : Own::Borrowed;
+  t.mut = k == ClosureKind::Mut;
+  t.nullable = k == ClosureKind::Once;
+  return intern(std::move(t));
+}
 Type *TypeCtx::nominal(TK k, Decl *d, Module *m, std::vector<Type *> args) {
   Type t;
   t.k = k;
@@ -250,16 +260,26 @@ template <class F> static bool anyPart(TypeCtx &c, Type *t, F f) {
 
 bool TypeCtx::isCopy(Type *t) {
   return !anyPart(*this, t, [&](Type *x) {
-    return (x->isPtrLike() && (x->own == Own::Owned || (x->own == Own::Borrowed && x->mut))) || x->k == TK::Infer;
+    return (x->isPtrLike() && (x->own == Own::Owned || (x->own == Own::Borrowed && x->mut))) || x->k == TK::Infer ||
+           (x->k == TK::Closure && x->closure() != ClosureKind::Shared);
   });
 }
 bool TypeCtx::needsFree(Type *t) {
-  return anyPart(*this, t, [](Type *x) { return x->isPtrLike() && x->own == Own::Owned; });
+  return anyPart(*this, t, [](Type *x) { return (x->isPtrLike() || x->k == TK::Closure) && x->own == Own::Owned; });
 }
 // Borrows may also sit in memory that the value owns.
 bool TypeCtx::hasBorrow(Type *t) {
   return anyPart(*this, t, [&](Type *x) {
+    if (x->k == TK::Closure)
+      return x->closure() != ClosureKind::Once;
     return x->isPtrLike() && (x->own == Own::Borrowed || (x->own == Own::Owned && hasBorrow(x->elem)));
+  });
+}
+bool TypeCtx::runs(Type *t) {
+  return anyPart(*this, t, [&](Type *x) {
+    if (x->k == TK::Closure)
+      return x->closure() == ClosureKind::Mut || x->closure() == ClosureKind::Owned;
+    return x->isPtrLike() && (x->own == Own::Owned || (x->own == Own::Borrowed && x->mut)) && runs(x->elem);
   });
 }
 bool TypeCtx::stores(Type *t) {
@@ -269,14 +289,14 @@ bool TypeCtx::stores(Type *t) {
   });
 }
 // Adds the types found inside t, following owned pointers and, when `borrows`
-// is set, borrowed ones. `pointees` receives what those pointers lead to.
+// is set, borrowed ones. `pointees` receives what the borrows lead to.
 static void collect(TypeCtx &c, Type *t, bool borrows, std::set<Type *> &seen, std::set<Type *> *pointees) {
   t = c.strip(t);
   if (!seen.insert(t).second)
     return;
   if (t->isPtrLike()) {
     if (t->own == Own::Owned || (borrows && t->own == Own::Borrowed)) {
-      if (pointees)
+      if (pointees && t->own == Own::Borrowed)
         pointees->insert(c.strip(t->elem));
       collect(c, t->elem, borrows, seen, pointees);
     }
@@ -307,7 +327,7 @@ bool TypeCtx::zeroValid(Type *t) {
   t->completing = true;
   bool r = true;
   switch (t->k) {
-  case TK::Fn: case TK::Infer: r = false; break;
+  case TK::Fn: case TK::Closure: case TK::Infer: r = false; break;
   case TK::Ptr: r = t->nullable || t->own == Own::Raw; break;
   case TK::Array: r = zeroValid(t->elem); break;
   case TK::Enum:
@@ -357,6 +377,7 @@ Layout TypeCtx::layout(Type *t) {
   case TK::Int: case TK::Float: return {t->bits / 8u, t->bits / 8u};
   case TK::String: case TK::Slice: return {16, 8};
   case TK::Ptr: case TK::Fn: return {8, 8};
+  case TK::Closure: return {kCaptureOffset + kCaptureSize, 8};
   case TK::Array: {
     Layout e = layout(t->elem);
     return {capped((unsigned __int128)e.size * t->count), e.align};
@@ -422,12 +443,18 @@ std::string TypeCtx::str(Type *t) {
   case TK::Meta: return "type";
   case TK::Ptr: {
     std::string e = str(t->elem);
+    if (auto k = shallow(t->elem)->k; k == TK::Fn || k == TK::Closure)
+      e = "(" + e + ")";
     return q + e + "*" + (t->nullable && t->own != Own::Raw ? "?" : "");
   }
   case TK::Slice: return q + "array<" + str(t->elem) + ">";
   case TK::Array: return str(t->elem) + "[" + std::to_string(t->count) + "]";
   case TK::Unsized: return str(t->elem) + "[]";
   case TK::Fn: return "fn(" + list(t->args) + ") -> " + str(t->elem);
+  case TK::Closure: {
+    static const char *const kind[] = {"", "@mut ", "@owned ", "@move "};
+    return kind[(int)t->closure()] + ("closure(" + list(t->args) + ") -> ") + str(t->elem);
+  }
   default: return t->decl->name + (t->args.empty() ? "" : "<" + list(t->args) + ">");
   }
 }

@@ -12,12 +12,20 @@ namespace c30 {
 
 enum class TK : uint8_t {
   Error, Infer, Never, Void, Bool, Int, Float, String, Null, Meta,
-  Struct, Union, RawUnion, Enum, Alias, Ptr, Slice, Array, Unsized, Fn
+  Struct, Union, RawUnion, Enum, Alias, Ptr, Slice, Array, Unsized, Fn, Closure
 };
 
 // `Unspec` only appears while a local declaration such as `i32* p = ...` is
 // being checked; RFC-0004 §5 infers its ownership from the initializer.
 enum class Own : uint8_t { Raw, Owned, Borrowed, Unspec };
+
+// What a closure may do with what it captured (RFC-0017 §4.2).
+enum class ClosureKind : uint8_t {
+  Shared, // closure(...): only reads it, so the closure can be copied freely
+  Mut,    // @mut closure(...): may change it; one caller at a time
+  Owned,  // @owned closure(...): owns part of it, released with drop()
+  Once    // @move closure(...): gives it away, so it runs once; borrows nothing
+};
 
 struct Type;
 struct Module;
@@ -38,12 +46,12 @@ struct Type {
   // Int / Float
   uint8_t bits = 0;
   bool isSigned = false, isSize = false;
-  // Ptr / Slice
+  // Ptr / Slice; closures use the same flags to tell their kinds apart
   Own own = Own::Raw;
   bool mut = false, nullable = false;
-  Type *elem = nullptr; // Ptr, Slice, Array, Unsized; Fn return type
+  Type *elem = nullptr; // Ptr, Slice, Array, Unsized; Fn and Closure return type
   uint64_t count = 0;   // Array
-  std::vector<Type *> args; // generic arguments, or Fn parameters
+  std::vector<Type *> args; // generic arguments, or Fn and Closure parameters
   // Nominal types
   Decl *decl = nullptr;
   Module *mod = nullptr;
@@ -56,6 +64,9 @@ struct Type {
   unsigned id = 0;
 
   bool isPtrLike() const { return k == TK::Ptr || k == TK::Slice; }
+  ClosureKind closure() const {
+    return own == Own::Owned ? (nullable ? ClosureKind::Once : ClosureKind::Owned) : mut ? ClosureKind::Mut : ClosureKind::Shared;
+  }
   bool isInt() const { return k == TK::Int; }
   bool isNominal() const {
     return k == TK::Struct || k == TK::Union || k == TK::RawUnion || k == TK::Enum || k == TK::Alias;
@@ -63,6 +74,9 @@ struct Type {
 };
 
 const uint64_t kMaxSize = 1ull << 47; // no object may be larger
+
+// A closure is { code, release, captures }, always of the same size.
+const uint64_t kCaptureSize = 48, kCaptureOffset = 16;
 
 struct Layout {
   uint64_t size = 0, align = 1;
@@ -86,6 +100,7 @@ public:
   Type *array(Type *elem, uint64_t n);
   Type *unsized(Type *elem);
   Type *fn(std::vector<Type *> params, Type *ret);
+  Type *closure(std::vector<Type *> params, Type *ret, ClosureKind k);
   Type *nominal(TK k, Decl *d, Module *m, std::vector<Type *> args);
   Type *infer();
   Type *withOwn(Type *t, Own own, bool mut); // Ptr or Slice
@@ -110,6 +125,7 @@ public:
   // Can memory of type `to` hold a borrow of something inside a `from`?
   bool canPointInto(Type *to, Type *from);
   bool stores(Type *t);    // can a borrow be stored through a value of this type?
+  bool runs(Type *t);      // does it contain closures that may change what they captured?
   Layout layout(Type *t);
   Type *strip(Type *t); // Alias -> underlying type
   std::string str(Type *t);

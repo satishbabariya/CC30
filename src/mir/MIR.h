@@ -79,6 +79,7 @@ enum class CastK : uint8_t {
   Numeric, // int/float/bool/enum conversions
   ToEnum,  // checked integer to enum
   Ptr,     // reinterpretation of a pointer
+  Closure, // closure to a less capable kind
   ToNullable,
   ToNonNull, // must be proven non-null by the ownership pass
   ArrayToSlice,
@@ -99,16 +100,21 @@ struct Rvalue {
   Overflow overflow = Overflow::Trap;
   int variant = -1;  // Agg
   std::vector<Operand> ops;
+  // Agg of a closure: its code. Null until finalize() for a function or a
+  // borrowed closure that is wrapped as a closure of another type.
+  FnInst *fn = nullptr;
+  bool capture = false; // Ref: made by a closure that borrows a variable
+  bool lend = false;    // Ref of a closure: copies it instead of pointing to it
 };
 
 struct Callee {
-  enum Kind : uint8_t { Fn, Pointer, Printf, Panic, StaticAssert } k = Fn;
+  enum Kind : uint8_t { Fn, Pointer, Closure, Release /* a closure */, Printf, Panic, StaticAssert } k = Fn;
   Decl *decl = nullptr;
   Module *mod = nullptr;
   Decl *impl = nullptr;
   GenericEnv env;
   FnInst *inst = nullptr; // filled in once the generic arguments are resolved
-  Operand ptr;
+  Operand ptr; // Pointer; Closure: a borrow of it, or the closure itself if it runs once; Release
 };
 
 struct Inst {
@@ -153,6 +159,8 @@ struct Body {
   std::vector<Block> blocks;
   unsigned params = 0;       // locals[1..params]
   Loc end;
+  int captures = -1;         // local that holds what a closure captured
+  std::vector<bool> capturedByRef; // one per captured variable
 };
 
 } // namespace mir
@@ -171,6 +179,9 @@ struct FnInst {
   int generation = 0; // length of the chain of generic calls that led here
   bool lowering = false, lowered = false, failed = false, checked = false;
   bool usedAtRuntime = false;
+  // Closures take what they captured as an extra last parameter.
+  Type *captures = nullptr;
+  FnInst *release = nullptr; // frees the captures; null if there is nothing to do
 };
 
 class TypeCtx;

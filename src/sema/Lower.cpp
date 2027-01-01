@@ -62,6 +62,7 @@ Inst &Lowerer::emit(Inst i) {
     scan(o);
   for (auto &o : i.args)
     scan(o);
+  scan(i.callee.ptr);
   Loc l = i.loc;
   int at = cur_;
   B.blocks[at].stmts.push_back(std::move(i));
@@ -440,6 +441,8 @@ void Lowerer::finalize() {
   }
   if (bad)
     return;
+  for (auto &c : closures_)
+    c->finishClosure();
   auto op = [&](Operand &o) {
     fix(o.ty);
     if (o.k == Operand::Consume)
@@ -458,6 +461,8 @@ void Lowerer::finalize() {
         op(o);
       for (auto &o : s.args)
         op(o);
+      if (s.k == Inst::Assign && s.rv.k == Rvalue::Agg && s.rv.ty->k == TK::Closure && !s.rv.fn)
+        s.rv.fn = P.forwarder(s.rv.ty, s.rv.ops[0].ty);
       if (s.k != Inst::Call)
         continue;
       op(s.callee.ptr);
@@ -680,9 +685,10 @@ static bool hasUnspec(TypeCtx &tc, Type *t) {
   t = tc.shallow(t);
   if (t->isPtrLike() && t->own == Own::Unspec)
     return true;
-  if (t->elem && t->k != TK::Fn && hasUnspec(tc, t->elem))
+  bool isFn = t->k == TK::Fn || t->k == TK::Closure;
+  if (t->elem && !isFn && hasUnspec(tc, t->elem))
     return true;
-  return t->k != TK::Fn && std::any_of(t->args.begin(), t->args.end(), [&](Type *a) { return hasUnspec(tc, a); });
+  return !isFn && std::any_of(t->args.begin(), t->args.end(), [&](Type *a) { return hasUnspec(tc, a); });
 }
 
 void Lowerer::let(const Stmt &s) {
@@ -988,7 +994,9 @@ void Lowerer::returnValue(const Expr *e, Loc l) {
     how = Exit::Ok;
   if (e) {
     push();
-    Val v = exprTo(*e, ret, "return value");
+    Val v = expr(*e, ret);
+    returned_ |= tc.shallow(v.ty)->k != TK::Never;
+    v = coerce(v, ret, e->loc, "return value");
     Module *owner = nullptr;
     if (e->kind == Expr::Call && e->a->kind == Expr::Path && e->a->path.size() == 1 &&
         lookupVar(e->a->path[0].name) < 0 && !P.lookup(mod, e->a->path[0].name, owner, e->loc)) {
@@ -1004,7 +1012,7 @@ void Lowerer::returnValue(const Expr *e, Loc l) {
     p.local = 0;
     assign(p, std::move(r), e->loc);
     pop();
-  } else if (ret->k != TK::Void && ret->k != TK::Error) {
+  } else if (ret->k != TK::Void && ret->k != TK::Error && !tc.unify(ret, tc.voidT)) {
     d.error(l, "E0709", "expected a value of type " + tc.str(ret) + " after 'return'");
   }
   cleanup(0, how, l);

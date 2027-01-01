@@ -1,0 +1,76 @@
+// More closures: C callbacks, containers, generics, '?', nesting.
+//! out: 1 3 5 7 9 
+//! out: 13
+//! out: len 3
+//! out: 0 0 10 1 20 2 
+//! out: gen 9 2
+//! out: ok 8
+//! out: err -4
+//! out: 8
+//! out: circle 4
+//! out: inner 5
+//! out: total 8
+//! out: opt 2
+//! out: 2 10
+//! out: hi
+extern fn qsort(@raw void* base, usize count, usize size, fn(@raw void*, @raw void*) -> i32 cmp);
+struct P { i32 a; i32 b; }
+impl P {
+    fn adder(@borrowed Self* self) -> closure(i32) -> i32 { return move |i32 x| x + self->a + self->b; }
+}
+fn must<T>(Result<T, MemError> r) -> T { match move r { Ok(v) => { return v; }, Err(_) => panic("memory") } }
+fn twice(@mut closure() -> void f) { f(); f(); }
+fn gen<T>(T v, i32 n) -> i32 { let f = |i32 k| { let t = v; return k + (i32)sizeof(T); }; return f(n); }
+fn parse(i32 x) -> Result<i32, i32> { if (x > 0) { return Ok(x); } return Err(x); }
+fn compose<A, B, C>(closure(A) -> B f, closure(B) -> C g, A x) -> C { return g(f(x)); }
+union Shape { Circle(@owned i32*), None }
+fn main() {
+    var i32[5] xs = [5, 3, 9, 1, 7];
+    unsafe { qsort((@raw void*)&mut xs, 5, sizeof(i32), |a, b| *(i32*)a - *(i32*)b); }
+    for (var usize i = 0; i < 5; i++) { printf("%d ", xs[i]); } printf("\n");
+    let p = P { .a = 1, .b = 2 };
+    let ad = p.adder();
+    printf("%d\n", ad(10));
+
+    var v: Vec<i32> = Vec::new();
+    let push = move || { must(v.push((i32)v.len())); return v.len(); };
+    twice(mut || { push(); });
+    printf("len %d\n", push());
+    drop(push);
+
+    var fs: Vec<closure(i32) -> i32> = Vec::new();
+    for (var i32 i = 0; i < 3; i++) { must(fs.push(copy |i32 x| x * i)); }
+    for (var usize i = 0; i < fs.len(); i++) { let f = fs[i]; printf("%d %d ", f(10), fs[i](1)); }
+    printf("\n");
+    drop(fs); part2();
+}
+fn part2() {
+    printf("gen %d %d\n", gen((i64)1, 1), gen((u8)1, 1));
+    let closure(i32) -> Result<i32, i32> dbl = |x| { let y = parse(x)?; return Ok(y * 2); };
+    match dbl(4) { Ok(v) => printf("ok %d\n", v), Err(e) => printf("err %d\n", e) }
+    match dbl(-4) { Ok(v) => printf("ok %d\n", v), Err(e) => printf("err %d\n", e) }
+    printf("%d\n", compose(|i32 x| x + 1, |i32 y| (i64)y * 2, 3));
+    let s = Shape::Circle(must(alloc<i32>(1)));
+    let eat = move |i32 k| { match move s { Circle(q) => { *q = k; printf("circle %d\n", *q); free(q); }, None => {} } };
+    eat(4);
+    let q = must(alloc<i32>(1));
+    *q = 5;
+    let outer = move || { let inner = move || { printf("inner %d\n", *q); free(q); }; inner(); };
+    outer();
+    var i32 total = 0;
+    {
+        defer { let g = mut |i32 k| total += k; g(3); g(4); }
+        if (total == 0) { total = 1; }
+    }
+    printf("total %d\n", total);
+    let c1 = counter(1); 
+    var Option<@owned closure() -> i32> oc = Some(c1);
+    match move oc { Some(f) => { printf("opt %d\n", f()); drop(f); }, None => {} }
+    let arr = [|i32 x| x + 1, |i32 x| x * 5];
+    printf("%d %d\n", arr[0](1), arr[1](2));
+    let closure() -> void nothing = || {};
+    nothing();
+    let str = || "hi";
+    printf("%s\n", str());
+}
+fn counter(i32 s) -> @owned closure() -> i32 { let p = must(alloc<i32>(1)); *p = s; return move || { *p += 1; return *p; }; }
