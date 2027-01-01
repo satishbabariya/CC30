@@ -28,7 +28,7 @@ jobs:
           echo "CMAKE_PREFIX_PATH=$(brew --prefix llvm@18):$(brew --prefix zstd)" >> "$GITHUB_ENV"
           echo "$(brew --prefix gnu-sed)/libexec/gnubin" >> "$GITHUB_PATH"
       - name: Build
-        run: cmake -S . -B build -G Ninja -DC30_STATIC=ON && cmake --build build
+        run: cmake -S . -B build -G Ninja -DC30_STATIC=ON && cmake --build build -- -k 0
       - name: Package
         run: scripts/package.sh build/c30c out
       - name: Test what is in the package

@@ -262,7 +262,7 @@ bool buildModules(Program &p, const std::string &cache, const std::vector<std::s
   }
   std::string self = ownPath();
   std::vector<std::string> common = {C30_VERSION, std::to_string(fs::file_size(self, ec)),
-                                     std::to_string(fs::last_write_time(self, ec).time_since_epoch().count())};
+                                     std::to_string((long long)fs::last_write_time(self, ec).time_since_epoch().count())};
   common.insert(common.end(), flags.begin(), flags.end());
   std::string base = hashOf(common);
 
