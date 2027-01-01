@@ -53,6 +53,11 @@ public:
     for (auto &f : P.instances())
       if (f->usedAtRuntime && f->decl->body)
         function(f.get());
+    if (separate()) // others may use them
+      for (auto *m : P.order())
+        for (auto &d : m->ast.decls)
+          if (d->kind == Decl::Static && d->shared && !d->isExtern)
+            global(d.get());
     entry();
     while (!queue_.empty()) {
       FnInst *f = queue_.front();
@@ -524,6 +529,8 @@ private:
       if (auto *old = M.getFunction(f->linkName))
         return slot = old;
     bool ext = f->decl->isExtern || (f->decl->exported && !f->mod->isPrelude);
+    if (separate() && !f->decl->isExtern) // other objects may have the same generic instance
+      ext = P.isShared(*f);
     Abi a = abi(f->params, f->ret, f->decl->variadic, f->captures);
     auto *fn = llvm::Function::Create(a.ty,
                                       ext ? llvm::Function::ExternalLinkage : llvm::Function::InternalLinkage, f->linkName, M);
@@ -640,6 +647,8 @@ private:
     return slot;
   }
 
+  bool separate() const { return !P.opts.interfaces.empty(); }
+
   llvm::GlobalVariable *global(Decl *d) {
     auto &slot = globals_[d];
     if (slot)
@@ -657,16 +666,20 @@ private:
       return slot;
     }
     auto c = P.constant(d, m);
-    auto *init = constant(c.first, c.second);
-    bool isStatic = d->kind == Decl::Static;
+    bool isStatic = d->kind == Decl::Static, elsewhere = isStatic && m->isInterface;
+    auto *init = elsewhere ? nullptr : constant(c.first, c.second);
     std::string n = m->isPrelude ? "core" : m->name;
     bool ext = d->exported && !m->isPrelude;
     std::replace(n.begin(), n.end(), '.', '_');
-    slot = new llvm::GlobalVariable(M, init->getType(), !isStatic,
-                                    ext ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage, init,
+    auto linkage = ext || elsewhere ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
+    if (separate())
+      linkage = !isStatic ? llvm::GlobalValue::InternalLinkage // each object has a copy of what it uses
+                : m->isPrelude ? llvm::GlobalValue::LinkOnceODRLinkage
+                : elsewhere || d->shared ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
+    slot = new llvm::GlobalVariable(M, init ? init->getType() : type(c.second), !isStatic, linkage, init,
                                     n + (n.empty() ? "" : ext ? "_" : ".") + d->name);
     slot->setAlignment(align(c.second));
-    if (dbg_)
+    if (dbg_ && !elsewhere)
       dbg_->global(d, c.second, slot);
     slot->setThreadLocal(d->threadLocal);
     return slot;
@@ -711,7 +724,7 @@ private:
     llvm::IRBuilder<>::InsertPointGuard g(ir);
     ir.SetInsertPoint(llvm::BasicBlock::Create(C, "", onPanic_));
     ir.SetCurrentDebugLocation({});
-    if (std::any_of(fns_.begin(), fns_.end(), [](auto &x) { return x.first->mod->isPrelude && x.first->decl->name == "start"; }))
+    if (separate() || std::any_of(fns_.begin(), fns_.end(), [](auto &x) { return x.first->mod->isPrelude && x.first->decl->name == "start"; }))
       ir.CreateCall(function(P.panicHook()));
     ir.CreateRetVoid();
   }

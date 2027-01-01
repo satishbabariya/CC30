@@ -30,12 +30,15 @@ add_executable(c30c
   src/sema/LowerExpr.cpp
   src/sema/LowerClosure.cpp
   src/sema/PatternCheck.cpp
+  src/sema/Interface.cpp
   src/sema/Interp.cpp
   src/mir/MIR.cpp
   src/analysis/Ownership.cpp
   src/analysis/Borrow.cpp
   src/codegen/CodeGen.cpp
   src/codegen/Debug.cpp
+  src/driver/Manifest.cpp
+  src/driver/Build.cpp
   src/driver/main.cpp
   ${PRELUDE_CPP})
 target_include_directories(c30c PRIVATE src)

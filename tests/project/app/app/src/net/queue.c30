@@ -1,0 +1,50 @@
+module net.queue;
+
+comptime i32 LIMIT = 1;
+comptime string GREETING = "";
+const i32 STEP = 3;
+static atomic<i32> created = 0;      // used by generic functions in other modules
+export static atomic<i32> visible = 5;
+thread_local @raw Entry* last;
+
+struct Entry { i32 id; }
+
+// Private, but a generic function needs it.
+fn next_id() -> i32 { return fetch_add(created, STEP) + STEP; }
+fn unused_outside() -> i32 { return 1; }
+
+export struct Queue<T> { private Vec<T> items; i32 id; private Kind kind; }
+enum Kind : u8 { Small, Large }
+
+impl<T> Queue<T> {
+    export fn new() -> Queue<T> {
+        return Queue<T> { .items = Vec<T>::new(), .id = next_id(), .kind = Self::kind_for(LIMIT) };
+    }
+    fn kind_for(i32 limit) -> Kind { return match limit > 10 { true => Kind::Large, false => Kind::Small }; }
+    export fn put(@mut @borrowed Self* self, T value) {
+        assert((i32)self->items.len() < LIMIT, "the queue is full");   /* a comment
+           over two lines */ self->items.push(value).unwrap();
+    }
+    export fn is_large(@borrowed Self* self) -> bool { return self->kind == Kind::Large; }
+    export fn len(@borrowed Self* self) -> usize { return self->items.len(); }
+    fn drop(Self self) { drop(self.items); }
+}
+
+export struct Name { private String text; }
+impl Name {
+    export fn of(string s) -> Name { return Name { .text = String::from(s).unwrap() }; }
+    export fn shout(@borrowed Self* self) -> usize { return self->hidden() + 1; }
+    fn hidden(@borrowed Self* self) -> usize { return self->text.as_bytes().length; }
+    fn drop(Self self) { drop(self.text); }
+}
+impl Hashable for Name { fn hash(@borrowed Self* self) -> u64 { return 7; } }
+
+export comptime fn cube(i32 n) -> i32 { return helper(n) * n; }
+comptime fn helper(i32 n) -> i32 { return n * n; }
+export fn greeting() -> string { return GREETING; }
+export fn later(i32 n) -> @owned closure(i32) -> i32 { return move |x| x + n; }
+
+init { printf("queue ready\n"); }
+
+@test
+fn test_ids() { assert(next_id() > 0); }

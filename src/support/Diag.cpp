@@ -1,6 +1,8 @@
 #include "support/Diag.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 namespace c30 {
 
@@ -26,10 +28,34 @@ void Diag::lineCol(Loc l, unsigned &line, unsigned &col) const {
   col = l.begin - ls[line - 1] + 1;
 }
 
+const std::string &Diag::readOrigins(uint32_t file) {
+  auto &f = *files_[file];
+  unsigned next = 0;
+  for (size_t i = 0; i < f.lineStarts.size(); i++) {
+    const char *s = f.text.c_str() + f.lineStarts[i];
+    bool mark = !strncmp(s, "//@ ", 4);
+    f.shown.push_back(mark || !next ? 0 : next++);
+    if (mark && !i)
+      f.origin = std::string(s + 4, strcspn(s + 4, "\n"));
+    else if (mark)
+      next = strtoul(s + 4, nullptr, 10);
+  }
+  return f.origin;
+}
+
+const std::string &Diag::origin(Loc l, unsigned &line, unsigned &col) const {
+  auto &f = *files_[l.file];
+  lineCol(l, line, col);
+  if (f.shown.empty() || !f.shown[line - 1])
+    return f.path;
+  line = f.shown[line - 1];
+  return f.origin;
+}
+
 std::string Diag::str(Loc l) const {
   unsigned line, col;
-  lineCol(l, line, col);
-  return files_[l.file]->path + ":" + std::to_string(line) + ":" + std::to_string(col);
+  const std::string &path = origin(l, line, col);
+  return path + ":" + std::to_string(line) + ":" + std::to_string(col);
 }
 
 DiagRecord &Diag::error(Loc l, std::string code, std::string msg) {

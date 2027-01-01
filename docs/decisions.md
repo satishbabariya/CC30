@@ -137,6 +137,25 @@ to the language, so the RFC in question should be amended once it is confirmed.
   zero byte behind every string literal. Other strings may not have one.
 - `%s` prints a `@raw u8*` up to its zero byte, in `unsafe` code.
 
+## Projects and separate compilation (RFC-0021 has been amended)
+
+- `c30c build` compiles each module to its own object file, in parallel, and only
+  if the module or an interface that it depends on changed. An optimized build
+  compiles the program as a whole, so that functions of other modules can be
+  inlined. That replaces LTO.
+- A `.c30i` file is CC30 source. Generic and `comptime` functions keep their
+  bodies, and the private declarations that they use stay private. Errors that
+  name them still say so.
+- Lines of an interface count in the file it was made from, because panic
+  messages show them. Moving a generic function to another line therefore
+  recompiles the modules that depend on it. Other functions can move freely.
+- Each object file has its own copy of the generic instances it uses. Merging
+  them by symbol name is only safe once the names are unique for each type.
+- `init` blocks run when a CC30 `main` starts. A C program that links a CC30
+  library does not run them.
+- Dependencies need a `path`. Without a registry there is nothing for a lock file
+  to record.
+
 ## Opaque structs and conditional imports (RFC-0006 has been amended)
 
 - `struct X;` means that C defines `X`. CC30 modules hide the contents of their
@@ -224,9 +243,8 @@ to the language, so the RFC in question should be amended once it is confirmed.
 Using any of these reports `E0100` with the RFC that defines it, or an unknown
 name for library parts.
 
-- `.c30i` interface files (RFC-0021 §7.2)
-- `c30.toml`, incremental builds, `fmt`, `doc`, cross compilation, sanitizers
-  (RFC-0021)
+- `fmt`, `doc`, cross compilation, sanitizers, shared libraries, `--lto`,
+  `--emit-makefile`, a package registry and its lock file (RFC-0021)
 
 ## Error codes
 

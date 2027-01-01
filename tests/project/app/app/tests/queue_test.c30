@@ -1,0 +1,10 @@
+module queue_test;
+import net.queue;
+
+@test
+fn keeps_what_it_gets() {
+    var q = Queue<i32>::new();
+    defer drop(q);
+    q.put(1);
+    assert_eq(q.len(), 1);
+}

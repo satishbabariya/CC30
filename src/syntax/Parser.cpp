@@ -234,6 +234,13 @@ private:
   }
 
   DeclP decl() {
+    uint32_t start = cur().loc.begin;
+    auto d = decl1();
+    d->start = start;
+    d->end = prevLoc().end;
+    return d;
+  }
+  DeclP decl1() {
     auto d = std::make_unique<Decl>();
     d->attrs = attributes();
     d->loc = cur().loc;
@@ -336,14 +343,17 @@ private:
       }
       expect("{");
       while (!accept("}")) {
+        uint32_t start = cur().loc.begin;
         auto as = attributes();
         auto f = std::make_unique<Decl>();
+        f->start = start;
         f->attrs = std::move(as);
         f->loc = cur().loc;
         f->exported = accept("export");
         f->isUnsafe = accept("unsafe");
         f->isComptime = accept("comptime");
         fnDecl(*f);
+        f->end = prevLoc().end;
         d->members.push_back(std::move(f));
       }
     } else if (accept("const")) {
@@ -354,12 +364,13 @@ private:
       d->kind = Decl::Static;
       d->type = type();
       globalTail(*d);
-    } else if (atIdent("init") && cur(1).is("{")) {
+    } else if (atIdent("init") && (cur(1).is("{") || cur(1).is(";"))) {
       d->kind = Decl::Init;
       d->name = "init";
       d->nameLoc = cur().loc;
       p_++;
-      d->body = block();
+      if (!accept(";")) // the init block of a module interface
+        d->body = block();
     } else if (at("let") || at("var")) {
       fail(cur().loc, "'" + cur().text + "' is only allowed inside functions",
            "use 'const', 'comptime' or 'static' at module level");
@@ -1562,6 +1573,10 @@ private:
 
 } // namespace
 
-ModuleAST parseModule(Diag &diag, uint32_t file, bool prelude, bool legacy) { return Parser(diag, file, prelude, legacy).run(); }
+ModuleAST parseModule(Diag &diag, uint32_t file, bool prelude, bool legacy) {
+  ModuleAST m = Parser(diag, file, prelude, legacy).run();
+  m.file = file;
+  return m;
+}
 
 } // namespace c30

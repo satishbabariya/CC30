@@ -1,0 +1,13 @@
+/// Areas of shapes.
+module shapes.area;
+
+@dynamic export protocol Shape { fn area(@borrowed Self* self) -> i32; }
+
+export struct Rect { i32 w; i32 h; }
+impl Shape for Rect { fn area(@borrowed Self* self) -> i32 { return self->w * self->h; } }
+
+export fn total(@borrowed array<@borrowed Shape*> all) -> i32 {
+    var sum = 0;
+    for (let s in all) sum += s->area();
+    return sum;
+}

@@ -18,6 +18,8 @@ struct Module {
   ModuleAST ast;
   bool isPrelude = false;
   bool isLegacy = false; // a C header
+  bool isInterface = false; // from a .c30i file: compiled separately
+  std::string interface;    // text for its own .c30i file, if wanted
   std::map<std::string, std::string> missing; // names of the header that CC30 cannot use, and why
   std::map<std::string, Decl *> symbols;
   std::vector<Module *> imports;
@@ -56,6 +58,9 @@ struct Options {
   uint64_t iterationLimit = 65536; // RFC-0016 §5.4
   bool freestanding = false;
   std::vector<std::string> includeDirs; // for C headers
+  std::string interfaces; // directory of .c30i files; if set, each module is compiled on its own
+  std::vector<std::string> sourceDirs; // where imports are looked up after the root
+  bool makeInterfaces = false; // fill in Module::interface
 };
 
 class Program {
@@ -78,6 +83,7 @@ public:
   const std::vector<FnInst *> &tests() const { return tests_; }
   // Is f the function of a @dynamic protocol itself, and not of a type?
   static bool isDynamic(const FnInst &f) { return f.impl && f.impl->kind == Decl::Protocol; }
+  const std::vector<Module *> &roots() const { return roots_; } // the files given to load()
   FnInst *mainFn() const { return main_; }
   Module *prelude() const { return prelude_; }
   FnInst *panicHook() const { return panicHook_; } // null if no threads are started
@@ -106,6 +112,8 @@ public:
   std::vector<FnInst *> &vtable(Type *t, Decl *protocol) { return vtables_[{t, protocol}]; }
   bool checkBounds(const std::vector<GenericParam> &gs, const GenericEnv &env, Module *m, Loc loc);
 
+  // Can code in other object files call f? Only used when modules are compiled separately.
+  bool isShared(const FnInst &f) const;
   FnInst *instance(const FnRef &f);
   bool analyze(FnInst &f); // ownership and borrow checks, once per function
   bool lower(FnInst *f); // false when the body has errors
@@ -150,7 +158,7 @@ private:
   bool runSynthetic(FnInst &f, Value &out);
 
   std::vector<std::unique_ptr<Module>> modules_;
-  std::vector<Module *> order_;
+  std::vector<Module *> order_, roots_;
   std::map<std::string, Module *> headers_;
   std::string root_, stdlib_;
   Module *prelude_ = nullptr;
@@ -170,6 +178,9 @@ private:
   unsigned evalDepth_ = 0;
   std::string unmet_;
 };
+
+// The text of a module's .c30i file (Interface.cpp). Marks what is in it as shared.
+std::string interfaceOf(Diag &d, Module *m);
 
 // Lowering entry points (Lower.cpp).
 void lowerFunction(Program &p, FnInst &f);
