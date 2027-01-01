@@ -1,3 +1,5 @@
-struct Big { i64 a; i64 b; i64 c; }
-extern fn take(Big b); //~ E0100
-extern fn give() -> Big; //~ E0100
+// Structs can be passed to C by value, but C has no such thing for these.
+extern fn take(i32[4] b); //~ E0704
+extern fn give() -> i32[4]; //~ E0704
+extern fn call(closure() -> void f); //~ E0704
+fn main() {}

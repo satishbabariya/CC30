@@ -1145,13 +1145,13 @@ void Program::checkDecl(Module *m, Decl *d) {
     if (generic)
       break;
     FnInst *f = instance({d, m, nullptr, {}});
-    if (d->isExtern) { // these are passed by address, unlike in the C ABI
+    if (d->isExtern) {
       std::vector<Type *> all = f->params;
       all.push_back(f->ret);
       for (auto *t : all)
-        if (auto k = tc.strip(t)->k; k == TK::Struct || k == TK::Union || k == TK::RawUnion || k == TK::Array || k == TK::Closure)
-          diag.error(d->loc, "E0100", "passing " + tc.str(t) + " by value to a foreign function is not implemented yet (RFC-0012)")
-              .help("pass a pointer");
+        if (auto k = tc.strip(t)->k; k == TK::Array || k == TK::Closure)
+          diag.error(d->loc, "E0704", "C cannot pass or return " + tc.str(t) + " by value")
+              .help(k == TK::Array ? "pass a pointer, or put the array into a struct" : "pass a 'fn' and a pointer to its data");
     }
     lower(f);
     f->usedAtRuntime = !d->isComptime && !m->isPrelude;

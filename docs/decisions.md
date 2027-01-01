@@ -89,9 +89,11 @@ to the language, so the RFC in question should be amended once it is confirmed.
   RFC-0008 names its lock guards that way.
 - The `Callable` protocol of RFC-0017 §10 was dropped: closure types already
   hide what was captured.
-- CC30 functions pass structs by address. Passing one by value to or from C is
-  rejected for `extern` functions, but C code calling an exported function has
-  to know about it.
+- Every function follows the calling convention of C on the target (RFC-0012
+  §4.1), so structs and unions pass by value between CC30 and C in both
+  directions. A tagged union is a C struct of an `int` tag and a union. Fixed
+  arrays and closures have no counterpart in C; `extern` functions cannot take
+  them by value. x86-64 and AArch64 are supported, except on Windows.
 
 **Threads** (RFC-0008 has been amended with these)
 - `spawn` returns a `Thread` that must be joined or detached. Nothing in a
@@ -166,8 +168,7 @@ Using any of these reports `E0100` with the RFC that defines it, or an unknown
 name for library parts.
 
 - `@dynamic` protocols (RFC-0015 §5.5)
-- structs passed to or from C by value (RFC-0012), opaque structs outside of C
-  headers, conditional imports, `.c30i`
+- opaque structs outside of C headers, conditional imports, `.c30i`
   interface files (RFC-0006, RFC-0010)
 - the `Allocator` protocol, so containers always use the system heap, and
   containers with a fixed capacity (RFC-0009)

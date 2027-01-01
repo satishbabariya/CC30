@@ -474,10 +474,6 @@ private:
     case CType::Scalar:
       return t.text;
     case CType::Record:
-      if (u != Use::Field && u != Use::Pointee) {
-        why = "passing structs by value to or from C is not implemented yet (RFC-0012)";
-        return {};
-      }
       if (opaque(t.record)) {
         why = "it contains a struct that CC30 cannot describe";
         return {};
