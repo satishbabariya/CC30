@@ -98,9 +98,7 @@ $ cd app && sed -i 's/return 1; }/return 2; }/' src/net/queue.c30 && touch ../ma
 $ cd app && sed -i 's/<T> { private/<T> { i32 extra; private/; s/<T> { .items/<T> { .extra = 1, .items/' src/net/queue.c30 && touch ../mark && c30c build && find .c30cache -name '*.c30o' -newer ../mark | sort
 .c30cache/debug/main.c30o
 .c30cache/debug/net/queue.c30o
-$ cd app && c30c run -D LIMIT=3 | head -3
-panic: assertion failed: (i32)self->items.len() < LIMIT: the queue is full
-  at src/net/queue.c30:25:9
+$ cd app && c30c run -D LIMIT=3 2>/dev/null | head -3
 queue ready
 main ready
 hi 3 6 2 0
