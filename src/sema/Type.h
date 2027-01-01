@@ -75,7 +75,6 @@ struct Type {
   }
 };
 
-const uint64_t kMaxSize = 1ull << 47; // no object may be larger
 
 // A closure is { code, release, captures }, always of the same size.
 const uint64_t kCaptureSize = 48, kCaptureOffset = 16;
@@ -86,7 +85,11 @@ struct Layout {
 
 class TypeCtx {
 public:
-  TypeCtx();
+  // `pointerSize` is that of the target, in bytes.
+  explicit TypeCtx(unsigned pointerSize);
+
+  const unsigned pointerSize;
+  const uint64_t maxSize; // no object may be larger
   Type *error, *never, *voidT, *boolT, *string, *null, *meta;
   Type *i8, *i16, *i32, *i64, *u8, *u16, *u32, *u64, *usize, *isize, *f32, *f64;
 

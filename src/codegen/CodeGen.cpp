@@ -27,7 +27,7 @@ class CodeGen {
 public:
   CodeGen(Program &p, const CodeGenOptions &o)
       : P(p), tc(p.tc), O(o), M("c30", C), ir(C), ptr_(llvm::PointerType::get(C, 0)),
-        pair_(llvm::StructType::get(C, {ptr_, llvm::Type::getInt64Ty(C)})), fat_(llvm::StructType::get(C, {ptr_, ptr_})) {}
+        size_(llvm::Type::getIntNTy(C, 8 * p.tc.pointerSize)), pair_(llvm::StructType::get(C, {ptr_, size_})), fat_(llvm::StructType::get(C, {ptr_, ptr_})) {}
 
   bool run(const std::string &out) {
     LLVMInitializeX86TargetInfo();
@@ -38,6 +38,10 @@ public:
     LLVMInitializeAArch64Target();
     LLVMInitializeAArch64TargetMC();
     LLVMInitializeAArch64AsmPrinter();
+    LLVMInitializeARMTargetInfo();
+    LLVMInitializeARMTarget();
+    LLVMInitializeARMTargetMC();
+    LLVMInitializeARMAsmPrinter();
     LLVMInitializeRISCVTargetInfo();
     LLVMInitializeRISCVTarget();
     LLVMInitializeRISCVTargetMC();
@@ -51,7 +55,8 @@ public:
     llvm::Triple tt(triple);
     arm_ = tt.isAArch64();
     riscv_ = tt.isRISCV64();
-    if (!arm_ && !riscv_ && (tt.getArch() != llvm::Triple::x86_64 || tt.isOSWindows())) {
+    arm32_ = tt.getArch() == llvm::Triple::arm;
+    if (!arm_ && !riscv_ && !arm32_ && (tt.getArch() != llvm::Triple::x86_64 || tt.isOSWindows())) {
       fprintf(stderr, "error: CC30 does not know how functions are called on '%s'\n", triple.c_str());
       return false;
     }
@@ -61,8 +66,18 @@ public:
       options.MCOptions.ABIName = "lp64d";
       M.addModuleFlag(llvm::Module::Error, "target-abi", llvm::MDString::get(C, "lp64d"));
     }
+    std::string cpu = "generic", features;
+    if (riscv_) {
+      cpu = "generic-rv64";
+      features = "+m,+a,+f,+d,+c";
+    }
+    if (arm32_) { // ARMv7 with 16 floating-point registers, or without any
+      soft_ = tt.getEnvironment() == llvm::Triple::EABI;
+      options.FloatABIType = soft_ ? llvm::FloatABI::Soft : llvm::FloatABI::Hard;
+      features = soft_ ? "-fpregs,+soft-float" : "-d32,+vfp3d16";
+    }
     std::unique_ptr<llvm::TargetMachine> tm(target->createTargetMachine(
-        triple, riscv_ ? "generic-rv64" : "generic", riscv_ ? "+m,+a,+f,+d,+c" : "", options, llvm::Reloc::PIC_, {}, level));
+        triple, cpu, features, options, llvm::Reloc::PIC_, {}, level));
     M.setTargetTriple(triple);
     M.setDataLayout(tm->createDataLayout());
 
@@ -86,6 +101,9 @@ public:
     }
     if (dbg_)
       dbg_->finish();
+    for (auto &f : M)
+      if (!f.isDeclaration())
+        f.setDoesNotThrow(); // or 32-bit ARM refers to functions that unwind the stack
     if (llvm::verifyModule(M, &llvm::errs())) {
       fprintf(stderr, "internal compiler error: generated invalid LLVM IR\n");
       return false;
@@ -247,7 +265,7 @@ private:
       Direct,  // an SSA value
       Nothing, // an empty struct
       Pieces,
-      Stack,   // a copy on the stack (x86-64)
+      Stack,   // a copy on the stack (x86-64, 32-bit ARM)
       Copy,    // the address of a copy that belongs to the callee (AArch64, RISC-V)
       Address, // the address of a value that the callee copies; C has no such types
     } k = Direct;
@@ -415,8 +433,27 @@ private:
     ints -= size <= 8 ? 1 : 2;
     return p;
   }
+  // 32-bit ARM. Structs of floats have their own registers, but not with the
+  // soft-float convention or in functions with '...'.
+  Pass passArm32(Type *t, bool isRet, bool variadic) {
+    Pass p;
+    uint64_t size = tc.layout(t).size;
+    Type *base = nullptr;
+    p.k = Pass::Pieces;
+    if (int n = variadic || soft_ ? 0 : floats(t, base); n > 0)
+      p.pieces = {{llvm::ArrayType::get(type(base), n), 0}};
+    else if (size > (isRet ? 4 : 64))
+      p.k = Pass::Stack;
+    else if (isRet)
+      p.pieces = {{ir.getIntNTy(size > 2 ? 32 : size * 8), 0}};
+    else if (tc.layout(t).align >= 8)
+      p.pieces = {{llvm::ArrayType::get(ir.getInt64Ty(), (size + 7) / 8), 0}};
+    else
+      p.pieces = {{llvm::ArrayType::get(ir.getInt32Ty(), (size + 3) / 4), 0}};
+    return p;
+  }
   // `ints` and `sses` count the registers left on x86-64 and RISC-V.
-  Pass pass(Type *t, bool isRet, int &ints, int &sses) {
+  Pass pass(Type *t, bool isRet, int &ints, int &sses, bool variadic) {
     Pass p;
     t = tc.strip(t);
     if (t->k == TK::Void)
@@ -435,6 +472,8 @@ private:
       p.k = Pass::Nothing;
       return p;
     }
+    if (arm32_)
+      return passArm32(t, isRet, variadic);
     if (riscv_)
       return passRiscv(t, isRet, ints, sses);
     p.k = Pass::Pieces;
@@ -486,7 +525,7 @@ private:
   Abi abi(const std::vector<Type *> &params, Type *ret, bool variadic, Type *captures = nullptr, const std::vector<Type *> &extra = {}) {
     Abi a;
     int ints = riscv_ ? 8 : 6, sses = 8, none = 0;
-    a.ret = pass(ret, true, none, none);
+    a.ret = pass(ret, true, none, none, variadic);
     std::vector<LT> ps;
     if (a.sret()) {
       ps.push_back(ptr_);
@@ -495,7 +534,7 @@ private:
     auto add = [&](Type *t) {
       if (t == captures) // passed by code that does not know their type
         return Pass{Pass::Address, {}};
-      return pass(t, false, ints, sses);
+      return pass(t, false, ints, sses, variadic);
     };
     for (auto *t : params) {
       a.args.push_back(add(t));
@@ -533,7 +572,9 @@ private:
       at += p.k == Pass::Pieces ? p.pieces.size() : p.k != Pass::Nothing;
     }
   }
-  Align onStack(Type *t) { return std::max(Align(8), align(t)); }
+  Align onStack(Type *t) {
+    return arm32_ ? std::clamp(align(t), Align(4), Align(8)) : std::max(Align(8), align(t));
+  }
   // The C ABI widens small integers in registers, except on AArch64, where the
   // upper bits may be anything. Apple's variant widens them too.
   llvm::Attribute::AttrKind extension(Type *t) {
@@ -688,7 +729,7 @@ private:
     case TK::Float:
       return llvm::ConstantFP::get(type(t), v.f);
     case TK::String:
-      return llvm::ConstantStruct::get(pair_, {text(v.s), ir.getInt64(v.s.size())});
+      return llvm::ConstantStruct::get(pair_, {text(v.s), sizeOf(v.s.size())});
     case TK::Ptr:
       if (tc.isFat(t))
         return v.k == Value::Global ? llvm::ConstantStruct::get(fat_, {global(v.global), vtable(v.type, t)}) : llvm::Constant::getNullValue(fat_);
@@ -786,7 +827,7 @@ private:
   llvm::Function *trapFn() {
     if (trap_)
       return trap_;
-    auto *ft = llvm::FunctionType::get(ir.getVoidTy(), {ptr_, ir.getInt64Ty()}, false);
+    auto *ft = llvm::FunctionType::get(ir.getVoidTy(), {ptr_, size_}, false);
     trap_ = llvm::Function::Create(ft, llvm::Function::InternalLinkage, "c30.trap", M);
     trap_->addFnAttr(llvm::Attribute::NoReturn);
     trap_->addFnAttr(llvm::Attribute::Cold);
@@ -796,7 +837,7 @@ private:
     ir.SetCurrentDebugLocation({});
     if (!P.opts.freestanding) {
       ir.CreateCall(libc("fflush", ir.getInt32Ty(), {ptr_}), {llvm::ConstantPointerNull::get(ptr_)});
-      ir.CreateCall(libc("write", ir.getInt64Ty(), {ir.getInt32Ty(), ptr_, ir.getInt64Ty()}),
+      ir.CreateCall(libc("write", size_, {ir.getInt32Ty(), ptr_, size_}),
                     {ir.getInt32(2), trap_->getArg(0), trap_->getArg(1)});
     }
     die();
@@ -837,7 +878,7 @@ private:
     ir.CreateCondBr(ok, next, bad);
     ir.SetInsertPoint(bad);
     std::string m = "trap: " + msg + "\n  at " + P.diag.str(l) + "\n";
-    ir.CreateCall(trapFn(), {text(m), ir.getInt64(m.size())})->setDoesNotReturn();
+    ir.CreateCall(trapFn(), {text(m), sizeOf(m.size())})->setDoesNotReturn();
     ir.CreateUnreachable();
     ir.SetInsertPoint(next);
   }
@@ -956,7 +997,7 @@ private:
         if (t->k == TK::Slice || t->k == TK::String) {
           a.p = ir.CreateStructGEP(pair_, a.p, x.i);
           a.ty = x.i ? tc.usize : tc.ptr(t->k == TK::String ? tc.u8 : t->elem, Own::Raw, false, true);
-          a.a = std::min(a.a, Align(8));
+          a.a = std::min(a.a, Align(tc.pointerSize));
         } else if (t->k == TK::RawUnion) {
           a.ty = tc.complete(t)->fields[x.i].type;
           a.a = std::min(a.a, align(a.ty));
@@ -975,7 +1016,7 @@ private:
         break;
       }
       case Proj::Index: {
-        LV idx = ir.CreateLoad(ir.getInt64Ty(), slots_[x.i]);
+        LV idx = ir.CreateLoad(size_, slots_[x.i]);
         LV base = a.p;
         Type *e = t->k == TK::String ? tc.u8 : t->elem;
         if (t->k == TK::String || t->k == TK::Ptr)
@@ -1012,6 +1053,7 @@ private:
       ir.CreateAlignedStore(value(o), d.p, d.a);
   }
 
+  llvm::ConstantInt *sizeOf(uint64_t n) { return llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(size_), n); }
   LV flag(LV i1) { return ir.CreateZExt(i1, ir.getInt8Ty()); }
 
   LV binary(const Rvalue &r, Loc l) {
@@ -1022,8 +1064,8 @@ private:
     if (t->k == TK::String) {
       LV la = ir.CreateExtractValue(a, 1), lb = ir.CreateExtractValue(b, 1);
       LV same = ir.CreateICmpEQ(la, lb);
-      LV n = ir.CreateSelect(same, la, ir.getInt64(0));
-      LV c = ir.CreateCall(libc("memcmp", ir.getInt32Ty(), {ptr_, ptr_, ir.getInt64Ty()}),
+      LV n = ir.CreateSelect(same, la, sizeOf(0));
+      LV c = ir.CreateCall(libc("memcmp", ir.getInt32Ty(), {ptr_, ptr_, size_}),
                            {ir.CreateExtractValue(a, 0), ir.CreateExtractValue(b, 0), n});
       LV eq = ir.CreateAnd(same, ir.CreateICmpEQ(c, ir.getInt32(0)));
       return flag(op == "==" ? eq : ir.CreateNot(eq));
@@ -1041,10 +1083,10 @@ private:
     if (t->k == TK::Ptr && !cmp) {
       Type *e = t->elem;
       if (tb->k == TK::Ptr) {
-        LV d = ir.CreateSub(ir.CreatePtrToInt(a, ir.getInt64Ty()), ir.CreatePtrToInt(b, ir.getInt64Ty()));
-        return ir.CreateSDiv(d, ir.getInt64(std::max<uint64_t>(1, tc.layout(e).size)));
+        LV d = ir.CreateSub(ir.CreatePtrToInt(a, size_), ir.CreatePtrToInt(b, size_));
+        return ir.CreateSDiv(d, sizeOf(std::max<uint64_t>(1, tc.layout(e).size)));
       }
-      LV n = ir.CreateIntCast(b, ir.getInt64Ty(), tb->isSigned);
+      LV n = ir.CreateIntCast(b, size_, tb->isSigned);
       return ir.CreateGEP(isVoid(e) ? ir.getInt8Ty() : type(e), a, op == "-" ? ir.CreateNeg(n) : n);
     }
     if (tc.isFat(t)) {
@@ -1114,7 +1156,7 @@ private:
     case CastK::ToNullable: case CastK::ToNonNull:
       return v;
     case CastK::ArrayToSlice: {
-      LV s = llvm::ConstantStruct::get(pair_, {llvm::ConstantPointerNull::get(ptr_), ir.getInt64(tc.strip(f->elem)->count)});
+      LV s = llvm::ConstantStruct::get(pair_, {llvm::ConstantPointerNull::get(ptr_), sizeOf(tc.strip(f->elem)->count)});
       return ir.CreateInsertValue(s, v, 0);
     }
     case CastK::Dynamic:
@@ -1320,11 +1362,11 @@ private:
           most = std::min<uint64_t>(most, strtoull(f.c_str() + dot + 1, nullptr, 10));
           f.erase(dot);
         }
-        auto width = [&](LV n) { return ir.CreateTrunc(ir.CreateBinaryIntrinsic(llvm::Intrinsic::umin, n, ir.getInt64(most)), ir.getInt32Ty()); };
+        auto width = [&](LV n) { return ir.CreateTrunc(ir.CreateBinaryIntrinsic(llvm::Intrinsic::umin, n, sizeOf(most)), ir.getInt32Ty()); };
         f += ".*s";
         if (t->k == TK::Bool) {
           LV on = ir.CreateICmpNE(v, ir.getInt8(0));
-          args.push_back(width(ir.CreateSelect(on, ir.getInt64(4), ir.getInt64(5))));
+          args.push_back(width(ir.CreateSelect(on, sizeOf(4), sizeOf(5))));
           args.push_back(ir.CreateSelect(on, text("true"), text("false")));
         } else if (t->k == TK::Ptr) { // ends at the first zero byte
           args.push_back(ir.getInt32(most));
@@ -1401,7 +1443,7 @@ private:
       LV n = format(s, "", "", {text}, "asprintf"), ok = ir.CreateICmpSGE(n, ir.getInt32(0));
       LV r = ir.CreateInsertValue(llvm::PoisonValue::get(pair_), ir.CreateSelect(ok, ir.CreateLoad(ptr_, text), none), 0);
       Addr d = addr(s.dest);
-      ir.CreateAlignedStore(ir.CreateInsertValue(r, ir.CreateSelect(ok, ir.CreateZExt(n, ir.getInt64Ty()), ir.getInt64(0)), 1), d.p, d.a);
+      ir.CreateAlignedStore(ir.CreateInsertValue(r, ir.CreateSelect(ok, ir.CreateZExt(n, size_), sizeOf(0)), 1), d.p, d.a);
       return;
     }
     if (c.k == Callee::Panic) {
@@ -1461,9 +1503,9 @@ private:
       auto &all = c.impl->members;
       size_t slot = std::find_if(all.begin(), all.end(), [&](DeclP &m) { return m.get() == c.decl; }) - all.begin();
       LV fat = args[0].p;
-      LV code = ir.CreateAlignedLoad(ptr_, part(ir.CreateExtractValue(fat, 1), 8 * slot), Align(8));
+      LV code = ir.CreateAlignedLoad(ptr_, part(ir.CreateExtractValue(fat, 1), tc.pointerSize * slot), Align(tc.pointerSize));
       types[0] = tc.ptr(tc.voidT, Own::Raw, false, true);
-      args[0] = {ir.CreateExtractValue(fat, 0), types[0], Align(8)};
+      args[0] = {ir.CreateExtractValue(fat, 0), types[0], Align(tc.pointerSize)};
       invoke(abi(types, ret, false), code, types, args, ret, d, false);
     } else if (c.k == Callee::Fn) {
       // By this declaration's own type: two modules may declare one C function differently.
@@ -1521,7 +1563,7 @@ private:
     }
     case Term::Return:
       if (int ints = 0, sses = 0; isMem(inst_->ret)) {
-        Pass p = pass(inst_->ret, true, ints, sses);
+        Pass p = pass(inst_->ret, true, ints, sses, false);
         if (p.k != Pass::Pieces) {
           ir.CreateRetVoid();
           break;
@@ -1590,8 +1632,9 @@ private:
   llvm::LLVMContext C;
   llvm::Module M;
   llvm::IRBuilder<> ir;
-  bool arm_ = false, riscv_ = false;
+  bool arm_ = false, riscv_ = false, arm32_ = false, soft_ = false;
   llvm::PointerType *ptr_;
+  LT size_;                // usize
   llvm::StructType *pair_; // string and array<T>: { data, length }
   llvm::StructType *fat_;  // pointer to a @dynamic protocol: { address, functions }
   std::unique_ptr<DebugInfo> dbg_;

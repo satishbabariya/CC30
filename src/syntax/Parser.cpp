@@ -69,9 +69,6 @@ private:
   [[noreturn]] void fail(Loc l, std::string m, std::string help = "", std::string code = "E0101") {
     throw ParseError{l, std::move(m), std::move(code), std::move(help)};
   }
-  [[noreturn]] void unsupported(Loc l, std::string what, std::string rfc) {
-    fail(l, what + " are not implemented yet (" + rfc + ")", "", "E0100");
-  }
   void expect(const char *s, const char *where = "") {
     if (accept(s))
       return;

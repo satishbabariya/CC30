@@ -58,6 +58,7 @@ struct Options {
   unsigned recursionLimit = 256;  // RFC-0016 §5.3
   uint64_t iterationLimit = 65536; // RFC-0016 §5.4
   bool freestanding = false;
+  unsigned pointerSize = 8;             // of the target, in bytes
   std::vector<std::string> includeDirs; // for C headers
   std::vector<std::string> clangFlags;  // also for C headers
   std::string interfaces; // directory of .c30i files; if set, each module is compiled on its own

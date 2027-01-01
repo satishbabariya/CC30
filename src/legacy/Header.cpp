@@ -329,7 +329,9 @@ private:
       }
       found = true;
       static const std::map<std::string, std::string> kSizes = {
-          {"int64_t", "i64"}, {"uint64_t", "u64"}, {"__int64_t", "i64"}, {"__uint64_t", "u64"}};
+          {"int64_t", "i64"}, {"uint64_t", "u64"}, {"__int64_t", "i64"}, {"__uint64_t", "u64"},
+          // The same on every target, whatever C makes them from.
+          {"size_t", "usize"}, {"ssize_t", "isize"}, {"ptrdiff_t", "isize"}, {"intptr_t", "isize"}, {"uintptr_t", "usize"}};
       if (auto it = kSizes.find(w); it != kSizes.end()) {
         t.k = CType::Scalar;
         t.text = it->second;
@@ -780,7 +782,8 @@ Header readHeader(const std::string &name, const std::vector<std::string> &dirs,
     names = {env};
   auto attempt = [&](const std::vector<std::string> &extra) {
     for (auto &n : names) {
-      std::vector<std::string> cmd = {n, "-std=gnu17", "-w", "-fno-color-diagnostics", "-ferror-limit=0"};
+      std::vector<std::string> cmd = {n, "-std=gnu17", "-w", "-fno-builtin", // types as they are written
+                                      "-fno-color-diagnostics", "-ferror-limit=0"};
       for (auto &d : dirs)
         cmd.push_back("-I" + d);
       cmd.insert(cmd.end(), flags.begin(), flags.end());

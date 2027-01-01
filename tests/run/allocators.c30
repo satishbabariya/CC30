@@ -1,4 +1,5 @@
 //! out: heap 24 32
+//! arm: heap 12 16
 //! out: pool 100 4950 live 1
 //! out: pool live 0 calls 6
 //! out: map 50 1225 live 2
@@ -17,6 +18,7 @@
 //! out: dropped 2
 //! out: dropped 1
 //! out: fixed size 24
+//! arm: fixed size 20
 //! out: generic 5 of 8
 //! out: number 7 8
 // Containers with other allocators and with a fixed capacity (RFC-0009).

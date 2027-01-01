@@ -197,8 +197,8 @@ Target triples follow the format: `<arch>-<os>[-<abi>]`
 | `os` | `linux`, `none` (bare-metal), `freebsd` |
 | `abi` | `gnu`, `musl`, `eabi` (optional) |
 
-The compiler knows the calling conventions of `x86_64`, `aarch64` and `riscv64` on
-`linux` and `none`; the others need a compiler for them first. `none` implies `--freestanding`.
+`x86_64`, `aarch64`, `riscv64` and `arm` (ARMv7, 32 bits) can be combined with every
+system. `none` implies `--freestanding`.
 
 Linking, C files and C headers need the tools and libraries of the target. `$CC` is
 used if it is set, then `<arch>-linux-<abi>-gcc`, then clang. A program for
@@ -280,9 +280,9 @@ Independent modules in the DAG are compiled in parallel. The compiler automatica
 ### 9.1 Default: Static Linking
 
 ```
-c30c build                          # static binary
-c30c build --shared                 # shared library (.so / .dylib)
-c30c build --static-lib             # static library (.a)
+c30c build                          # a program, or a static library (.a) if there
+                                    # is no src/main.c30
+c30c build --shared                 # a library as a shared library (.so / .dylib)
 ```
 
 ### 9.2 C Interop Linking
@@ -297,10 +297,8 @@ c30c build --link-path=/usr/local/lib
 
 ### 9.3 Link-Time Optimization (LTO)
 
-```
-c30c build --release --lto          # cross-module optimization
-c30c build --release --lto=thin     # faster LTO with some trade-offs
-```
+`--release` compiles all modules of a project at once, so functions are inlined
+across modules without a separate step when linking.
 
 ---
 

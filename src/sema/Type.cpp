@@ -3,7 +3,7 @@
 
 namespace c30 {
 
-TypeCtx::TypeCtx() {
+TypeCtx::TypeCtx(unsigned pointerSize) : pointerSize(pointerSize), maxSize(pointerSize == 8 ? 1ull << 47 : 1ull << 30) {
   error = make(TK::Error);
   never = make(TK::Never);
   voidT = make(TK::Void);
@@ -19,8 +19,8 @@ TypeCtx::TypeCtx() {
   u16 = make(TK::Int, 16);
   u32 = make(TK::Int, 32);
   u64 = make(TK::Int, 64);
-  usize = make(TK::Int, 64, false, true);
-  isize = make(TK::Int, 64, true, true);
+  usize = make(TK::Int, 8 * pointerSize, false, true);
+  isize = make(TK::Int, 8 * pointerSize, true, true);
   f32 = make(TK::Float, 32);
   f64 = make(TK::Float, 64);
 }
@@ -401,9 +401,6 @@ bool TypeCtx::zeroValid(Type *t) {
 }
 bool TypeCtx::zeroable(Type *t) { return !needsFree(t) && zeroValid(t); }
 
-// Sizes saturate just above kMaxSize; lowering reports types that reach it.
-static uint64_t capped(unsigned __int128 n) { return n > kMaxSize ? kMaxSize + 1 : (uint64_t)n; }
-static uint64_t alignTo(uint64_t n, uint64_t a) { return n > kMaxSize ? n : (n + a - 1) / a * a; }
 
 uint64_t TypeCtx::alignment(const Attr &a) {
   uint64_t n = a.args.size() == 1 && a.args[0].value->kind == Expr::Int ? a.args[0].value->ival : 0;
@@ -412,6 +409,10 @@ uint64_t TypeCtx::alignment(const Attr &a) {
 
 Layout TypeCtx::layout(Type *t) {
   t = strip(t);
+  const unsigned p = pointerSize;
+  // Sizes saturate just above maxSize; lowering reports types that reach it.
+  auto capped = [this](unsigned __int128 n) { return n > maxSize ? maxSize + 1 : (uint64_t)n; };
+  auto alignTo = [this](uint64_t n, uint64_t a) { return n > maxSize ? n : (n + a - 1) / a * a; };
   auto seq = [&](auto &items, auto get, bool packed) {
     Layout l;
     for (auto &i : items) {
@@ -426,9 +427,9 @@ Layout TypeCtx::layout(Type *t) {
   switch (t->k) {
   case TK::Bool: return {1, 1};
   case TK::Int: case TK::Float: return {t->bits / 8u, t->bits / 8u};
-  case TK::String: case TK::Slice: return {16, 8};
-  case TK::Ptr: return {isFat(t) ? 16u : 8u, 8};
-  case TK::Fn: return {8, 8};
+  case TK::String: case TK::Slice: return {2 * p, p};
+  case TK::Ptr: return {isFat(t) ? 2 * p : p, p};
+  case TK::Fn: return {p, p};
   case TK::Closure: return {kCaptureOffset + kCaptureSize, 8};
   case TK::Array: {
     Layout e = layout(t->elem);
@@ -454,16 +455,16 @@ Layout TypeCtx::layout(Type *t) {
     return l;
   }
   case TK::Union: { // { i32 tag; union { payloads } } as laid out by C
-    Layout p;
+    Layout in;
     for (auto &v : complete(t)->variants) {
       Layout x = seq(v.payload, [](Type *q) { return q; }, false);
       x.size = alignTo(x.size, x.align);
-      p.size = std::max(p.size, x.size);
-      p.align = std::max(p.align, x.align);
+      in.size = std::max(in.size, x.size);
+      in.align = std::max(in.align, x.align);
     }
     Layout l;
-    l.align = std::max<uint64_t>(4, p.align);
-    l.size = capped(alignTo(capped((unsigned __int128)alignTo(4, p.align) + p.size), l.align));
+    l.align = std::max<uint64_t>(4, in.align);
+    l.size = capped(alignTo(capped((unsigned __int128)alignTo(4, in.align) + in.size), l.align));
     return l;
   }
   default: return {0, 1};

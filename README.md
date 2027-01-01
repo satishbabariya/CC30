@@ -37,7 +37,7 @@ On Ubuntu 24.04:
 
 ```sh
 sudo apt-get install llvm-18-dev clang-18 cmake ninja-build g++ python3
-# optional, for more tests: gdb gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu qemu-user
+# optional, for more tests: gdb gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu gcc-arm-linux-gnueabihf qemu-user
 cmake -S . -B build -G Ninja && cmake --build build
 ctest --test-dir build --output-on-failure
 
@@ -66,7 +66,8 @@ shapes = { path = "../shapes" }
 
 `c30c build` compiles what changed to `target/debug/hello`. `c30c run`, `test`,
 `check` and `clean` work the same way, and `--release` optimizes.
-`--target=aarch64-linux` compiles for 64-bit ARM, `riscv64-linux` for RISC-V, and `--sanitize=address` or
+`--target=aarch64-linux` compiles for 64-bit ARM, `riscv64-linux` for RISC-V,
+`arm-linux` for 32-bit ARM, and `--sanitize=address` or
 `thread` helps to find mistakes in `unsafe` and C code. `c30c build --emit-makefile`
 prints a Makefile that builds the project. `project.c30.lock` records the commits of
 dependencies from Git, and `c30c update` looks for newer ones.

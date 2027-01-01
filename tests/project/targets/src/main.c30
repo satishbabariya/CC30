@@ -1,4 +1,4 @@
 import answer;
 fn main() {
-    printf("%s %d\n", match ARCH { Architecture::aarch64 => "arm", Architecture::riscv64 => "riscv", _ => "intel" }, answer::get());
+    printf("%s %d\n", match ARCH { Architecture::aarch64 => "arm", Architecture::riscv64 => "riscv", Architecture::arm => "arm32", _ => "intel" }, answer::get());
 }

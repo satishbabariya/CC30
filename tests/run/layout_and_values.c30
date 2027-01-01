@@ -5,6 +5,7 @@
 //! out: false true 2
 //! out: 5.8
 //! out: 24 96 40 29 0
+//! arm: 24 88 40 29 0
 //! out: true false
 //! out: deadbeef 8
 //! out: 5.0

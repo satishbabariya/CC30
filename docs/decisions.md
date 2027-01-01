@@ -93,10 +93,24 @@ to the language, so the RFC in question should be amended once it is confirmed.
   §4.1), so structs and unions pass by value between CC30 and C in both
   directions. A tagged union is a C struct of an `int` tag and a union. Fixed
   arrays and closures have no counterpart in C; `extern` functions cannot take
-  them by value. x86-64, AArch64 and 64-bit RISC-V are supported, except on Windows.
+  them by value. x86-64, AArch64, 64-bit RISC-V and 32-bit ARM are supported, except on
+  Windows.
 - Code for RISC-V is for rv64gc with the lp64d calling convention, as Linux
   distributions use it. This is also so with `riscv64-none`, where clang itself
   would not use floating-point registers; C files are compiled to match.
+- `arm` is ARMv7 with 32-bit `usize` and pointers. On Linux floating-point
+  arguments have their own registers (`gnueabihf`). `arm-none` is `eabi` without
+  any floating-point instructions. Division and floating-point numbers then call
+  functions of the C compiler's own library, such as `__aeabi_idiv`, which the
+  program has to link (`--link-lib=gcc`).
+- An index wider than `usize` is checked before it is cut to 32 bits. A pointer
+  can be cast to `u64` on every target, and back only from `usize` and types of
+  its size.
+- In imported headers `size_t` and `uintptr_t` are `usize`, and `ssize_t`,
+  `ptrdiff_t` and `intptr_t` are `isize`, whatever C makes them from.
+- FreeBSD is compiled for, but programs have only been checked up to their object
+  files. Linking needs `--sysroot` with a FreeBSD system. A thread that waits
+  there looks again every 50 microseconds instead of sleeping.
 
 **Threads** (RFC-0008 has been amended with these)
 - `spawn` returns a `Thread` that must be joined or detached. Nothing in a
@@ -285,13 +299,6 @@ to the language, so the RFC in question should be amended once it is confirmed.
 - After a change that leaves a module's interface as it was, `make -q` keeps
   saying that something is to be done, although `make` then compiles nothing.
 - `--root` may be given more than once. Modules are looked up in that order.
-
-## Not implemented yet
-
-Using any of these reports `E0100` with the RFC that defines it, or an unknown
-name for library parts.
-
-- FreeBSD and 32-bit ARM, which needs a `usize` of 32 bits (RFC-0021 §6.6)
 
 ## Error codes
 

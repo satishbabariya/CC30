@@ -9,11 +9,17 @@ $ echo '[build]' >> project.c30.toml && echo 'target = "aarch64-linux"' >> proje
 arm 42
 $ c30c run --target=riscv64-linux --runner='qemu-riscv64 -L /usr/riscv64-linux-gnu'
 riscv 42
-$ c30c build --target=arm-linux
-error: cannot compile for 'arm-linux'; targets are x86_64, aarch64 or riscv64, '-', linux or none, and for linux maybe '-gnu' or '-musl'
+$ c30c run --target=arm-linux --runner='qemu-arm -L /usr/arm-linux-gnueabihf'
+arm32 42
+$ c30c build --target=mips-linux
+error: cannot compile for 'mips-linux'; targets are x86_64, aarch64, riscv64 or arm, '-', linux, freebsd or none, and for linux maybe '-gnu' or '-musl'
 ('c30c --help' lists the options)
 $ c30c build --target=aarch64-none --shared
 error: --shared is for libraries, and a project with src/main.c30 is a program
 ('c30c --help' lists the options)
 $ rm src/main.c30 && echo 'int answer_get(void); int main(void) { return answer_get(); }' > m.c && c30c build --target=aarch64-linux-gnu --shared && aarch64-linux-gnu-gcc m.c target/aarch64-linux-gnu/debug/libwhere.so -o m && qemu-aarch64 -L /usr/aarch64-linux-gnu -E LD_LIBRARY_PATH=. ./m; echo $?
 42
+$ for t in aarch64-freebsd arm-freebsd arm-none; do c30c build --target=$t && ar p target/$t/debug/libwhere.a answer.c30o | file -b - | cut -d, -f1,2,3; done
+ELF 64-bit LSB relocatable, ARM aarch64, version 1 (FreeBSD)
+ELF 32-bit LSB relocatable, ARM, EABI5 version 1 (FreeBSD)
+ELF 32-bit LSB relocatable, ARM, EABI5 version 1 (SYSV)

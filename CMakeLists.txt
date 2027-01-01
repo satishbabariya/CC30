@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(c30 VERSION 0.3.0 LANGUAGES C CXX)
+project(c30 VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,7 +56,7 @@ endif()
 if(LLVM_LINK_LLVM_DYLIB)
   target_link_libraries(c30c PRIVATE LLVM)
 else()
-  llvm_map_components_to_libnames(LLVM_LIBS core passes instrumentation x86 aarch64 riscv targetparser)
+  llvm_map_components_to_libnames(LLVM_LIBS core passes instrumentation x86 aarch64 arm riscv targetparser)
   target_link_libraries(c30c PRIVATE ${LLVM_LIBS})
 endif()
 

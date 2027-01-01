@@ -19,6 +19,7 @@
 //! out: raw 4
 //! out: same object 1 0
 //! out: size 16 16
+//! arm: size 8 8
 //! out: taken 9
 //! out: end
 // Calls through pointers to @dynamic protocols (RFC-0015 §5.5).
