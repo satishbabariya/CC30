@@ -513,6 +513,8 @@ private:
       checkPresent(s, r.place, i.loc, true);
       break;
     }
+    if (tc.shallow(B.locals[i.dest.local].ty)->k == TK::Error) // after a type error the parts mean nothing
+      f = {}, hollow.clear();
     write(s, i.dest, f, i.loc);
     for (auto &[t, why] : hollow) {
       Path q = path(i.dest);
