@@ -110,7 +110,7 @@ to the language, so the RFC in question should be amended once it is confirmed.
   `ptrdiff_t` and `intptr_t` are `isize`, whatever C makes them from.
 - FreeBSD is compiled for, but programs have only been checked up to their object
   files. Linking needs `--sysroot` with a FreeBSD system. A thread that waits
-  there looks again every 50 microseconds instead of sleeping.
+  there sleeps for 50 microseconds and looks again, where Linux wakes it.
 
 **Threads** (RFC-0008 has been amended with these)
 - `spawn` returns a `Thread` that must be joined or detached. Nothing in a

@@ -408,13 +408,8 @@ private:
   Pass passRiscv(Type *t, bool isRet, int &ints, int &floats) {
     Pass p;
     uint64_t size = tc.layout(t).size;
-    if (size > 16) {
-      p.k = Pass::Copy;
-      ints -= !isRet;
-      return p;
-    }
     p.k = Pass::Pieces;
-    if (members(t, 0, p.pieces)) {
+    if (members(t, 0, p.pieces)) { // whatever the size: '@aligned' may pad it
       int f = 0, n = p.pieces.size();
       for (auto &x : p.pieces)
         f += x.ty->isFloatingPointTy();
@@ -423,6 +418,12 @@ private:
         ints -= n - f;
         return p;
       }
+    }
+    if (size > 16) {
+      p.k = Pass::Copy;
+      p.pieces.clear();
+      ints -= !isRet;
+      return p;
     }
     if (size <= 8)
       p.pieces = {{ir.getInt64Ty(), 0}};
@@ -446,7 +447,7 @@ private:
       p.k = Pass::Stack;
     else if (isRet)
       p.pieces = {{ir.getIntNTy(size > 2 ? 32 : size * 8), 0}};
-    else if (tc.layout(t).align >= 8)
+    else if (onStack(t) == 8)
       p.pieces = {{llvm::ArrayType::get(ir.getInt64Ty(), (size + 7) / 8), 0}};
     else
       p.pieces = {{llvm::ArrayType::get(ir.getInt32Ty(), (size + 3) / 4), 0}};
@@ -572,8 +573,20 @@ private:
       at += p.k == Pass::Pieces ? p.pieces.size() : p.k != Pass::Nothing;
     }
   }
+  // The alignment of an argument in memory. 32-bit ARM looks at the members of
+  // a struct, not at its own '@aligned', and never uses more than 8.
   Align onStack(Type *t) {
-    return arm32_ ? std::clamp(align(t), Align(4), Align(8)) : std::max(Align(8), align(t));
+    if (!arm32_)
+      return std::max(Align(8), align(t));
+    t = tc.strip(t);
+    uint64_t a = align(t).value();
+    if (t->k == TK::Struct && t->decl->attr("aligned")) {
+      a = 1;
+      if (!t->decl->attr("packed"))
+        for (auto &f : tc.complete(t)->fields)
+          a = std::max(a, align(f.type).value());
+    }
+    return Align(std::clamp<uint64_t>(a, 4, 8));
   }
   // The C ABI widens small integers in registers, except on AArch64, where the
   // upper bits may be anything. Apple's variant widens them too.
@@ -902,12 +915,13 @@ private:
         slots_.push_back(sret);
         continue;
       }
-      if (i && i <= (size_t)B->params && how.args[i - 1].k >= Pass::Stack && how.args[i - 1].k <= Pass::Copy) {
-        slots_.push_back(nullptr); // the caller made a copy already
+      if (i && i <= (size_t)B->params && how.args[i - 1].k >= Pass::Stack && how.args[i - 1].k <= Pass::Copy &&
+          (how.args[i - 1].k != Pass::Stack || onStack(t) >= align(t))) {
+        slots_.push_back(nullptr); // the caller made a copy already, and it is aligned
         continue;
       }
       auto *a = ir.CreateAlloca(type(t), nullptr, B->locals[i].name);
-      a->setAlignment(isMem(t) && tc.layout(t).size > 16 ? onStack(t) : align(t));
+      a->setAlignment(isMem(t) && tc.layout(t).size > 16 ? std::max(onStack(t), align(t)) : align(t));
       slots_.push_back(a);
     }
     for (unsigned i = 1; i <= B->params; i++) {
