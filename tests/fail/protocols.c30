@@ -24,7 +24,7 @@ fn biggest<T: Comparable>(T a, T b) -> T {
 }
 
 fn no_compare() {
-    let a = biggest(true, false); //~ E0502
+    let a = biggest(Plain { .x = 1 }, Plain { .x = 2 }); //~ E0502
 }
 
 impl Hashable for i32 { //~ E0507

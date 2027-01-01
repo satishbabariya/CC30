@@ -121,6 +121,19 @@ The compiler performs a **liveness analysis** on borrows:
 2. Two borrows conflict if their live ranges overlap and at least one is mutable
 3. Conflicts are compile-time errors
 
+### 5.4 Borrows Returned by Functions
+
+A borrow that a function returns may point into anything it was given a borrow
+of, so all of those stay borrowed while the result is used.
+
+A method that borrows `self` and returns a borrow is an exception: the result is
+a part of `self`. Its other arguments are free again after the call, and the
+method may not return a borrow of them.
+
+```c
+let count = counts.get(&key);   // borrows `counts`, but not `key`
+```
+
 ---
 
 ## 6. Function Parameters

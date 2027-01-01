@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(c30 LANGUAGES C CXX)
+project(c30 VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,6 +38,7 @@ add_executable(c30c
   src/driver/main.cpp
   ${PRELUDE_CPP})
 target_include_directories(c30c PRIVATE src)
+target_compile_definitions(c30c PRIVATE C30_VERSION="${PROJECT_VERSION}")
 target_include_directories(c30c SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
 target_compile_options(c30c PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 if(NOT LLVM_ENABLE_RTTI)

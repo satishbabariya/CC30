@@ -1,0 +1,99 @@
+//! out: 0 1 []
+//! out: [hello, world] 12
+//! out: h e 1 0
+//! out: 1 0 1 1 at 7, none 1
+//! out: é€😀 9
+//! out: valid 1 0 0 0 0
+//! out: 3 + 4 = 7, 2.50, ok, true, hello, world
+//! out: 300 characters
+//! out: -1 0 1
+//! out: 42 -7 9223372036854775807 -9223372036854775808
+//! out: 1 1 2 2
+//! out: ab, cd, ef
+fn must<T>(Result<T, MemError> r) -> T { return r.expect("out of memory"); }
+
+fn text(Result<String, StringError> r) -> String { return r.expect("out of memory"); }
+
+fn greet(string name) -> Result<String, MemError> {
+    var s = String::from("hello")?;
+    defer_on_err drop(s);
+    s.append(", ")?;
+    s.append(name)?;
+    return Ok(s);
+}
+
+fn valid(@borrowed array<u8> bytes) -> bool {
+    match String::from_utf8(bytes) {
+        Ok(s) => { drop(s); return true; }
+        Err(e) => { assert(e == StringError::Invalid); return false; }
+    }
+}
+
+fn code(Result<i64, ParseError> r) -> i32 {
+    return match r { Ok(_) => 0, Err(ParseError::Invalid) => 1, Err(ParseError::TooLarge) => 2 };
+}
+
+fn main() {
+    let empty = String::new();
+    printf("%zu %d [%s]\n", empty.len(), empty.is_empty(), empty.as_bytes());
+    drop(empty);
+
+    let s = must(greet("world"));
+    defer drop(s);
+    printf("[%s] %zu\n", s.as_bytes(), s.len());
+    let t = must(s.clone());
+    printf("%c %c %d %d\n", t.as_bytes()[0], t.as_bytes()[1], t.equals("hello, world"), t.equals("hello"));
+    printf("%d %d %d %d", s.starts_with("hello"), s.starts_with("world"), s.ends_with("world"), s.find("o, w").is_some());
+    printf(" at %zu, none %d\n", s.find("world").unwrap(), s.find("xyz").is_none() && s.find("hello, world!").is_none());
+    drop(t);
+
+    var u = String::new();
+    must(u.push(0xE9));
+    must(u.push(0x20AC));
+    must(u.push(0x1F600));
+    printf("%s %zu\n", u.as_bytes(), u.len());
+    printf("valid %d", valid(u.as_bytes()));
+    drop(u);
+    let u8[3] surrogate = [0xED, 0xA0, 0x80];
+    let u8[2] cut = [0xE2, 0x82];
+    let u8[2] overlong = [0xC0, 0x80];
+    let u8[1] stray = [0x80];
+    printf(" %d %d %d %d\n", valid(&surrogate), valid(&cut), valid(&overlong), valid(&stray));
+
+    let f = text(format("%d + %d = %d, %.2f, %s, %s, %s", 3, 4, 3 + 4, 2.5, "ok", true, s.as_bytes()));
+    printf("%s\n", f.as_bytes());
+    drop(f);
+    var total: usize = 0;
+    for (var i32 i = 0; i < 100; i++) {
+        var part = text(format("%03d", i));
+        must(part.append(""));
+        total += part.len();
+        drop(part);
+    }
+    printf("%zu characters\n", total);
+
+    let a = must(String::from("a"));
+    let b = must(String::from("b"));
+    printf("%d %d %d\n", a.compare(&b), a.compare(&a), b.compare(&a));
+    drop(a);
+    drop(b);
+
+    printf("%d %d %d %d\n", parse_int("42").unwrap(), parse_int("-7").unwrap(),
+           parse_int("9223372036854775807").unwrap(), parse_int("-9223372036854775808").unwrap());
+    printf("%d %d %d %d\n", code(parse_int("")), code(parse_int("4x")), code(parse_int("9223372036854775808")),
+           code(parse_int("99999999999999999999999")));
+
+    // A Vec releases the strings in it.
+    var parts = Vec<String>::new();
+    must(parts.push(must(String::from("ab"))));
+    must(parts.push(must(String::from("xx"))));
+    must(parts.push(must(String::from("cd"))));
+    must(parts.push(must(String::from("ef"))));
+    drop(parts.remove(1));
+    for (var usize i = 0; i < parts.len(); i++) {
+        if (i > 0) printf(", ");
+        printf("%s", parts[i].as_bytes());
+    }
+    printf("\n");
+    drop(parts);
+}

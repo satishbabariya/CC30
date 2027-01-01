@@ -37,8 +37,9 @@ fn nothing_to_drop() {
     let i32[2] xs = [1, 2];
     drop(xs); //~ E0415
 }
+struct Once { closure() -> void @move run; }
 fn no_way_to_drop() {
-    let Slot[2] xs = [Slot::Empty, Slot::Empty];
+    let Once[1] xs = [Once { .run = move || {} }];
     drop(xs); //~ E0320
 }
 fn one_by_one() {

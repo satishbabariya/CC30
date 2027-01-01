@@ -8,7 +8,7 @@ using namespace mir;
 
 static const std::set<std::string> kBuiltins = {"printf",    "panic",     "assert",        "assert_eq", "assert_ne",
                                                 "assert_ok", "assert_err", "static_assert", "bitcast",   "drop",
-                                                "needs_free", "has_borrow"};
+                                                "needs_free", "has_borrow", "can_drop", "format"};
 
 void Lowerer::mismatch(Type *want, Type *have, Loc l, const char *what) {
   if (tc.shallow(want)->k == TK::Error || tc.shallow(have)->k == TK::Error)
@@ -76,6 +76,9 @@ Lowerer::Val Lowerer::coerce(Val v, Type *to, Loc l, const char *what) {
     mismatch(to, from, l, what);
     return errorVal();
   }
+  // The bytes of a string can be lent like those of an array.
+  if (from->k == TK::String && to->k == TK::Slice && to->own == Own::Borrowed && !to->mut && tc.unify(to->elem, tc.u8))
+    return convert(CastK::Ptr);
   // Literals keep the type they were given, so nothing else to do for them.
   if (from->isPtrLike() && to->isPtrLike()) {
     // &array to a slice
@@ -180,20 +183,6 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
     r.type = tc.error;
     return r;
   };
-  auto explicitArgs = [&](std::vector<Type *> out, const std::vector<TypeExprP> &args, const std::string &name) {
-    if (args.empty())
-      return;
-    if (args.size() != out.size()) {
-      d.error(e.loc, "E0310", "'" + name + "' takes " + std::to_string(out.size()) + " generic arguments, but " +
-                                  std::to_string(args.size()) + " given");
-      return;
-    }
-    for (size_t i = 0; i < args.size(); i++) {
-      Type *t = typeOf(*args[i], PtrDefault::Required, true);
-      if (!tc.unify(out[i], t))
-        mismatch(out[i], t, args[i]->loc, nullptr);
-    }
-  };
   auto method = [&](Type *t, const PathSeg &seg) {
     t = tc.shallow(t);
     if (t->k == TK::Error) {
@@ -221,16 +210,19 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
       std::vector<Type *> own;
       for (size_t i = r.fn.impl->generics.size(); i < r.fn.env.types.size(); i++)
         own.push_back(r.fn.env.types[i].second);
-      explicitArgs(own, seg.args, seg.name);
-      if (!quiet && r.fn.impl->protocol.empty() && !r.fn.decl->exported && r.fn.mod != mod && !r.fn.mod->isPrelude)
+      explicitArgs(own, seg.args, seg.name, e.loc);
+      if (!quiet && r.fn.impl->protocol.empty() && !r.fn.decl->exported && r.fn.mod != mod)
         d.error(e.loc, "E0602", "method '" + seg.name + "' is private to module '" + r.fn.mod->name + "'")
             .help("mark it 'export' to use it from other modules");
       r.k = PathRes::Fn;
       return r;
     }
-    if (!quiet)
-      d.error(e.loc, "E0320", "'" + tc.str(t) + "' has no " + (t->k == TK::Enum || t->k == TK::Union ? "variant or " : "") +
+    if (std::string why = P.unmetBound(); !quiet) {
+      auto &x = d.error(e.loc, "E0320", "'" + tc.str(t) + "' has no " + (t->k == TK::Enum || t->k == TK::Union ? "variant or " : "") +
                                   "function named '" + seg.name + "'");
+      if (!why.empty())
+        x.note(why);
+    }
     r.type = tc.error;
     return r;
   };
@@ -311,7 +303,7 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
       std::vector<Type *> own;
       for (auto &g : r.fn.env.types)
         own.push_back(g.second);
-      explicitArgs(own, path[at].args, decl->name);
+      explicitArgs(own, path[at].args, decl->name, e.loc);
       break;
     }
     case Decl::Const: {
@@ -598,6 +590,22 @@ Lowerer::PlaceV Lowerer::indexPlace(const Expr &e, bool forWrite) {
   if (t->k == TK::String)
     res.m = Mutability::Shared;
   return res;
+}
+
+// Gives the generic parameters `to` the types written in `name<args>`.
+void Lowerer::explicitArgs(const std::vector<Type *> &to, const std::vector<TypeExprP> &args, const std::string &name, Loc l) {
+  if (args.empty())
+    return;
+  if (args.size() != to.size()) {
+    d.error(l, "E0310", "'" + name + "' takes " + std::to_string(to.size()) + " generic arguments, but " +
+                            std::to_string(args.size()) + " given");
+    return;
+  }
+  for (size_t i = 0; i < args.size(); i++) {
+    Type *t = typeOf(*args[i], PtrDefault::Required, true);
+    if (!tc.unify(to[i], t))
+      mismatch(to[i], t, args[i]->loc, nullptr);
+  }
 }
 
 // Structs from C headers may have members without a name, whose fields C treats
@@ -1509,10 +1517,13 @@ Lowerer::Val Lowerer::call(const Expr &e, Type *want) {
           return callPlace(place(f), e);
     FnRef m;
     if (!P.findMethod(t, f.op, m)) {
-      d.error(f.loc, "E0320", tc.str(t) + " has no method '" + f.op + "'");
+      std::string why = P.unmetBound();
+      auto &x = d.error(f.loc, "E0320", tc.str(t) + " has no method '" + f.op + "'");
+      if (!why.empty())
+        x.note(why);
       return errorVal();
     }
-    if (m.impl->protocol.empty() && !m.decl->exported && m.mod != mod && !m.mod->isPrelude)
+    if (m.impl->protocol.empty() && !m.decl->exported && m.mod != mod)
       d.error(f.loc, "E0602", "method '" + f.op + "' is private to module '" + m.mod->name + "'")
           .help("mark it 'export' to use it from other modules");
     if (m.decl->params.empty() || m.decl->params[0].name != "self") {
@@ -1521,6 +1532,12 @@ Lowerer::Val Lowerer::call(const Expr &e, Type *want) {
     }
     if (m.mod->isPrelude && !m.decl->body)
       return lockCall(e, obj);
+    if (!f.path.empty()) {
+      std::vector<Type *> own;
+      for (size_t i = m.impl->generics.size(); i < m.env.types.size(); i++)
+        own.push_back(m.env.types[i].second);
+      explicitArgs(own, f.path[0].args, f.op, f.loc);
+    }
     return finishCall(m, e, &obj, want);
   }
   return isPlaceKind(f) ? callPlace(place(f), e) : callPointer(expr(f), e);
@@ -1919,14 +1936,18 @@ Lowerer::Val Lowerer::finishCall(FnRef f, const Expr &e, const PlaceV *self, Typ
 
 // Checks a printf-style format against its arguments. The conversion only
 // chooses a notation; the size always comes from the argument's type.
-Lowerer::Val Lowerer::formatted(const Expr &e, size_t from, Callee::Kind k) {
-  Val unit = constVal(Value::of(Value::Unit), tc.voidT);
+Lowerer::Val Lowerer::formatted(const Expr &e, size_t from, Callee::Kind k, bool keep) {
+  Val unit = keep ? errorVal() : constVal(Value::of(Value::Unit), tc.voidT);
   if (e.args.size() <= from || e.args[from].value->kind != Expr::Str) {
     d.error(e.loc, "E0346", "the format must be a string literal");
     return unit;
   }
   const Expr &fe = *e.args[from].value;
   const std::string &fmt = fe.str;
+  if (fmt.find('\0') != std::string::npos) {
+    d.error(fe.loc, "E0346", "a format cannot contain '\\0'").help("the output would end there; print one with '%c'");
+    return unit;
+  }
   Inst inst{};
   inst.k = Inst::Call;
   inst.loc = e.loc;
@@ -1996,9 +2017,14 @@ Lowerer::Val Lowerer::formatted(const Expr &e, size_t from, Callee::Kind k) {
     d.error(e.args[arg].value->loc, "E0348", "this argument is not used by the format");
     return unit;
   }
-  inst.dest.local = rawLocal(tc.voidT, e.loc);
+  Type *result = keep ? tc.slice(tc.u8, Own::Raw, false) : tc.voidT;
+  inst.dest.local = rawLocal(result, e.loc);
+  Operand o;
+  o.k = Operand::Copy;
+  o.place = inst.dest;
+  o.ty = result;
   emit(std::move(inst));
-  return unit;
+  return keep ? Val{o, result} : unit;
 }
 
 void Lowerer::panicWith(std::string fmt, std::vector<Operand> args, Loc l) {
@@ -2033,6 +2059,14 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
   for (auto &a : e.args)
     if (!a.label.empty())
       d.error(a.value->loc, "E0344", "'" + n + "' does not use labels");
+  if (n == "format") { // RFC-0009 §5.3
+    if (comptime_) {
+      d.error(e.loc, "E1601", "cannot call 'format' in comptime context").note("a String lives on the heap");
+      return errorVal();
+    }
+    Val text = formatted(e, 0, Callee::Printf, true);
+    return tc.shallow(text.ty)->k == TK::Error ? text : core("formatted", {text}, e.loc);
+  }
   if (n == "printf") {
     if (comptime_) {
       d.error(e.loc, "E1601", "cannot call 'printf' in comptime context").note("comptime functions cannot perform I/O");
@@ -2159,11 +2193,11 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
     }
     return typeOf(*as[0], PtrDefault::Raw);
   };
-  if (n == "needs_free" || n == "has_borrow") {
+  if (n == "needs_free" || n == "has_borrow" || n == "can_drop") {
     Type *t = typeArg();
     return t->k == TK::Error || !count(0, 0)
                ? errorVal()
-               : constVal(Value::integer(n == "needs_free" ? tc.needsFree(t) : tc.hasBorrow(t)), tc.boolT);
+               : constVal(Value::integer(n == "needs_free" ? tc.needsFree(t) : n == "can_drop" ? canRelease(t) : tc.hasBorrow(t)), tc.boolT);
   }
   if (n == "bitcast") { // RFC-0003 §14.2
     Type *t = typeArg();
@@ -2215,13 +2249,28 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
         d.error(e.loc, "E0415", tc.str(t) + " owns nothing to release");
         return unit;
       }
-      Val items = use(v, e.loc);
-      core("drop_array", {items, constVal(Value::of(Value::Null), tc.ptr(t->elem, Own::Raw, false, true)),
-                          constVal(Value::integer(t->count), tc.usize)}, e.loc);
+      dropArray(use(v, e.loc), e.loc);
       return unit;
     }
-    if (Type *t = tc.strip(v.ty); mod->isPrelude && (t->isPtrLike() || !P.findMethod(v.ty, "drop", m0))) { // on behalf of the user
-      if (!release(v.p, t, e.loc))
+    // Takes over the whole value first, which cancels its deferred cleanup.
+    auto releaseAll = [&](Type *t) {
+      Rvalue r;
+      r.a = use(v, e.loc).op;
+      r.ty = t;
+      Place whole;
+      whole.local = rawLocal(t, e.loc);
+      assign(whole, r, e.loc);
+      return release(whole, t, e.loc);
+    };
+    if (Type *t = tc.strip(v.ty); t->k == TK::Union && !P.findMethod(t, "drop", m0) && canRelease(t)) {
+      if (!tc.needsFree(t))
+        d.error(e.loc, "E0415", tc.str(t) + " owns nothing to release");
+      else
+        releaseAll(t);
+      return unit;
+    }
+    if (Type *t = tc.strip(v.ty); mod->isPrelude && (t->isPtrLike() || !findDrop(t, m0))) { // on behalf of the user
+      if (!releaseAll(t))
         d.error(e.loc, "E0320", tc.str(v.ty) + " has no method 'drop'").help("define 'fn drop(Self self)' for it");
       return unit;
     }

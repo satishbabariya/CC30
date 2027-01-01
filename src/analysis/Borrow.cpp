@@ -24,7 +24,7 @@ enum class Access { Read, Write, Move, Borrow, BorrowMut, Dead };
 
 class Checker {
 public:
-  Checker(Program &p, FnInst &f) : P(p), tc(p.tc), B(f.body), n_(f.body.locals.size()) {}
+  Checker(Program &p, FnInst &f) : P(p), tc(p.tc), F(f), B(f.body), n_(f.body.locals.size()) {}
 
   void run() {
     carries_.resize(n_);
@@ -228,18 +228,18 @@ private:
     // targets are then within reach as well.
     std::vector<int> work(via.begin(), via.end());
     Loans seen = via;
-    std::set<int> targets;
+    std::set<std::pair<int, Type *>> targets; // variable, type of the part that is lent
     for (size_t i = 0; i < work.size(); i++) {
       Loan &t = loans_[work[i]];
       if (t.param || !carries_[t.place.local])
         continue;
-      targets.insert(t.place.local);
+      targets.insert({t.place.local, placeType(tc, B, t.place, t.place.proj.size())});
       for (int y : s[t.place.local])
         if ((loans_[y].param || loans_[y].mut) && seen.insert(y).second)
           work.push_back(y);
     }
-    for (int v : targets) {
-      Loans add = stored(B.locals[v].ty);
+    for (auto [v, part] : targets) {
+      Loans add = stored(part);
       s[v].insert(add.begin(), add.end());
     }
     for (int x : work) {
@@ -458,7 +458,9 @@ private:
           l.insert(code.begin(), code.end());
         }
         // A callee may store what it was given behind any mutable borrow
-        // whose target can hold borrows.
+        // whose target can hold borrows. The types may also allow it to store a
+        // part of an argument in the argument itself; library code never does.
+        bool library = x.callee.k == Callee::Fn && x.callee.mod && x.callee.mod->isPrelude;
         std::vector<Loans> given;
         for (auto &o : x.args)
           given.push_back(held(s, o));
@@ -470,7 +472,7 @@ private:
           for (size_t m = 0; m < given.size(); m++)
             if (m != n)
               others.insert(given[m].begin(), given[m].end());
-          storeBehind(s, s[o.place.local], others, x.loc, reach(s, given[n]));
+          storeBehind(s, s[o.place.local], others, x.loc, library ? Loans{} : reach(s, given[n]));
         }
         // A closure that runs can store one thing it captured in another.
         if (x.callee.k == Callee::Closure && tc.runs(x.callee.ptr.ty))
@@ -478,12 +480,37 @@ private:
         for (size_t n = 0; n < x.args.size(); n++)
           if (x.args[n].k != Operand::Const && tc.runs(x.args[n].ty))
             storeBehind(s, given[n], {}, x.loc, reach(s, given[n]));
+        if (x.callee.k == Callee::Fn && x.callee.decl && lendsSelf(*x.callee.decl, x.callee.impl))
+          l = given[0];
         access(s, post, x.dest, Access::Write, x.loc, b, i + 1);
-        store(s, x.dest, l, x.loc); // the result may borrow from any argument
+        store(s, x.dest, l, x.loc); // otherwise the result may borrow from any argument
         break;
       }
       }
     }
+    if (B.blocks[b].term.k == Term::Return)
+      checkReturn(s, B.blocks[b].term.loc);
+  }
+
+  // RFC-0020 §5.3: a method that borrows `self` and returns a borrow returns a
+  // part of `self`. Its other arguments are free again after the call.
+  static bool lendsSelf(const Decl &d, const Decl *impl) {
+    auto borrow = [](const TypeExpr *t) {
+      return t && (t->quals.borrowed || ((t->kind == TypeExpr::Ptr || t->kind == TypeExpr::Slice) && !t->quals.owned && !t->quals.raw));
+    };
+    return impl && !d.params.empty() && d.params[0].name == "self" && borrow(d.params[0].type.get()) && d.type && d.type->quals.borrowed;
+  }
+  void checkReturn(const std::map<int, Loans> &s, Loc l) {
+    auto it = s.find(0);
+    if (!report_ || it == s.end() || !lendsSelf(*F.decl, F.impl))
+      return;
+    for (int n : it->second)
+      if (Loan &k = loans_[n]; k.param && k.place.local != 1) {
+        P.diag.error(l, "E2007", "this method returns a borrow of '" + rootName(k.place) + "' instead of 'self'")
+            .note(k.loc, "only borrowed during the call")
+            .help("a method that borrows 'self' returns a part of it; use a function outside of 'impl' for other borrows");
+        return;
+      }
   }
 
   int loanAt(int b, size_t i, const Rvalue &r, Loc l) {
@@ -502,6 +529,7 @@ private:
 
   Program &P;
   TypeCtx &tc;
+  FnInst &F;
   Body &B;
   size_t n_;
   std::vector<bool> carries_;
