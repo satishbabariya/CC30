@@ -7,8 +7,10 @@ error: programs for 'aarch64-linux' cannot run here; name a program that can wit
 ('c30c --help' lists the options)
 $ echo '[build]' >> project.c30.toml && echo 'target = "aarch64-linux"' >> project.c30.toml && c30c run --runner='qemu-aarch64 -L /usr/aarch64-linux-gnu'
 arm 42
-$ c30c build --target=riscv64-linux
-error: cannot compile for 'riscv64-linux'; targets are x86_64 or aarch64, '-', linux or none, and for linux maybe '-gnu' or '-musl'
+$ c30c run --target=riscv64-linux --runner='qemu-riscv64 -L /usr/riscv64-linux-gnu'
+riscv 42
+$ c30c build --target=arm-linux
+error: cannot compile for 'arm-linux'; targets are x86_64, aarch64 or riscv64, '-', linux or none, and for linux maybe '-gnu' or '-musl'
 ('c30c --help' lists the options)
 $ c30c build --target=aarch64-none --shared
 error: --shared is for libraries, and a project with src/main.c30 is a program

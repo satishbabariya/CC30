@@ -93,7 +93,10 @@ to the language, so the RFC in question should be amended once it is confirmed.
   §4.1), so structs and unions pass by value between CC30 and C in both
   directions. A tagged union is a C struct of an `int` tag and a union. Fixed
   arrays and closures have no counterpart in C; `extern` functions cannot take
-  them by value. x86-64 and AArch64 are supported, except on Windows.
+  them by value. x86-64, AArch64 and 64-bit RISC-V are supported, except on Windows.
+- Code for RISC-V is for rv64gc with the lp64d calling convention, as Linux
+  distributions use it. This is also so with `riscv64-none`, where clang itself
+  would not use floating-point registers; C files are compiled to match.
 
 **Threads** (RFC-0008 has been amended with these)
 - `spawn` returns a `Thread` that must be joined or detached. Nothing in a
@@ -288,7 +291,7 @@ to the language, so the RFC in question should be amended once it is confirmed.
 Using any of these reports `E0100` with the RFC that defines it, or an unknown
 name for library parts.
 
-- targets other than x86-64 and 64-bit ARM (RFC-0021 §6.6)
+- FreeBSD and 32-bit ARM, which needs a `usize` of 32 bits (RFC-0021 §6.6)
 
 ## Error codes
 
