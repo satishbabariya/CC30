@@ -18,13 +18,13 @@ DebugInfo::DebugInfo(Program &p, llvm::Module &m, const std::string &mainFile, b
 llvm::DIFile *DebugInfo::file(uint32_t n) {
   auto &slot = files_[n];
   if (!slot)
-    slot = D.createFile(P.diag.file(n).path, unit_->getDirectory());
+    slot = D.createFile(P.diag.file(n).origin.empty() ? P.diag.file(n).path : P.diag.file(n).origin, unit_->getDirectory());
   return slot;
 }
 
 unsigned DebugInfo::line(Loc l) const {
   unsigned line, col;
-  P.diag.lineCol(l, line, col);
+  P.diag.origin(l, line, col);
   return line;
 }
 
@@ -180,7 +180,7 @@ bool DebugInfo::begin(const FnInst &f, llvm::Function *fn) {
     while (s.parent >= 0 && scopes_[s.parent].to < s.to)
       s.parent = scopes_[s.parent].parent;
     unsigned l, c;
-    P.diag.lineCol({body_.file, s.from, s.from}, l, c);
+    P.diag.origin({body_.file, s.from, s.from}, l, c);
     s.scope = D.createLexicalBlock(s.parent < 0 ? (llvm::DIScope *)fn_ : scopes_[s.parent].scope, fn_->getFile(), l, c);
   }
   last_ = llvm::DILocation::get(M.getContext(), at, 0, fn_);
@@ -200,7 +200,7 @@ llvm::DebugLoc DebugInfo::at(Loc l) {
     return {};
   if (l.file == body_.file && l.begin >= body_.begin && l.begin < body_.end) {
     unsigned line, col;
-    P.diag.lineCol(l, line, col);
+    P.diag.origin(l, line, col);
     last_ = llvm::DILocation::get(M.getContext(), line, col, scopeAt(l.begin));
   }
   return last_;

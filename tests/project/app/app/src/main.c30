@@ -1,0 +1,30 @@
+import net.queue;
+import shapes.area;
+import legacy "twice.h";
+
+const i32 CUBE = queue::cube(3);
+
+init { printf("main ready\n"); }
+
+fn hash_of<T: Hashable>(@borrowed T* v) -> u64 { return v->hash(); }
+
+fn main() {
+    var q = Queue<i32>::new();
+    defer drop(q);
+    let r = Queue<string>::new();
+    defer drop(r);
+    q.put(1);
+    q.put(2);
+    printf("%s %d %d %zu %d\n", queue::greeting(), q.id, r.id, q.len(), (i32)q.is_large());
+    let n = Name::of("abc");
+    printf("%zu %llu %d\n", n.shout(), hash_of(&n), CUBE);
+    drop(n);
+    let a = Rect { .w = 2, .h = 3 };
+    let b = Rect { .w = 4, .h = 5 };
+    unsafe { printf("%d\n", twice(area::total(&[&a, &b]))); }
+    fetch_add(queue::visible, 1);
+    printf("%d\n", load(queue::visible));
+    let t = spawn(|| { printf("thread\n"); });
+    t.join().unwrap();
+    for (var i32 i = 0; i < 20; i++) q.put(i);
+}

@@ -1,0 +1,146 @@
+$ cd app && c30c check
+$ cd app && c30c build && ./target/debug/app
+queue ready
+main ready
+hi 3 6 2 1
+4 7 27
+52
+6
+thread
+panic: assertion failed: (i32)self->items.len() < LIMIT: the queue is full
+  at src/net/queue.c30:25:9
+$ cd app/src/net && c30c build
+$ cd app && ls .c30cache/debug .c30cache/debug/net target/debug
+.c30cache/debug:
+build.lock
+main.c30i
+main.c30o
+main.hash
+main.log
+net
+shapes
+
+.c30cache/debug/net:
+queue.c30i
+queue.c30o
+queue.hash
+queue.log
+
+target/debug:
+app
+$ cd app && cat .c30cache/debug/net/queue.c30i
+//@ src/net/queue.c30
+module net.queue;
+
+comptime i32 LIMIT = 1;
+
+export static atomic<i32> visible;
+
+fn next_id() -> i32;
+
+export struct Queue<T> { private Vec<T> items; i32 id; private Kind kind; }
+
+enum Kind : u8 { Small, Large }
+
+impl<T> Queue<T> {
+//@ 20
+    export fn new() -> Queue<T> {
+        return Queue<T> { .items = Vec<T>::new(), .id = next_id(), .kind = Self::kind_for(LIMIT) };
+    }
+//@ 0
+//@ 23
+    fn kind_for(i32 limit) -> Kind { return match limit > 10 { true => Kind::Large, false => Kind::Small }; }
+//@ 0
+//@ 24
+    export fn put(@mut @borrowed Self* self, T value) {
+        assert((i32)self->items.len() < LIMIT, "the queue is full");               
+                             self->items.push(value).unwrap();
+    }
+//@ 0
+//@ 28
+    export fn is_large(@borrowed Self* self) -> bool { return self->kind == Kind::Large; }
+//@ 0
+//@ 29
+    export fn len(@borrowed Self* self) -> usize { return self->items.len(); }
+//@ 0
+//@ 30
+    fn drop(Self self) { drop(self.items); }
+//@ 0
+}
+
+export struct Name { private String text; }
+
+impl Name {
+export fn of(string s) -> Name;
+export fn shout(@borrowed Self* self) -> usize;
+fn drop(Self self);
+}
+
+impl Hashable for Name {
+fn hash(@borrowed Self* self) -> u64;
+}
+
+//@ 42
+export comptime fn cube(i32 n) -> i32 { return helper(n) * n; }
+//@ 0
+
+//@ 43
+comptime fn helper(i32 n) -> i32 { return n * n; }
+//@ 0
+
+export fn greeting() -> string;
+
+export fn later(i32 n) -> @owned closure(i32) -> i32;
+
+init;
+$ cd app && sed -i 's/return 1; }/return 2; }/' src/net/queue.c30 && touch ../mark && c30c build && find .c30cache -name '*.c30o' -newer ../mark
+.c30cache/debug/net/queue.c30o
+$ cd app && sed -i 's/<T> { private/<T> { i32 extra; private/; s/<T> { .items/<T> { .extra = 1, .items/' src/net/queue.c30 && touch ../mark && c30c build && find .c30cache -name '*.c30o' -newer ../mark | sort
+.c30cache/debug/main.c30o
+.c30cache/debug/net/queue.c30o
+$ cd app && c30c run -D LIMIT=3 | head -3
+panic: assertion failed: (i32)self->items.len() < LIMIT: the queue is full
+  at src/net/queue.c30:25:9
+queue ready
+main ready
+hi 3 6 2 0
+$ cd app && c30c run --release 2>&1 | tail -3
+thread
+panic: assertion failed: (i32)self->items.len() < LIMIT: the queue is full
+  at src/net/queue.c30:25:9
+$ cd app && c30c test
+Running 2 tests...
+
+  net.queue::test_ids ..................... OK (time)
+  queue_test::keeps_what_it_gets .......... OK (time)
+
+Results: 2 passed, 0 failed (time)
+$ cd app && c30c test --filter '*ids' --verbose
+Running 1 test...
+
+  net.queue::test_ids ..................... OK (time)
+    queue ready
+    main ready
+
+Results: 1 passed, 0 failed (time)
+$ cd app && printf '@test\nfn slow() { while (true) {} }\n' >> tests/queue_test.c30 && c30c test --timeout=1 --filter '*slow'
+Running 1 test...
+
+  queue_test::slow ........................ FAIL (time)
+    stopped after 1 seconds
+
+Results: 0 passed, 1 failed (time)
+$ cd app && sed -i 's/q.put(1);/q.put(true);/' src/main.c30 && c30c build; echo status $?
+error[E0304]: expected i32, found bool
+  --> src/main.c30:16:11
+    |
+ 16 |     q.put(true);
+    |           ^^^^ argument
+
+1 error
+status 1
+$ cd app && c30c clean && ls
+c
+project.c30.toml
+src
+tests

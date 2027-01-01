@@ -1,0 +1,20 @@
+[project]
+name = "app"
+version = "1.0.0"
+edition = "2030"
+authors = ["Ada <ada@example.com>"]
+
+[dependencies]
+shapes = { version = ">=1.2.0, <2.0.0", path = "../shapes" }
+
+[build]
+c-sources = ["c/twice.c"]
+include-dirs = ["c"]
+features = ["fast"]
+
+[comptime]
+LIMIT = 12
+GREETING = "hi"   # a string
+
+[test]
+timeout = 20

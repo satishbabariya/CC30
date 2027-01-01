@@ -35,7 +35,11 @@ Program::Program(Diag &d, Options o) : diag(d), opts(std::move(o)) {
 Module *Program::loadFile(const std::string &path, const std::string &text, const std::string &expect, Loc from) {
   auto m = std::make_unique<Module>();
   m->path = path;
-  m->ast = parseModule(diag, diag.addFile(path, text), path == "<prelude>");
+  uint32_t file = diag.addFile(path, text);
+  m->isInterface = fs::path(path).extension() == ".c30i";
+  if (m->isInterface)
+    m->path = diag.readOrigins(file);
+  m->ast = parseModule(diag, file, path == "<prelude>");
   m->name = m->ast.name;
   if (!expect.empty() && m->name != expect)
     diag.error(from, "E0603", "expected '" + path + "' to declare 'module " + expect + ";'");
@@ -55,7 +59,7 @@ bool Program::load(const std::vector<std::string> &files, const std::string &roo
   tc.atomicDecl = prelude_->symbols.at("atomic");
   tc.mutexDecl = prelude_->symbols.at("Mutex");
   resolveComptimeIfs(prelude_, prelude_->ast.decls);
-  std::vector<Module *> roots;
+  auto &roots = roots_;
   for (auto &f : files) {
     std::string text;
     if (!readFile(f, text)) {
@@ -77,6 +81,10 @@ bool Program::load(const std::vector<std::string> &files, const std::string &roo
   collectHeaders();
   for (auto *m : order_)
     resolveComptimeIfs(m, m->ast.decls);
+  if (opts.makeInterfaces || !opts.interfaces.empty())
+    for (auto *m : order_)
+      if (!m->isPrelude && !m->isLegacy && !m->isInterface)
+        m->interface = interfaceOf(diag, m);
   return true;
 }
 
@@ -217,8 +225,11 @@ void Program::follow(Module *m, const std::vector<ImportDecl> &imports, std::vec
       std::string rel = i.name;
       std::replace(rel.begin(), rel.end(), '.', '/');
       std::string tried;
-      for (auto &base : {root_, stdlib_})
-        for (auto &suffix : {std::string(".c30"), std::string("/mod.c30")}) {
+      std::vector<std::string> bases = {opts.interfaces, root_};
+      bases.insert(bases.end(), opts.sourceDirs.begin(), opts.sourceDirs.end());
+      bases.push_back(stdlib_);
+      for (auto &base : bases)
+        for (auto &suffix : &base == &bases[0] ? std::vector<std::string>{".c30i"} : std::vector<std::string>{".c30", "/mod.c30"}) {
           if (dep || base.empty())
             continue;
           std::string p = (fs::path(base) / (rel + suffix)).lexically_normal().string(), text;
@@ -894,7 +905,8 @@ FnInst *Program::instance(const FnRef &f) {
     std::replace(m.begin(), m.end(), '.', sep[0]);
     if (m.empty() && sep == ".")
       m = "main";
-    inst->linkName = (m.empty() ? "" : m + sep) + (f.env.self ? tc.mangle(f.env.self) + sep : "") + f.decl->name + link;
+    inst->linkName = (m.empty() ? "" : m + sep) + (f.env.self ? tc.mangle(f.env.self) + (sep == "." ? "::" : sep) : "") +
+                     (sep == "." && f.impl && !f.impl->protocol.empty() ? f.impl->protocol + "::" : "") + f.decl->name + link;
   }
   if (inst->linkName == "main") // the name of the generated entry point
     inst->linkName = "main.main";
@@ -1014,7 +1026,7 @@ bool Program::lower(FnInst *f) {
       at = at->user;
     if (f->failed && at->mod->isPrelude && at->user)
       diag.last().moveTo(at->usedAt, "checked here");
-  } else if (!f->decl->isExtern && !f->mod->isPrelude) { // the compiler implements some library functions
+  } else if (!f->decl->isExtern && !f->mod->isPrelude && !f->mod->isInterface) { // the compiler implements some library functions
     diag.error(f->decl->loc, "E0703", "function '" + f->decl->name + "' has no body")
         .help("functions defined elsewhere are declared 'extern fn'");
     f->failed = true;
@@ -1306,7 +1318,7 @@ void Program::checkDecl(Module *m, Decl *d) {
         diag.error(d->nameLoc, "E0704", "extern variables cannot own anything").help("use an @raw pointer");
       break;
     }
-    if (d->threadLocal && !d->value && tc.zeroable(t))
+    if ((d->threadLocal && !d->value && tc.zeroable(t)) || (m->isInterface && !d->value))
       consts_[d] = {Value(), t}; // all zero
     else if (t->k != TK::Error && !d->value)
       diag.error(d->nameLoc, "E1607", "'" + d->name + "' needs a value");
@@ -1399,12 +1411,26 @@ void Program::checkDecl(Module *m, Decl *d) {
 }
 
 void Program::check() {
+  if (!opts.interfaces.empty() && !opts.freestanding) // some other module may start threads
+    panicHook_ = instance({prelude_->symbols.at("thread_panic"), prelude_, nullptr, {}});
   for (auto *m : order_)
     for (size_t i = 0; i < m->ast.decls.size(); i++)
       checkDecl(m, m->ast.decls[i].get());
   // Generic instances are created on demand; lowering one can request more.
   for (size_t i = 0; i < insts_.size(); i++)
     lower(insts_[i].get());
+  if (opts.interfaces.empty())
+    return;
+  // Private functions have a symbol as well if a generic function uses them.
+  std::map<std::string, FnInst *> symbols;
+  for (auto &f : insts_)
+    if (isShared(*f) && !f->decl->exported)
+      if (auto [it, fresh] = symbols.insert({f->linkName, f.get()}); !fresh)
+        diag.error(f->decl->nameLoc, "E0610", "the symbol '" + f->linkName + "' is defined twice").note(it->second->decl->nameLoc, "also here");
+}
+
+bool Program::isShared(const FnInst &f) const {
+  return !f.captures && f.env.types.empty() && f.env.consts.empty() && !f.mod->isPrelude && (f.mod->isInterface || f.decl->shared);
 }
 
 } // namespace c30

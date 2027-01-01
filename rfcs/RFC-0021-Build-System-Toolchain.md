@@ -92,6 +92,11 @@ io     = { version = "1.0.0", path = "../io" }
 [build]
 optimization = "debug"         # "debug", "release", "size"
 target = "x86_64-linux"        # default: host platform
+features = ["fast"]            # makes feature("fast") true (RFC-0006)
+c-sources = ["c/driver.c"]     # compiled by the C compiler and linked in
+include-dirs = ["c"]           # for C headers
+link-libs = ["ssl"]
+link-paths = ["/usr/local/lib"]
 
 [comptime]
 # Compile-time constants (RFC-0016) settable from manifest
@@ -103,10 +108,20 @@ filter = "*"                   # default test filter pattern
 timeout = 60                   # per-test timeout in seconds
 ```
 
+A project whose `src` directory contains `main.c30` is a program. Its modules are
+those that `main.c30` imports, directly or not. Without that file it is a
+library, which consists of every file in `src`. `check` and `test` look at every
+file in any case, and `test` also at those in `tests`.
+
+Unknown keys are errors. `[build]` and `[comptime]` of a dependency apply to the
+project that uses it, except for its optimization level. Where both set a
+constant, the project comes first, and `-D` before both.
+
 ### 5.2 Dependency Resolution
 
 * Dependencies are resolved from a **local path** or a **package registry**
-* Version constraints use semantic versioning: `">=1.0.0, <2.0.0"`
+* Version constraints use semantic versioning: `">=1.0.0, <2.0.0"`. A plain
+  `"1.2.0"` accepts every later version with the same major number
 * Lock file (`project.c30.lock`) ensures reproducible builds
 
 ---
@@ -190,6 +205,11 @@ When the compiler encounters `import net.tcp;`, it searches:
 
 * The compiler generates `.c30i` files containing the **public interface** of each module
 * Downstream modules compile against `.c30i` files, not source
+* An interface is CC30 source. It has the exported declarations, the private ones
+  that these depend on, and the bodies of generic and `comptime` functions. Other
+  functions have no body, `static` variables no value
+* `c30c -c net/tcp.c30 --interfaces=<dir>` compiles one module, and takes what it
+  imports from the interfaces in `<dir>`. `--interface-out=<file>` writes its own
 * If a module's interface hasn't changed, dependents skip recompilation
 
 ### 7.3 Module Path Mapping
@@ -215,16 +235,17 @@ module kernel.sched;   →  kernel/sched.c30
 
 ```
 .c30cache/
-├── net/
-│   ├── tcp.c30i          # module interface
-│   ├── tcp.c30o          # object file
-│   └── tcp.hash          # content hash
-├── mm/
-│   ├── page.c30i
-│   ├── page.c30o
-│   └── page.hash
-└── build.lock            # build state
+└── debug/
+    ├── net/
+    │   ├── tcp.c30i      # module interface
+    │   ├── tcp.c30o      # object file
+    │   ├── tcp.log       # warnings, shown again by later builds
+    │   └── tcp.hash      # hash of the source, the interfaces it uses and the options
+    └── build.lock        # held while a build runs
 ```
+
+Optimized builds do not use the cache. They compile the program as a whole, so
+that functions can be inlined across modules.
 
 ### 8.3 Parallel Compilation
 

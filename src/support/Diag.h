@@ -17,6 +17,10 @@ struct Loc {
 struct SourceFile {
   std::string path, text;
   std::vector<uint32_t> lineStarts;
+  // For module interfaces: the file they were made from, and the line in it
+  // that each line shows (0: none).
+  std::string origin;
+  std::vector<unsigned> shown;
 };
 
 struct Note {
@@ -59,6 +63,10 @@ public:
   uint32_t addFile(std::string path, std::string text);
   const SourceFile &file(uint32_t id) const { return *files_[id]; }
   void lineCol(Loc l, unsigned &line, unsigned &col) const;
+  // The same for the file that the user wrote. Returns its path.
+  const std::string &origin(Loc l, unsigned &line, unsigned &col) const;
+  // Reads the "//@" comments of a .c30i file.
+  const std::string &readOrigins(uint32_t file);
   // "path:line:col", used in diagnostics and trap messages.
   std::string str(Loc l) const;
 

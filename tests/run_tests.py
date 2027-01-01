@@ -18,8 +18,11 @@ tests/debug programs for a debugger. gdb stops at each call of `stop` and runs:
 tests/fail  programs that must be rejected. `//~ E0401` on a line expects that
             error there, `//~^ E0401` on the line above. Several may share a
             line. Anything reported but not expected fails the test.
+tests/project projects. `steps` is what a terminal shows: each line `$ command`
+            is run by sh in a copy of the directory, and what follows is its
+            output. Times are written as (time).
 """
-import os, re, shutil, signal, subprocess, sys, tempfile
+import difflib, os, re, shutil, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -123,12 +126,30 @@ def fail_test(c30c, path):
     return None
 
 
+def project_test(c30c, path):
+    with tempfile.TemporaryDirectory() as tmp:
+        here = os.path.join(tmp, "p")
+        shutil.copytree(path, here)
+        steps = open(os.path.join(path, "steps")).read()
+        got = ""
+        os.symlink(c30c, os.path.join(tmp, "c30c"))
+        for cmd in re.findall(r"^\$ (.*)$", steps, re.M):
+            p = run(["sh", "-c", f"cd {here}; PATH={tmp}:$PATH; export PATH; ({cmd}) 2>&1"])
+            got += f"$ {cmd}\n" + re.sub(r"\(\d+(\.\d+)?m?s\)", "(time)", p.stdout)
+            if got and not got.endswith("\n"):
+                got += "\n"
+    if got != steps:
+        diff = difflib.unified_diff(steps.splitlines(), got.splitlines(), "expected", "got", lineterm="")
+        return "\n".join(diff)
+    return None
+
+
 def main():
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
     c30c, filters = os.path.abspath(sys.argv[1]), sys.argv[2:]
     jobs = []
-    for kind, fn in (("run", run_test), ("debug", debug_test), ("fail", fail_test)):
+    for kind, fn in (("run", run_test), ("debug", debug_test), ("fail", fail_test), ("project", project_test)):
         for name in sorted(os.listdir(os.path.join(HERE, kind))):
             label = f"{kind}/{name}"
             if not filters or any(f in label for f in filters):

@@ -167,6 +167,8 @@ struct Decl {
     ComptimeIf, ComptimeBlock, Init
   } kind;
   Loc loc, nameLoc;
+  uint32_t start = 0, end = 0; // with attributes and modifiers
+  bool shared = false;         // part of the module's interface
   std::string name;
   bool exported = false, isExtern = false, isComptime = false, isUnsafe = false, variadic = false;
   bool threadLocal = false;    // Static
@@ -195,6 +197,7 @@ struct Decl {
 inline Expr::~Expr() = default;
 
 struct ModuleAST {
+  uint32_t file = 0;
   std::string name; // dotted; empty when the file has no module declaration
   Loc nameLoc;
   std::vector<ImportDecl> imports;

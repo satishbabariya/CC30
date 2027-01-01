@@ -47,6 +47,20 @@ build/c30c header stdio.h                 # what `import legacy "stdio.h"` offer
 build/c30c --help
 ```
 
+Larger programs are projects: a directory with a `project.c30.toml` and modules in
+`src`, starting in `src/main.c30`.
+
+```toml
+[project]
+name = "hello"
+
+[dependencies]
+shapes = { path = "../shapes" }
+```
+
+`c30c build` compiles what changed to `target/debug/hello`. `c30c run`, `test`,
+`check` and `clean` work the same way, and `--release` optimizes.
+
 ## License
 
 [Apache License 2.0 with LLVM Exceptions](LICENSE)
@@ -63,9 +77,10 @@ src/sema       modules, types, inference, lowering to MIR, comptime interpreter
 src/mir        the intermediate representation every later stage works on
 src/analysis   ownership, null and borrow checks
 src/codegen    LLVM IR and object files
-src/driver     command line
+src/driver     command line, projects and incremental builds
 lib/           the prelude, embedded in the compiler
-tests/run      programs with expected output; tests/fail: programs with expected errors
+tests/run      programs with expected output; tests/fail: programs with expected errors;
+               tests/project: projects and what c30c prints for them
 ```
 
 ## CC30 Compiler Repository Structure (Proposed) (Self-contained)

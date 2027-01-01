@@ -1,0 +1,39 @@
+$ c30c build && ar t target/debug/libtools.a && nm -g target/debug/libtools.a | grep ' T ' | cut -d' ' -f3
+warning[W0103]: this expression has no effect
+  --> src/deep/add.c30:2:52
+    |
+  2 | export fn add(i32 a, i32 b) -> i32 { return a + b; a; }
+    |                                                    ^^
+
+add.c30o
+tools.c30o
+deep_add_add
+tools_sum3
+$ echo 'int tools_sum3(int, int, int); int main(void) { return tools_sum3(1, 2, 3); }' > m.c && cc m.c target/debug/libtools.a -o m; ./m; echo $?
+6
+$ c30c build
+warning[W0103]: this expression has no effect
+  --> src/deep/add.c30:2:52
+    |
+  2 | export fn add(i32 a, i32 b) -> i32 { return a + b; a; }
+    |                                                    ^^
+
+$ c30c build --release && ar t target/release/libtools.a
+warning[W0103]: this expression has no effect
+  --> src/deep/add.c30:2:52
+    |
+  2 | export fn add(i32 a, i32 b) -> i32 { return a + b; a; }
+    |                                                    ^^
+
+out.o
+$ c30c run
+error: a library cannot be run; programs have a file src/main.c30
+$ echo 'fn f() {}' > src/nameless.c30; c30c build
+error[E0603]: this file needs a module declaration
+  --> src/nameless.c30:1:1
+    |
+  1 | fn f() {}
+    | ^
+    = help: only src/main.c30 works without one
+
+1 error
