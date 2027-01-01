@@ -191,19 +191,51 @@ fn mix(u64 x) -> u64 {
     return h ^ (h >> 31);
 }
 
-impl Comparable for i8 { fn compare(@borrowed i8* self, @borrowed i8* other) -> i32 { return order(*self, *other); } }
-impl Comparable for i16 { fn compare(@borrowed i16* self, @borrowed i16* other) -> i32 { return order(*self, *other); } }
-impl Comparable for i32 { fn compare(@borrowed i32* self, @borrowed i32* other) -> i32 { return order(*self, *other); } }
-impl Comparable for i64 { fn compare(@borrowed i64* self, @borrowed i64* other) -> i32 { return order(*self, *other); } }
-impl Comparable for u8 { fn compare(@borrowed u8* self, @borrowed u8* other) -> i32 { return order(*self, *other); } }
-impl Comparable for u16 { fn compare(@borrowed u16* self, @borrowed u16* other) -> i32 { return order(*self, *other); } }
-impl Comparable for u32 { fn compare(@borrowed u32* self, @borrowed u32* other) -> i32 { return order(*self, *other); } }
-impl Comparable for u64 { fn compare(@borrowed u64* self, @borrowed u64* other) -> i32 { return order(*self, *other); } }
-impl Comparable for usize { fn compare(@borrowed usize* self, @borrowed usize* other) -> i32 { return order(*self, *other); } }
-impl Comparable for isize { fn compare(@borrowed isize* self, @borrowed isize* other) -> i32 { return order(*self, *other); } }
-impl Comparable for bool { fn compare(@borrowed bool* self, @borrowed bool* other) -> i32 { return (i32)*self - (i32)*other; } }
-impl Comparable for f32 { fn compare(@borrowed f32* self, @borrowed f32* other) -> i32 { return order(*self, *other); } }
-impl Comparable for f64 { fn compare(@borrowed f64* self, @borrowed f64* other) -> i32 { return order(*self, *other); } }
+impl Comparable for i8 {
+    fn compare(@borrowed i8* self, @borrowed i8* other) -> i32 { return order(*self, *other); }
+}
+impl Comparable for i16 {
+    fn compare(@borrowed i16* self, @borrowed i16* other) -> i32 { return order(*self, *other); }
+}
+impl Comparable for i32 {
+    fn compare(@borrowed i32* self, @borrowed i32* other) -> i32 { return order(*self, *other); }
+}
+impl Comparable for i64 {
+    fn compare(@borrowed i64* self, @borrowed i64* other) -> i32 { return order(*self, *other); }
+}
+impl Comparable for u8 {
+    fn compare(@borrowed u8* self, @borrowed u8* other) -> i32 { return order(*self, *other); }
+}
+impl Comparable for u16 {
+    fn compare(@borrowed u16* self, @borrowed u16* other) -> i32 { return order(*self, *other); }
+}
+impl Comparable for u32 {
+    fn compare(@borrowed u32* self, @borrowed u32* other) -> i32 { return order(*self, *other); }
+}
+impl Comparable for u64 {
+    fn compare(@borrowed u64* self, @borrowed u64* other) -> i32 { return order(*self, *other); }
+}
+impl Comparable for usize {
+    fn compare(@borrowed usize* self, @borrowed usize* other) -> i32 {
+        return order(*self, *other);
+    }
+}
+impl Comparable for isize {
+    fn compare(@borrowed isize* self, @borrowed isize* other) -> i32 {
+        return order(*self, *other);
+    }
+}
+impl Comparable for bool {
+    fn compare(@borrowed bool* self, @borrowed bool* other) -> i32 {
+        return (i32)*self - (i32)*other;
+    }
+}
+impl Comparable for f32 {
+    fn compare(@borrowed f32* self, @borrowed f32* other) -> i32 { return order(*self, *other); }
+}
+impl Comparable for f64 {
+    fn compare(@borrowed f64* self, @borrowed f64* other) -> i32 { return order(*self, *other); }
+}
 
 impl Comparable for string {
     fn compare(@borrowed string* self, @borrowed string* other) -> i32 {
@@ -338,12 +370,17 @@ export protocol Allocator {
     unsafe fn alloc<T>(@borrowed Self* self, usize count) -> Result<@raw T*, MemError>;
     // Changes the room at `ptr` from `old` values to `count`. The values move
     // along. On failure nothing happens.
-    unsafe fn resize<T>(@borrowed Self* self, @raw T* ptr, usize old, usize count) -> Result<@raw T*, MemError>;
+    unsafe fn resize<T>(
+        @borrowed Self* self,
+        @raw T* ptr,
+        usize old,
+        usize count,
+    ) -> Result<@raw T*, MemError>;
     unsafe fn dealloc<T>(@borrowed Self* self, @raw T* ptr, usize count);
 }
 
 // The default: malloc() and free() of C.
-export struct Heap { }
+export struct Heap {}
 
 impl Allocator for Heap {
     unsafe fn alloc<T>(@borrowed Self* self, usize count) -> Result<@raw T*, MemError> {
@@ -352,7 +389,12 @@ impl Allocator for Heap {
         return Ok((@raw T*)p);
     }
 
-    unsafe fn resize<T>(@borrowed Self* self, @raw T* ptr, usize old, usize count) -> Result<@raw T*, MemError> {
+    unsafe fn resize<T>(
+        @borrowed Self* self,
+        @raw T* ptr,
+        usize old,
+        usize count,
+    ) -> Result<@raw T*, MemError> {
         comptime if (alignof(T) > 16) {
             return move_to_new<T, Heap>(self, ptr, old, count);
         } else {
@@ -370,7 +412,12 @@ impl Allocator for Heap {
 }
 
 // Resizes by copying, for allocators that have no better way.
-export unsafe fn move_to_new<T, A: Allocator>(@borrowed A* allocator, @raw T* ptr, usize old, usize count) -> Result<@raw T*, MemError> {
+export unsafe fn move_to_new<T, A: Allocator>(
+    @borrowed A* allocator,
+    @raw T* ptr,
+    usize old,
+    usize count,
+) -> Result<@raw T*, MemError> {
     let p = allocator->alloc<T>(count)?;
     var n = old;
     if (count < n) n = count;
@@ -607,13 +654,19 @@ impl<T, comptime usize N> FixedVec<T, N> {
 
     export fn as_slice(@borrowed Self* self) -> @borrowed array<T> {
         unsafe {
-            return (@borrowed array<T>)array<T> { .data = (@raw T*)&self->slots, .length = self->length };
+            return (@borrowed array<T>)array<T> {
+                .data = (@raw T*)&self->slots,
+                .length = self->length,
+            };
         }
     }
 
     export fn as_mut_slice(@mut @borrowed Self* self) -> @mut @borrowed array<T> {
         unsafe {
-            return (@mut @borrowed array<T>)array<T> { .data = (@raw T*)&self->slots, .length = self->length };
+            return (@mut @borrowed array<T>)array<T> {
+                .data = (@raw T*)&self->slots,
+                .length = self->length,
+            };
         }
     }
 
@@ -700,7 +753,12 @@ impl<K: Hashable + Comparable, V> HashMap<K, V> {
 
 impl<K: Hashable + Comparable, V, A: Allocator> HashMap<K, V, A> {
     export fn new_in(A allocator) -> HashMap<K, V, A> {
-        return HashMap<K, V, A> { .table = null, .capacity = 0, .length = 0, .allocator = move(allocator) };
+        return HashMap<K, V, A> {
+            .table = null,
+            .capacity = 0,
+            .length = 0,
+            .allocator = move(allocator),
+        };
     }
 
     export fn len(@borrowed Self* self) -> usize {
@@ -713,7 +771,9 @@ impl<K: Hashable + Comparable, V, A: Allocator> HashMap<K, V, A> {
 
     fn entries(@raw u64* table, usize capacity) -> @raw Entry<K, V>* {
         let align = alignof(Entry<K, V>);
-        unsafe { return (@raw Entry<K, V>*)((@raw u8*)table + (capacity * sizeof(u64) + align - 1) / align * align); }
+        unsafe {
+            return (@raw Entry<K, V>*)((@raw u8*)table + (capacity * sizeof(u64) + align - 1) / align * align);
+        }
     }
 
     // The table is allocated as an array of whichever needs the higher alignment.
@@ -726,7 +786,8 @@ impl<K: Hashable + Comparable, V, A: Allocator> HashMap<K, V, A> {
     }
 
     fn new_table(@borrowed A* a, usize capacity) -> Result<@raw u64*, MemError> {
-        if (capacity > 0x3FFFFFFFFFFFFFFF_usize / (sizeof(u64) + sizeof(Entry<K, V>))) return Err(MemError::OutOfMemory);
+        if (capacity > 0x3FFFFFFFFFFFFFFF_usize / (sizeof(u64) + sizeof(Entry<K, V>)))
+            return Err(MemError::OutOfMemory);
         unsafe {
             comptime if (alignof(Entry<K, V>) > alignof(u64)) {
                 let p = (@raw u64*)a->alloc<Entry<K, V>>(Self::units(capacity))?;
@@ -765,7 +826,10 @@ impl<K: Hashable + Comparable, V, A: Allocator> HashMap<K, V, A> {
 
     fn grow(@mut @borrowed Self* self) -> Result<(), MemError> {
         unsafe {
-            let usize capacity = match self->capacity == 0 { true => 8, false => self->capacity * 2 };
+            let usize capacity = match self->capacity == 0 {
+                true => 8,
+                false => self->capacity * 2,
+            };
             let tags = Self::new_table(&self->allocator, capacity)?;
             let all = Self::entries(tags, capacity);
             if (self->capacity != 0) {
@@ -882,7 +946,10 @@ impl<K: Hashable + Comparable, V, A: Allocator> HashMap<K, V, A> {
         }
     }
 
-    export fn each_mut(@mut @borrowed Self* self, @mut closure(@borrowed K*, @mut @borrowed V*) -> void f) {
+    export fn each_mut(
+        @mut @borrowed Self* self,
+        @mut closure(@borrowed K*, @mut @borrowed V*) -> void f,
+    ) {
         if (self->length == 0) return;
         unsafe {
             let tags = (@raw u64*)&*self->table;
@@ -943,9 +1010,16 @@ fn utf8_length(@borrowed array<u8> s) -> usize {
     if (first < 0x80) return 1;
     var usize n = 0;
     var u32 value = 0;
-    if (first >= 0xC2 && first < 0xE0) { n = 2; value = (u32)first & 0x1F; }
-    else if (first >= 0xE0 && first < 0xF0) { n = 3; value = (u32)first & 0x0F; }
-    else if (first >= 0xF0 && first < 0xF5) { n = 4; value = (u32)first & 0x07; }
+    if (first >= 0xC2 && first < 0xE0) {
+        n = 2;
+        value = (u32)first & 0x1F;
+    } else if (first >= 0xE0 && first < 0xF0) {
+        n = 3;
+        value = (u32)first & 0x0F;
+    } else if (first >= 0xF0 && first < 0xF5) {
+        n = 4;
+        value = (u32)first & 0x07;
+    }
     if (n == 0 || s.length < n) return 0;
     for (var usize i = 1; i < n; i++) {
         if ((s[i] & 0xC0) != 0x80) return 0;
@@ -974,7 +1048,14 @@ fn formatted(@raw array<u8> text) -> Result<String, StringError> {
             c_free((@raw void*)text.data);
             return Err(StringError::Invalid);
         }
-        return Ok(String { .bytes = Vec<u8> { .ptr = (@owned u8*)text.data, .length = text.length, .capacity = text.length + 1, .allocator = Heap {} } });
+        return Ok(String {
+            .bytes = Vec<u8> {
+                .ptr = (@owned u8*)text.data,
+                .length = text.length,
+                .capacity = text.length + 1,
+                .allocator = Heap {},
+            },
+        });
     }
 }
 
@@ -1021,7 +1102,10 @@ impl String {
         return self->bytes.extend(text);
     }
 
-    export fn append_string(@mut @borrowed Self* self, @borrowed String* other) -> Result<(), MemError> {
+    export fn append_string(
+        @mut @borrowed Self* self,
+        @borrowed String* other,
+    ) -> Result<(), MemError> {
         return self->bytes.extend(other->as_bytes());
     }
 
@@ -1056,12 +1140,14 @@ impl String {
     }
 
     export fn starts_with(@borrowed Self* self, @borrowed array<u8> prefix) -> bool {
-        return self->len() >= prefix.length && compare_bytes(&self->as_bytes()[0..prefix.length], prefix) == 0;
+        return self->len() >= prefix.length &&
+            compare_bytes(&self->as_bytes()[0..prefix.length], prefix) == 0;
     }
 
     export fn ends_with(@borrowed Self* self, @borrowed array<u8> suffix) -> bool {
         let n = self->len();
-        return n >= suffix.length && compare_bytes(&self->as_bytes()[n - suffix.length..n], suffix) == 0;
+        return n >= suffix.length &&
+            compare_bytes(&self->as_bytes()[n - suffix.length..n], suffix) == 0;
     }
 
     // Where `part` first occurs.
@@ -1149,7 +1235,11 @@ impl Arena {
     }
 
     // `count` copies of `fill`.
-    export fn alloc<T: Copy>(@borrowed Self* self, usize count, T fill) -> Result<@mut @borrowed array<T>, MemError> {
+    export fn alloc<T: Copy>(
+        @borrowed Self* self,
+        usize count,
+        T fill,
+    ) -> Result<@mut @borrowed array<T>, MemError> {
         unsafe {
             let items = self->take<T>(count)?;
             for (var usize i = 0; i < count; i++) {
@@ -1164,7 +1254,8 @@ impl Arena {
         var old = load(self->used, Relaxed);
         while (true) {
             let at = (base + old + alignof(T) - 1) / alignof(T) * alignof(T) - base;
-            if (at > self->size || count > (self->size - at) / if_zero(sizeof(T))) return Err(MemError::OutOfMemory);
+            if (at > self->size || count > (self->size - at) / if_zero(sizeof(T)))
+                return Err(MemError::OutOfMemory);
             match compare_exchange(self->used, old, at + count * sizeof(T)) {
                 Ok(_) => { return Ok((@raw T*)(self->start + at)); }
                 Err(now) => { old = now; }
@@ -1192,7 +1283,12 @@ impl Allocator for @borrowed Arena* {
         return (*self)->take<T>(count);
     }
 
-    unsafe fn resize<T>(@borrowed Self* self, @raw T* ptr, usize old, usize count) -> Result<@raw T*, MemError> {
+    unsafe fn resize<T>(
+        @borrowed Self* self,
+        @raw T* ptr,
+        usize old,
+        usize count,
+    ) -> Result<@raw T*, MemError> {
         let arena = *self;
         let size = bytes_of<T>(count);
         if (size == 0) return Err(MemError::OutOfMemory);
@@ -1239,8 +1335,7 @@ fn drop_array<A, T>(A items, @raw T* none, usize count) {
 }
 
 // Gives up a value without releasing it.
-export unsafe fn forget<T>(T value) {
-}
+export unsafe fn forget<T>(T value) {}
 
 // --- atomics (RFC-0008 §4) ---
 
@@ -1331,13 +1426,19 @@ struct LockGuard<T> {
 // `let guard = m.lock();` runs these three: the first two in this order, and
 // the last one when the block ends.
 fn lock_begin<T>(@borrowed Mutex<T>* m) -> LockGuard<T> {
-    return LockGuard<T> { .mutex = m, .held = HeldLock { .next = null, .state = null, .poisoned = null } };
+    return LockGuard<T> {
+        .mutex = m,
+        .held = HeldLock { .next = null, .state = null, .poisoned = null },
+    };
 }
 
 fn lock_enter<T>(@mut @borrowed LockGuard<T>* g, bool nested, string at) -> @mut @borrowed T* {
     unsafe {
         if (!nested && held_locks != null) {
-            panic("this thread already holds a lock; taking a second one could deadlock\n  locking at %s", at);
+            panic(
+                "this thread already holds a lock; taking a second one could deadlock\n  locking at %s",
+                at,
+            );
         }
         let m = (@raw Mutex<T>*)g->mutex;
         acquire(&m->state);
@@ -1368,7 +1469,10 @@ fn lock_exit<T>(@mut @borrowed LockGuard<T>* g) {
 impl<T> Mutex<T> {
     export fn new(T value) -> Mutex<T> {
         comptime {
-            static_assert(!has_borrow<T>(), "a Mutex cannot protect borrowed pointers: another thread could outlive them");
+            static_assert(
+                !has_borrow<T>(),
+                "a Mutex cannot protect borrowed pointers: another thread could outlive them",
+            );
         }
         return Mutex<T> { .state = 0, .poisoned = false, .data = move(value) };
     }
@@ -1379,7 +1483,10 @@ impl<T> Mutex<T> {
     // Runs `f` while holding the lock.
     export fn with<R>(@borrowed Self* self, @mut closure(@mut @borrowed T*) -> R f) -> R {
         comptime {
-            static_assert(!has_borrow<R>(), "'with' cannot return a borrow: the lock is released when it returns");
+            static_assert(
+                !has_borrow<R>(),
+                "'with' cannot return a borrow: the lock is released when it returns",
+            );
         }
         let guard = self->lock();
         return f(guard);
@@ -1414,7 +1521,12 @@ impl SpinLock {
 
 // --- threads (RFC-0008 §3) ---
 
-@link_name("pthread_create") extern fn c_pthread_create(@raw u64* handle, @raw void* attr, fn(@raw void*) -> @raw void* main, @raw void* arg) -> i32;
+@link_name("pthread_create") extern fn c_pthread_create(
+    @raw u64* handle,
+    @raw void* attr,
+    fn(@raw void*) -> @raw void* main,
+    @raw void* arg,
+) -> i32;
 @link_name("pthread_join") extern fn c_pthread_join(u64 handle, @raw void* result) -> i32;
 @link_name("pthread_detach") extern fn c_pthread_detach(u64 handle) -> i32;
 @link_name("pthread_exit") extern fn c_pthread_exit(@raw void* result);
@@ -1432,8 +1544,8 @@ struct JobOf<F> {
     Job job;
     F run;
 }
-thread_local @raw Job* current_job;  // null in the main thread
-thread_local @raw Job* scoped_jobs;  // started by this thread and not joined yet
+thread_local @raw Job* current_job; // null in the main thread
+thread_local @raw Job* scoped_jobs; // started by this thread and not joined yet
 
 fn finish(@raw Job* job) {
     unsafe {
@@ -1718,7 +1830,10 @@ impl<T> Receiver<T> {
         unsafe {
             let s = (@raw ChannelState<T>*)self.state;
             acquire(&s->lock);
-            assert(!needs_free<T>() || s->count == 0, "dropping a Receiver whose messages still own memory");
+            assert(
+                !needs_free<T>() || s->count == 0,
+                "dropping a Receiver whose messages still own memory",
+            );
             s->receiving = false;
             signal(&s->taken);
             leave(s);

@@ -1,0 +1,49 @@
+/* header
+ * text
+ */
+module   a.b ;
+import legacy "stdio.h";
+
+
+@deprecated ("x",since="1")
+/// doc
+export struct  P{i32 x;// one
+ i32 y;       // two
+   // last
+}
+  // about f
+fn f ( i32 a , /* in */ i32 b )->i32{
+  // first
+  if(a>b){ // why
+    return -a - -b;
+    // end
+  }
+  else if (a<b&&b>- 1) return 1;
+  else return 2;
+
+
+}
+union U { A(i32,i32) , B
+}
+fn g(){
+      let x=foo( // c
+  1, // one
+  2  // two
+      );
+  let y = x
+  .map(|i32 a|a*2)
+      .map(||{
+   return 3; })   ;
+  let z = [
+    1,2,3,
+    4,5,6];
+  match z{ A|B=>{ } C if x=>1,
+  _=>return; }
+    /* a
+         b
+       c */
+  defer free( p );
+  do x++ ; while( !done ) ;
+  let i32[ 4 ] v=[0] ; let s = v[ 1 .. 2 ]; *p=1; & mut x;
+}
+fn h() { }

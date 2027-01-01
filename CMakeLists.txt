@@ -23,6 +23,7 @@ add_executable(c30c
   src/support/Diag.cpp
   src/syntax/Lexer.cpp
   src/syntax/Parser.cpp
+  src/syntax/Format.cpp
   src/legacy/Header.cpp
   src/sema/Type.cpp
   src/sema/Program.cpp
@@ -39,6 +40,8 @@ add_executable(c30c
   src/codegen/Debug.cpp
   src/driver/Manifest.cpp
   src/driver/Build.cpp
+  src/driver/Tools.cpp
+  src/driver/Doc.cpp
   src/driver/main.cpp
   ${PRELUDE_CPP})
 target_include_directories(c30c PRIVATE src)

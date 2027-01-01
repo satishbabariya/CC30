@@ -1,0 +1,74 @@
+/// Connections over TCP.
+///
+/// Start with [`connect`].
+module net.tcp;
+
+/// Why something failed. See [`Connection::close`], [`net.text.trim`] and [`nothing`].
+export enum TcpError {
+    /// Nobody listens at the address.
+    Refused,
+    TimedOut,
+}
+
+/**
+ * An open connection.
+ *
+ * It closes itself:
+ *
+ * - when it is dropped,
+ * - or **earlier**, with [`Connection::close`].
+ */
+export struct Connection {
+    /// The port at the *other* side, `1 < port`.
+    i32 port;
+    private i32 handle; // not shown
+    bool open;
+}
+
+// Not for the documentation.
+export comptime i32 DEFAULT_PORT = 80;
+
+/// What can be sent.
+@dynamic
+export protocol Sendable {
+    /// The number of bytes.
+    fn size(@borrowed Self* self) -> usize;
+}
+
+impl Sendable for Connection {
+    fn size(@borrowed Self* self) -> usize { return 0; }
+}
+impl Sendable for i32 {
+    fn size(@borrowed Self* self) -> usize { return 4; }
+}
+
+/// Connects to a remote server at the given address.
+///
+/// Returns a connection on success, or a [`TcpError`]
+/// if it cannot be established.
+///
+/// ## Example
+///
+/// ```c
+/// let conn = connect("localhost", 80)?; // may fail
+/// conn.close();
+/// ```
+export fn connect(string host, i32 port) -> Result<Connection, TcpError> {
+    if (port == 0) return Err(TcpError::Refused);
+    return Ok(Connection { .port = port, .handle = 1, .open = true });
+}
+
+impl Connection {
+    /// Closes it. Further calls do nothing.
+    export fn close(@mut @borrowed Self* self) {
+        self->open = false;
+    }
+    fn secret(@borrowed Self* self) {}
+}
+
+comptime if (TARGET_OS == OS::linux) {
+    /// Only there on Linux.
+    export fn epoll() {}
+}
+
+fn hidden() {}

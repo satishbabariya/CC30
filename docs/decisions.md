@@ -238,12 +238,33 @@ to the language, so the RFC in question should be amended once it is confirmed.
   implementation. One that is not cannot have an `unsafe` implementation.
 - C has no counterpart of these pointers, so `extern` functions cannot take them.
 
+## Formatter and documentation (RFC-0021 §11, §12)
+
+- `c30c fmt` decides spaces and indentation alone, and line breaks together with
+  the author, as gofmt does. Statements get their own lines, `{` stays on the
+  line before it, and there is at most one empty line in a row. A block written
+  on one line stays so if it fits in 100 characters.
+- A list whose first item starts on a new line gets its closing bracket on a new
+  line and a comma before it. In a list on one line that comma goes away. Other
+  breaks between items are kept, so tables of numbers keep their rows.
+- A longer line is broken at the outermost block or list, one item per line,
+  then at `||` or `&&`. Arithmetic and strings are left as they are.
+- Comments at the end of adjacent lines stay aligned if they were.
+- Names are not changed, so the naming rules of §12.1 are for the author.
+- A file with syntax errors is left alone. The result is compared with the
+  original before it is written: only spaces and those commas may differ.
+- `c30c doc` needs the source to parse, not to compile. It lists what a module
+  exports, with or without a comment. A `///` comment before `module` describes
+  the module. Private fields are only mentioned.
+- A reference such as [`connect`] also finds [`Type::method`], [`module`] and
+  [`module.name`]. One that leads nowhere is a warning.
+
 ## Not implemented yet
 
 Using any of these reports `E0100` with the RFC that defines it, or an unknown
 name for library parts.
 
-- `fmt`, `doc`, `--emit-makefile`, a package registry and its lock file
+- `--emit-makefile`, a package registry and its lock file
   (RFC-0021)
 - targets other than x86-64 and 64-bit ARM (RFC-0021 §6.6)
 

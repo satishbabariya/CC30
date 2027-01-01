@@ -1,6 +1,7 @@
 // c30c: command line driver (RFC-0021 §4).
 #include "codegen/CodeGen.h"
 #include "driver/Build.h"
+#include "driver/Tools.h"
 #include "legacy/Header.h"
 #include "sema/Program.h"
 #include <chrono>
@@ -25,6 +26,11 @@ static const char kUsage[] = R"(usage: c30c <files> [options]         compile an
        c30c build [options]           build the project in this directory
        c30c run|check|test [options]  the same as above, for a project
        c30c clean                     remove what 'build' made
+       c30c fmt [--check] [<files>]   put the files, or those of the project, in
+                                      the standard layout; --check only lists those
+                                      that are not. '-' formats standard input
+       c30c doc [<files>]             write documentation from '///' comments to
+                                      target/doc; --format=markdown, --open, -o <dir>
 
 A project has a file project.c30.toml and its modules in src. Programs start in
 src/main.c30; without that file the project is a library.
@@ -165,9 +171,10 @@ int main(int argc, char **argv) {
     if (a == "run" || a == "check" || a == "test" || a == "header" || a == "build" || a == "clean") {
       mode = a;
       i++;
-    } else if (a == "fmt" || a == "doc") {
-      fprintf(stderr, "error: 'c30c %s' is not implemented yet (RFC-0021)\n", a.c_str());
-      return 2;
+    } else if (a == "fmt") {
+      return formatCommand({argv + 2, argv + argc});
+    } else if (a == "doc") {
+      return docCommand({argv + 2, argv + argc});
     }
   }
   unsigned jobs = std::max(1u, std::thread::hardware_concurrency()), timeout = 60;

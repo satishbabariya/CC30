@@ -19,7 +19,9 @@ const std::unordered_set<std::string> kPrimNames = {"i8",  "i16", "i32",   "i64"
 class Parser {
 public:
   Parser(Diag &d, uint32_t file, bool prelude, bool legacy)
-      : d_(d), t_(lex(d, file, legacy)), legacy_(legacy), prelude_(prelude) {}
+      : d_(d), t_(lex(d, file, legacy)), legacy_(legacy), prelude_(prelude) {
+    marks_.resize(t_.size());
+  }
 
   ModuleAST run() {
     ModuleAST m;
@@ -35,8 +37,15 @@ public:
     }
     return m;
   }
+  TokenLayout layout() { return std::move(layout_); }
 
 private:
+  TokenLayout layout_; // for the formatter
+  std::vector<uint16_t> &marks_ = layout_.marks;
+  void mark(size_t i, unsigned m) {
+    marks_[i] |= m;
+    marked_ = std::max(marked_, i + 1);
+  }
   // --- token helpers ---
   const Token &cur(size_t o = 0) const { return t_[std::min(p_ + o, t_.size() - 1)]; }
   bool at(const char *s) const { return cur().is(s); }
@@ -68,8 +77,15 @@ private:
       return;
     fail(cur().loc, std::string("expected '") + s + "'" + where + ", found " + describe(cur()));
   }
+  // A comma between what has other brackets than (), [] and {}.
+  bool innerComma() {
+    if (at(","))
+      mark(p_, Inner);
+    return accept(",");
+  }
   // Closes a generic argument list, splitting '>>' when lists nest.
   void expectGt() {
+    mark(p_, TightBefore);
     if (at(">>")) {
       splits_.push_back({p_, t_[p_]});
       t_[p_].text = ">";
@@ -99,6 +115,7 @@ private:
     size_t save = p_;
     size_t splits = splits_.size(); // '>>' tokens may be split while guessing
     bool ok = false, ns = noStruct_, arm = inArm_;
+    uint16_t first = marks_[save];
     try {
       ok = f();
     } catch (ParseError &) {
@@ -107,6 +124,9 @@ private:
       noStruct_ = ns;
       inArm_ = arm;
       p_ = save;
+      for (; marked_ > save; marked_--)
+        marks_[marked_ - 1] = 0;
+      mark(save, first);
       for (; splits_.size() > splits; splits_.pop_back())
         t_[splits_.back().first] = splits_.back().second;
     }
@@ -153,6 +173,7 @@ private:
   }
 
   void topLevel(ModuleAST &m) {
+    mark(p_, Item);
     Loc l = cur().loc;
     if (accept("module")) {
       if (!m.name.empty() || !m.decls.empty() || !m.imports.empty())
@@ -207,6 +228,7 @@ private:
         a.args = callArgs();
       a.loc = a.loc.to(prevLoc());
       as.push_back(std::move(a));
+      mark(p_, SoftItem);
     }
     if (at("#"))
       fail(cur().loc, "'#' is not valid here", "attributes are written '@name', and compile-time logic uses 'comptime'");
@@ -299,6 +321,8 @@ private:
     } else if (accept("enum")) {
       d->kind = Decl::Enum;
       nameAndGenerics(*d);
+      if (at(":"))
+        mark(p_, SpaceBefore);
       if (accept(":"))
         d->type = type();
       variantList(*d);
@@ -320,10 +344,12 @@ private:
     } else if (accept("protocol")) {
       d->kind = Decl::Protocol;
       nameAndGenerics(*d);
+      mark(p_, Body | OfItem);
       expect("{");
       if (d->attr("dynamic"))
         d->members.push_back(releaseMember(*d));
       while (!accept("}")) {
+        mark(p_, Item);
         auto f = std::make_unique<Decl>();
         f->loc = cur().loc;
         f->isUnsafe = accept("unsafe");
@@ -341,8 +367,10 @@ private:
         d->protocol = d->type->path[0];
         d->type = type();
       }
+      mark(p_, Body | OfItem);
       expect("{");
       while (!accept("}")) {
+        mark(p_, Item);
         uint32_t start = cur().loc.begin;
         auto as = attributes();
         auto f = std::make_unique<Decl>();
@@ -401,14 +429,17 @@ private:
   }
 
   void comptimeIf(Decl &d) {
+    size_t start = p_;
     d.kind = Decl::ComptimeIf;
     expect("if");
     expect("(");
     d.value = expr();
     expect(")");
     auto body = [&](std::vector<DeclP> &out, std::vector<ImportDecl> &imports) {
+      mark(p_, Body | OfItem);
       expect("{");
       while (!accept("}")) {
+        mark(p_, Item);
         if (at("import"))
           imports.push_back(import());
         else
@@ -416,6 +447,7 @@ private:
       }
     };
     body(d.members, d.imports);
+    markElse(start);
     if (accept("else")) {
       if (at("if")) {
         auto e = std::make_unique<Decl>();
@@ -446,6 +478,7 @@ private:
   }
 
   void generics(Decl &d) {
+    mark(p_, TightBefore | TightAfter);
     expect("<");
     do {
       GenericParam g;
@@ -469,7 +502,7 @@ private:
         fail(g.loc, "'" + g.name + "' needs a default, because the parameter before it has one");
       }
       d.generics.push_back(std::move(g));
-    } while (accept(","));
+    } while (innerComma());
     expectGt();
   }
 
@@ -488,6 +521,7 @@ private:
     d.kind = Decl::Fn;
     expect("fn");
     nameAndGenerics(d);
+    mark(p_, TightBefore | List);
     expect("(");
     while (!accept(")")) {
       if (accept("...")) {
@@ -543,8 +577,10 @@ private:
       d.opaque = true;
       return;
     }
+    mark(p_, Body | OfItem);
     expect("{");
     while (!accept("}")) {
+      mark(p_, Item);
       Field f;
       f.loc = cur().loc;
       f.isPrivate = accept("private");
@@ -560,11 +596,14 @@ private:
   }
 
   void variantList(Decl &d) {
+    mark(p_, List | OfItem);
     expect("{");
     while (!accept("}")) {
       Field f;
       f.loc = cur().loc;
       f.name = ident("a variant name");
+      if (at("("))
+        mark(p_, TightBefore | List);
       if (accept("(")) {
         if (d.kind == Decl::Enum)
           fail(f.loc, "enum variants cannot carry data", "use a tagged 'union' instead");
@@ -628,10 +667,14 @@ private:
         t = std::move(n);
       };
       if (accept("*")) {
+        mark(p_ - 1, TightBefore);
         wrap(TypeExpr::Ptr);
-        if (accept("?"))
+        if (accept("?")) {
+          mark(p_ - 1, TightBefore);
           t->quals.nullable = true;
+        }
       } else if (at("[")) {
+        mark(p_, TightBefore);
         p_++;
         if (accept("]")) {
           wrap(TypeExpr::Slice);
@@ -663,6 +706,7 @@ private:
     if (at("fn") || at("closure")) {
       t->kind = at("fn") ? TypeExpr::Fn : TypeExpr::Closure;
       p_++;
+      mark(p_, TightBefore | List);
       expect("(");
       while (!accept(")")) {
         t->args.push_back(type());
@@ -698,9 +742,10 @@ private:
         t->path.push_back(ident("a type"));
       }
       if (accept("<")) {
+        mark(p_ - 1, TightBefore | TightAfter);
         do
           t->args.push_back(typeArg());
-        while (accept(","));
+        while (innerComma());
         expectGt();
       }
     }
@@ -716,22 +761,24 @@ private:
     return s;
   }
 
-  StmtP block() {
+  StmtP block(unsigned m = OfItem) {
     auto s = mk(Stmt::Block, cur().loc);
+    mark(p_, Body | m);
     expect("{");
     while (!accept("}")) {
       if (cur().kind == Tok::End)
         fail(s->loc, "this '{' is never closed");
+      mark(p_, Item);
       s->body.push_back(stmt());
     }
     s->loc = s->loc.to(prevLoc());
     return s;
   }
   // A block that scoped threads started inside it end with.
-  StmtP scopeBlock() {
+  StmtP scopeBlock(unsigned m = OfItem) {
     bool outer = spawns_;
     spawns_ = false;
-    auto s = block();
+    auto s = block(m);
     s->spawns = spawns_;
     spawns_ = outer;
     return s;
@@ -741,9 +788,18 @@ private:
     if (at("{"))
       return block();
     auto s = mk(Stmt::Block, cur().loc);
+    mark(p_, Nested);
     s->body.push_back(stmt());
     s->loc = s->loc.to(prevLoc());
     return s;
+  }
+
+  // An 'else' at the current token belongs to the 'if' at `start`.
+  void markElse(size_t start) {
+    if (at("else")) {
+      mark(p_, Else);
+      layout_.elses[p_] = start;
+    }
   }
 
   StmtP stmt() {
@@ -888,6 +944,7 @@ private:
   StmtP ifStmt() {
     Nest n(*this);
     Loc l = cur().loc;
+    size_t start = p_;
     expect("if");
     StmtP s;
     if (accept("let")) {
@@ -903,6 +960,7 @@ private:
       expect(")");
       s->s1 = body();
     }
+    markElse(start);
     if (accept("else"))
       s->s2 = at("if") ? ifStmt() : body();
     s->loc = l.to(prevLoc());
@@ -1030,6 +1088,7 @@ private:
       return mkp(Pattern::Wild, l);
     }
     if (accept("&")) {
+      mark(p_ - 1, TightAfter);
       auto p = mkp(Pattern::Ref, l);
       p->subs.push_back(pattern1());
       p->loc = l.to(prevLoc());
@@ -1061,6 +1120,10 @@ private:
     p->path.push_back(ident("a pattern"));
     while (accept("::"))
       p->path.push_back(ident("a variant name"));
+    if (at("("))
+      mark(p_, TightBefore | List);
+    else if (at("{"))
+      mark(p_, List);
     if (accept("(")) {
       p->kind = Pattern::Variant;
       while (!accept(")")) {
@@ -1192,7 +1255,7 @@ private:
         c.name = ident("a variable");
         c.loc = c.loc.to(prevLoc());
         e->captures.push_back(std::move(c));
-      } while (accept(","));
+      } while (innerComma());
       expect("]");
       if (!at("|") && !at("||"))
         fail(cur().loc, "expected '|' after the capture list, found " + describe(cur()));
@@ -1203,7 +1266,10 @@ private:
     f->kind = Decl::Fn;
     f->name = "closure";
     f->nameLoc = cur().loc;
+    if (at("||"))
+      mark(p_, SpaceBefore); // not an operator
     if (!accept("||")) {
+      mark(p_, TightAfter);
       expect("|");
       while (!accept("|")) {
         Param p;
@@ -1216,13 +1282,14 @@ private:
           if (q.name == p.name && p.name != "_")
             d_.error(p.loc, "E0608", "parameter '" + p.name + "' is declared twice");
         f->params.push_back(std::move(p));
-        if (!at("|"))
+        if (!at("|") && !innerComma())
           expect(",");
       }
+      mark(p_ - 1, TightBefore);
     }
     f->loc = e->loc.to(prevLoc());
     if (at("{")) {
-      f->body = withStruct([&] { return scopeBlock(); });
+      f->body = withStruct([&] { return scopeBlock(0); });
     } else {
       f->value = expr();
       f->body = mk(Stmt::Block, f->value->loc);
@@ -1236,6 +1303,10 @@ private:
     Nest n(*this);
     Loc l = cur().loc;
     auto wrap = [&](Expr::Kind k, const std::string &op) {
+      if (op == "move" && at("("))
+        mark(p_, TightBefore);
+      else if (op != "move" && !cur(-1).isIdent("mut"))
+        mark(p_ - 1, TightAfter);
       auto e = mke(k, l);
       e->op = op;
       e->a = unary();
@@ -1251,6 +1322,8 @@ private:
     if (accept("&")) {
       bool m = atIdent("mut");
       p_ += m;
+      if (m)
+        mark(p_ - 2, TightAfter);
       auto e = wrap(Expr::Ref, "&");
       e->flag = m;
       return e;
@@ -1275,6 +1348,7 @@ private:
             p_++;
             t = type();
             expect(")");
+            mark(p_ - 1, TightAfter);
             return castFollows(*t);
           })) {
         auto e = mke(Expr::Cast, l);
@@ -1291,6 +1365,7 @@ private:
   std::vector<Arg> callArgs() {
     return withStruct([&] {
       std::vector<Arg> as;
+      mark(p_, TightBefore | List);
       expect("(");
       while (!accept(")")) {
         Arg a;
@@ -1322,6 +1397,7 @@ private:
       } else if (at(".") || at("->")) {
         e = mke(Expr::Member, a->loc);
         e->flag = at("->");
+        mark(p_, TightBefore | TightAfter | Member);
         p_++;
         if (cur().kind != Tok::Ident && cur().kind != Tok::Keyword)
           fail(cur().loc, "expected a member name, found " + describe(cur()));
@@ -1329,11 +1405,12 @@ private:
         e->a = std::move(a);
         if (at("<")) // arena.alloc<i32>(4, 0)
           attempt([&] {
+            mark(p_, TightBefore | TightAfter);
             p_++;
             PathSeg s{e->op, {}};
             do
               s.args.push_back(typeArg());
-            while (accept(","));
+            while (innerComma());
             expectGt();
             if (!at("("))
               return false;
@@ -1341,6 +1418,7 @@ private:
             return true;
           });
       } else if (accept("[")) {
+        mark(p_ - 1, TightBefore);
         withStruct([&] {
           ExprP lo;
           if (!at(".."))
@@ -1358,10 +1436,12 @@ private:
         });
         e->a = std::move(a);
       } else if (accept("?")) {
+        mark(p_ - 1, TightBefore);
         e = mke(Expr::Try, a->loc);
         e->a = std::move(a);
       } else if (at("++") || at("--")) {
         e = mke(Expr::IncDec, a->loc);
+        mark(p_, TightBefore);
         e->op = t_[p_++].text;
         e->a = std::move(a);
       } else {
@@ -1374,10 +1454,12 @@ private:
 
   void fieldInits(Expr &e) {
     withStruct([&] {
+      mark(p_, List);
       expect("{");
       while (!accept("}")) {
         FieldInit f;
         f.loc = cur().loc;
+        mark(p_, SpaceBefore | TightAfter);
         expect(".", " before a field name");
         f.name = ident("a field name");
         expect("=");
@@ -1438,6 +1520,7 @@ private:
     }
     if (accept("[")) {
       e = mke(Expr::ArrayLit, l);
+      mark(p_ - 1, List);
       withStruct([&] {
         while (!accept("]")) {
           Arg a;
@@ -1459,6 +1542,7 @@ private:
     if (at("sizeof") || atIdent("alignof")) {
       e = mke(at("sizeof") ? Expr::SizeOf : Expr::AlignOf, l);
       p_++;
+      mark(p_, TightBefore);
       expect("(");
       e->type = type();
       expect(")");
@@ -1469,16 +1553,18 @@ private:
       e = mke(Expr::Match, l);
       e->a = noStruct([&] { return expr(); });
       withStruct([&] {
+        mark(p_, Body | List);
         expect("{");
         while (!accept("}")) {
           MatchArm arm;
+          mark(p_, Item);
           arm.pat = pattern();
           if (accept("if"))
             arm.guard = expr();
           expect("=>");
           inArm_ = true;
           if (at("{") && !cur(1).is("."))
-            inArm_ = false, arm.body = block();
+            inArm_ = false, arm.body = block(OfItem | ArmBlock);
           else if (at("return") || at("break") || at("continue"))
             arm.body = stmt();
           else
@@ -1523,13 +1609,14 @@ private:
       s.name = ident("a name");
       if (at("<"))
         attempt([&] {
+          mark(p_, TightBefore | TightAfter);
           p_++;
           std::vector<TypeExprP> as;
           bool number = false;
           do {
             as.push_back(typeArg());
             number |= as.back()->kind == TypeExpr::Number;
-          } while (accept(","));
+          } while (innerComma());
           expectGt();
           // `f(i < 4, j > (k))` compares, `make<i32, 4>()` is a call.
           if (number && !isTypeish(s.name) && (as.back()->kind != TypeExpr::Number || !at("(")))
@@ -1562,6 +1649,7 @@ private:
 
   Diag &d_;
   std::vector<Token> t_;
+  size_t marked_ = 0; // no marks from here on
   size_t p_ = 0;
   std::vector<std::pair<size_t, Token>> splits_;
   bool legacy_;         // the translation of a C header
@@ -1573,8 +1661,11 @@ private:
 
 } // namespace
 
-ModuleAST parseModule(Diag &diag, uint32_t file, bool prelude, bool legacy) {
-  ModuleAST m = Parser(diag, file, prelude, legacy).run();
+ModuleAST parseModule(Diag &diag, uint32_t file, bool prelude, bool legacy, TokenLayout *layout) {
+  Parser p(diag, file, prelude, legacy);
+  ModuleAST m = p.run();
+  if (layout)
+    *layout = p.layout();
   m.file = file;
   return m;
 }
