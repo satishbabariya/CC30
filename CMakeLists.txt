@@ -40,6 +40,7 @@ add_executable(c30c
   src/codegen/Debug.cpp
   src/driver/Manifest.cpp
   src/driver/Build.cpp
+  src/driver/Makefile.cpp
   src/driver/Tools.cpp
   src/driver/Doc.cpp
   src/driver/main.cpp

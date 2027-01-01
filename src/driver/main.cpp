@@ -52,7 +52,7 @@ options:
   -D NAME=VALUE             set a 'comptime' constant
   --feature=<name>          make feature("name") true
   --root=<dir>              where imported modules are looked up
-                            (default: directory of the first file)
+                            (default: directory of the first file); again for more
   -I <dir>                  where C headers are looked up
   --stdlib=<dir>            additional module directory
   --target=<arch>-<os>      compile for another machine: x86_64 or aarch64, linux
@@ -62,6 +62,7 @@ options:
   --sanitize=address|thread check memory or threads in unsafe and C code
                             (undefined: in C code only)
   --shared                  (build) make a shared library
+  --emit-makefile           (build) print a Makefile that builds the project
   --freestanding            no libc: traps use a trap instruction
   --link-lib=<name>  --link-path=<dir>
   -Werror                   treat warnings as errors
@@ -178,7 +179,8 @@ int main(int argc, char **argv) {
     }
   }
   unsigned jobs = std::max(1u, std::thread::hardware_concurrency()), timeout = 60;
-  bool verbose = false, optGiven = false, shared = false;
+  bool verbose = false, optGiven = false, shared = false, makefile = false;
+  std::vector<std::string> roots; // --root may be given again for more directories
   std::string targetName, sysroot, sanitize;
   std::vector<std::string> runner;
   for (; i < argc; i++) {
@@ -205,7 +207,7 @@ int main(int argc, char **argv) {
     } else if (starts("--feature=")) opt.features.insert(val());
     else if (starts("--interfaces=")) opt.interfaces = val();
     else if (starts("--interface-out=")) interfaceOut = val(), opt.makeInterfaces = true;
-    else if (starts("--root=")) root = val();
+    else if (starts("--root=")) roots.push_back(val());
     else if (starts("--stdlib=")) stdlib = val();
     else if (starts("-I")) opt.includeDirs.push_back(a.size() > 2 ? a.substr(2) : next());
     else if (a == "--freestanding") opt.freestanding = true;
@@ -219,6 +221,7 @@ int main(int argc, char **argv) {
     else if (starts("--sysroot=")) sysroot = val();
     else if (starts("--sanitize=")) sanitize = val();
     else if (a == "--shared") shared = true;
+    else if (a == "--emit-makefile") makefile = true;
     else if (starts("--runner=")) {
       std::stringstream words(val());
       for (std::string w; words >> w;)
@@ -234,6 +237,12 @@ int main(int argc, char **argv) {
       inputs.push_back(a); // archives resolve in the order given
     else if (fs::path(a).extension() == ".c") cFiles.push_back(a);
     else files.push_back(a);
+  }
+  if (makefile && mode != "build")
+    return usage("--emit-makefile is for 'c30c build'");
+  if (!roots.empty()) {
+    root = roots[0];
+    opt.sourceDirs = {roots.begin() + 1, roots.end()};
   }
   Project project;
   std::string target;     // where the project's program or library goes
@@ -281,7 +290,8 @@ int main(int argc, char **argv) {
     } else {
       std::string dir = (targetName.empty() ? "target/" : "target/" + targetName + "/") + (release ? "release" : "debug");
       std::error_code ec;
-      fs::create_directories(dir, ec);
+      if (!makefile)
+        fs::create_directories(dir, ec);
       target = dir + "/" + (project.isLibrary ? "lib" + m.name + (shared ? ".so" : ".a") : m.name);
       if (shared && !project.isLibrary)
         return usage("--shared is for libraries, and a project with src/main.c30 is a program");
@@ -315,6 +325,7 @@ int main(int argc, char **argv) {
     else
       cc = {inPath("clang-18") ? "clang-18" : "clang", "--target=" + to.triple, "-fuse-ld=lld"};
   }
+  const std::vector<std::string> ccOnly = cc;
   cc.insert(cc.end(), ccFlags.begin(), ccFlags.end());
   if (sanitize == "address" || sanitize == "thread") {
     cg.sanitize = sanitize == "address" ? CodeGenOptions::Address : CodeGenOptions::Thread;
@@ -374,10 +385,11 @@ int main(int argc, char **argv) {
         diag.error({m->ast.file, 0, 0}, "E0603", "this file needs a module declaration").help("only src/main.c30 works without one");
         ok = false;
       }
-  std::vector<std::string> objects;
-  if (ok && separate) {
-    diag.flush();
-    std::vector<std::string> flags = {"-O0"};
+  std::vector<std::string> flags; // for compiling a module of the project in another process
+  if (separate || makefile) {
+    flags = {std::string("-O") + cg.opt};
+    if (release)
+      flags.push_back("--release");
     if (cg.debug)
       flags.push_back("-g");
     if (werror)
@@ -390,18 +402,72 @@ int main(int argc, char **argv) {
       flags.push_back("--sysroot=" + sysroot);
     if (cg.sanitize != CodeGenOptions::None)
       flags.push_back("--sanitize=" + sanitize);
+    if (!stdlib.empty())
+      flags.push_back("--stdlib=" + stdlib);
+    if (opt.recursionLimit != Options().recursionLimit)
+      flags.push_back("--comptime-recursion-limit=" + std::to_string(opt.recursionLimit));
+    if (opt.iterationLimit != Options().iterationLimit)
+      flags.push_back("--comptime-iteration-limit=" + std::to_string(opt.iterationLimit));
     for (auto &[k, v] : userDefines)
       flags.push_back("-D" + k + "=" + v);
     for (auto &f : opt.features)
       flags.push_back("--feature=" + f);
     for (auto &d : opt.includeDirs)
       flags.push_back("-I" + d);
-    if (!buildModules(prog, targetName.empty() ? ".c30cache/debug" : ".c30cache/" + targetName + "/debug", flags, jobs, objects))
+  }
+  std::string cache = targetName.empty() ? ".c30cache/" : ".c30cache/" + targetName + "/";
+  // What follows the object files when linking.
+  std::vector<std::string> linkEnd = inputs;
+  linkEnd.insert(linkEnd.end(), link.begin(), link.end());
+  if (opt.freestanding)
+    linkEnd.insert(linkEnd.end(), {"-nostdlib", "-static"});
+  else
+    linkEnd.push_back("-pthread");
+  auto noMain = [&] {
+    if (project.isLibrary || opt.freestanding || prog.roots()[0]->symbols.count("main"))
+      return false;
+    fprintf(stderr, "error: no 'main' function in '%s'\n", files[0].c_str());
+    return true;
+  };
+  if (ok && makefile) {
+    diag.flush();
+    if (noMain())
       return 1;
-    if (!project.isLibrary && !opt.freestanding && !prog.roots()[0]->symbols.count("main")) {
-      fprintf(stderr, "error: no 'main' function in '%s'\n", files[0].c_str());
-      return 1;
+    MakeRules r;
+    r.output = out.empty() ? target : out;
+    r.cache = cache + "make/" + (release ? "release" : "debug") + (separate || release ? "" : std::string("-O") + cg.opt);
+    r.cc = ccOnly;
+    r.modules = flags;
+    r.cFiles = cFiles;
+    r.cFlags = {cc.begin() + ccOnly.size(), cc.end()};
+    if (!project.isLibrary || shared) {
+      r.linkBefore = r.cFlags;
+      if (shared)
+        r.linkBefore.push_back("-shared");
+      r.linkAfter = linkEnd;
     }
+    r.cFlags.push_back(std::string("-O") + cg.opt);
+    if (project.isLibrary)
+      r.cFlags.push_back("-fPIC");
+    if (cg.debug)
+      r.cFlags.push_back("-g");
+    for (auto &d : opt.includeDirs)
+      r.cFlags.push_back("-I" + d);
+    if (!separate) {
+      r.wholeFiles = files;
+      r.modules.push_back("--root=" + root);
+      for (auto &d : opt.sourceDirs)
+        r.modules.push_back("--root=" + d);
+    }
+    return printMakefile(prog, r) ? 0 : 1;
+  }
+  std::vector<std::string> objects;
+  if (ok && separate) {
+    diag.flush();
+    if (!buildModules(prog, cache + "debug", flags, jobs, objects))
+      return 1;
+    if (noMain())
+      return 1;
   } else if (ok) {
     prog.check();
     // The checks below assume well-typed code.
@@ -497,12 +563,7 @@ int main(int argc, char **argv) {
     for (auto &d : opt.includeDirs)
       cmd.push_back("-I" + d);
     cmd.insert(cmd.end(), cFiles.begin(), cFiles.end());
-    cmd.insert(cmd.end(), inputs.begin(), inputs.end());
-    cmd.insert(cmd.end(), link.begin(), link.end());
-    if (opt.freestanding)
-      cmd.insert(cmd.end(), {"-nostdlib", "-static"});
-    else
-      cmd.push_back("-pthread");
+    cmd.insert(cmd.end(), linkEnd.begin(), linkEnd.end());
     rc = spawn(cmd);
     if (rc)
       fprintf(stderr, "error: linking failed\n");

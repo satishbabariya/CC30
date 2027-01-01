@@ -9,6 +9,7 @@ namespace c30 {
 struct Header {
   std::string source;                         // the same declarations written in CC30
   std::map<std::string, std::string> skipped; // what has no equivalent, and why
+  std::vector<std::string> files;             // it and what it includes, without system headers
   std::string error;                          // not empty if the header cannot be used
 };
 

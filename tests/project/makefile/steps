@@ -1,0 +1,62 @@
+$ c30c build --emit-makefile > Makefile && make -s -j4 && ./target/debug/sums && make
+3 24 2 it's 5 $ # net
+make: Nothing to be done for 'all'.
+$ sleep 0.01; sed -i 's/a + b/a + b + 1/' src/num/add.c30 && make | cut -d' ' -f1-3 && ./target/debug/sums
+c30c -c src/num/add.c30
+cc -o target/debug/sums
+4 24 2 it's 5 $ # net
+$ sleep 0.01; echo '#define FACTOR 3' > 'c code/more.h' && make | cut -d' ' -f1-3 && ./target/debug/sums
+c30c -c src/main.c30
+cc -O0 '-Ic
+cc -o target/debug/sums
+4 36 3 it's 5 $ # net
+$ sleep 0.01; echo 'broken' >> src/num/add.c30; make -s 2>&1 | head -2; sed -i '$d' src/num/add.c30; make -s && ./target/debug/sums
+error[E0101]: expected a declaration, found 'broken'
+  --> src/num/add.c30:6:1
+4 36 3 it's 5 $ # net
+$ make clean && ls -A target/debug .c30cache/make
+rm -rf .c30cache/make/debug target/debug/sums
+.c30cache/make:
+
+target/debug:
+$ c30c build --release --emit-makefile > Makefile && make -s && ./target/release/sums && make && cat Makefile
+4 36 3 it's 5 $ # net
+make: Nothing to be done for 'all'.
+# Made by 'c30c build --emit-makefile'. Make it again when modules, their imports
+# or project.c30.toml change.
+THIS := $(lastword $(MAKEFILE_LIST))
+C30C ?= c30c
+
+.PHONY: all clean
+.DELETE_ON_ERROR:
+all: target/release/sums
+
+target/release/sums: .c30cache/make/release/program.o .c30cache/make/release/c/c_code_mul.c.o $(THIS)
+	@mkdir -p target/release
+	$(CC) -o target/release/sums .c30cache/make/release/program.o .c30cache/make/release/c/c_code_mul.c.o -pthread
+
+.c30cache/make/release/program.o: src/num/add.c30 src/main.c30 c\ code/mul.h c\ code/more.h $(THIS)
+	@mkdir -p .c30cache/make/release
+	$(C30C) -c src/main.c30 -O2 --release '-DPRICE=it'\''s 5 $$ # net' '-Ic code' --root=src -o .c30cache/make/release/program.o
+
+.c30cache/make/release/c/c_code_mul.c.o: c\ code/mul.c $(THIS)
+	@mkdir -p .c30cache/make/release/c
+	$(CC) -O2 '-Ic code' -MMD -MP -MF .c30cache/make/release/c/c_code_mul.c.d -c 'c code/mul.c' -o .c30cache/make/release/c/c_code_mul.c.o
+
+c\ code/more.h c\ code/mul.h:
+
+clean:
+	rm -rf .c30cache/make/release target/release/sums
+
+-include .c30cache/make/release/c/c_code_mul.c.d
+$ c30c build --emit-makefile -D "PRICE=$(printf 'a\nb')"
+error: a Makefile cannot contain '-DPRICE=a
+b'
+$ c30c check --emit-makefile
+error: --emit-makefile is for 'c30c build'
+('c30c --help' lists the options)
+$ mv src/main.c30 . && c30c build --emit-makefile > Makefile && make -s && ar t target/debug/libsums.a
+add.c30o
+c_code_mul.c.o
+$ c30c build --emit-makefile --shared > Makefile && make -s && nm -D target/debug/libsums.so | grep -c ' T '
+2

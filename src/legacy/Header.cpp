@@ -743,6 +743,27 @@ std::string firstError(const std::string &log, const std::string &tmp) {
   return "";
 }
 
+// The files in a rule for make, as clang writes it.
+std::vector<std::string> dependencies(const std::string &rule) {
+  std::vector<std::string> files(1);
+  for (size_t i = rule.find(": ") + 1; i && i < rule.size(); i++) {
+    char c = rule[i], next = i + 1 < rule.size() ? rule[i + 1] : 0;
+    if ((c == '\\' && (next == ' ' || next == '#')) || (c == '$' && next == '$')) {
+      files.back() += next;
+      i++;
+    } else if (c == '\\' && next == '\n') {
+      i++;
+    } else if (c != ' ' && c != '\n') {
+      files.back() += c;
+    } else if (!files.back().empty()) {
+      files.emplace_back();
+    }
+  }
+  if (files.back().empty())
+    files.pop_back();
+  return files;
+}
+
 } // namespace
 
 Header readHeader(const std::string &name, const std::vector<std::string> &dirs, const std::vector<std::string> &flags) {
@@ -814,7 +835,10 @@ Header readHeader(const std::string &name, const std::vector<std::string> &dirs,
     }
   }
   src.close();
-  attempt({"-fsyntax-only", "-Xclang", "-ast-dump=json"});
+  attempt({"-fsyntax-only", "-Xclang", "-ast-dump=json", "-MMD", "-MF", tmp.path + "/files"});
+  for (auto &f : dependencies(slurp(tmp.path + "/files")))
+    if (f != c)
+      h.files.push_back(f);
   // Macros that are not numbers fail to compile here. Nothing else may.
   if (h.error = firstError(slurp(err), tmp.path); !h.error.empty())
     return h;

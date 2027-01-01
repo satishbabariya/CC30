@@ -259,13 +259,25 @@ to the language, so the RFC in question should be amended once it is confirmed.
 - A reference such as [`connect`] also finds [`Type::method`], [`module`] and
   [`module.name`]. One that leads nowhere is a warning.
 
+## Makefiles (RFC-0021 §13.1)
+
+- `c30c build --emit-makefile` prints a Makefile for GNU make that builds the
+  same program or library as `c30c build` with the other options given. It calls
+  `c30c` for each module, so `make -j` works and only what changed is compiled.
+  With `--release` all modules are compiled at once, as in `c30c build`.
+- Its object files are in `.c30cache/make`, apart from those of `c30c build`.
+- The Makefile does not notice new modules, new imports or a changed
+  `project.c30.toml`. It has to be made again then, as its first lines say.
+- After a change that leaves a module's interface as it was, `make -q` keeps
+  saying that something is to be done, although `make` then compiles nothing.
+- `--root` may be given more than once. Modules are looked up in that order.
+
 ## Not implemented yet
 
 Using any of these reports `E0100` with the RFC that defines it, or an unknown
 name for library parts.
 
-- `--emit-makefile`, a package registry and its lock file
-  (RFC-0021)
+- a package registry and its lock file (RFC-0021)
 - targets other than x86-64 and 64-bit ARM (RFC-0021 §6.6)
 
 ## Error codes

@@ -1,6 +1,8 @@
 #include "driver/Tools.h"
 #include "driver/Build.h"
 #include "syntax/Format.h"
+#include <cerrno>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -68,18 +70,27 @@ int formatCommand(const std::vector<std::string> &args) {
     } else if (out != text) {
       // The old file stays until the new one is complete.
       std::error_code ec;
-      fs::path to = fs::canonical(f, ec), tmp = to.string() + ".tmp" + std::to_string(getpid());
-      std::ofstream os(tmp, std::ios::binary);
-      os << out;
-      os.close();
-      bool ok = !ec && os;
+      fs::path to = fs::canonical(f, ec);
+      std::string tmp = to.string() + ".XXXXXX";
+      int fd = ec ? -1 : mkstemp(tmp.data()); // never a file or link that is already there
+      bool made = fd >= 0, ok = made;
+      for (size_t done = 0; ok && done < out.size();) {
+        ssize_t n = write(fd, out.data() + done, out.size() - done);
+        if (n > 0)
+          done += n;
+        else if (n == 0 || errno != EINTR)
+          ok = false;
+      }
+      if (made && close(fd))
+        ok = false;
       if (ok)
         fs::permissions(tmp, fs::status(to).permissions(), ec);
       if (ok && !ec)
         fs::rename(tmp, to, ec);
       if (!ok || ec) {
         std::error_code ignored;
-        fs::remove(tmp, ignored);
+        if (made)
+          fs::remove(tmp, ignored);
         fprintf(stderr, "error: cannot write %s\n", f.c_str());
         failed = true;
       }

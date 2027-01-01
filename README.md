@@ -66,7 +66,8 @@ shapes = { path = "../shapes" }
 `c30c build` compiles what changed to `target/debug/hello`. `c30c run`, `test`,
 `check` and `clean` work the same way, and `--release` optimizes.
 `--target=aarch64-linux` compiles for 64-bit ARM, and `--sanitize=address` or
-`thread` helps to find mistakes in `unsafe` and C code.
+`thread` helps to find mistakes in `unsafe` and C code. `c30c build --emit-makefile`
+prints a Makefile that builds the project.
 
 ## License
 
