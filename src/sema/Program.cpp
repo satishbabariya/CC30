@@ -622,6 +622,7 @@ FnRef Program::genericRef(Decl *d, Module *m) {
 
 bool Program::findMethod(Type *recv, const std::string &name, FnRef &out) {
   recv = tc.shallow(recv);
+  unmet_.clear();
   for (auto &[m, impl] : impls_) {
     Decl *fn = nullptr;
     for (auto &x : impl->members)
@@ -639,11 +640,15 @@ bool Program::findMethod(Type *recv, const std::string &name, FnRef &out) {
     bool ok = true;
     for (auto &g : impl->generics)
       for (auto &b : g.bounds)
-        ok = ok && (tc.hasInfer(env.findType(g.name)) || implements(env.findType(g.name), b, m));
+        if (ok && !tc.hasInfer(env.findType(g.name)) && !implements(env.findType(g.name), b, m)) {
+          ok = false;
+          unmet_ = "'" + name + "' needs " + g.name + " to implement '" + b + "', which " + tc.str(env.findType(g.name)) + " does not";
+        }
     if (!ok) {
       tc.rollback(mark);
       continue;
     }
+    unmet_.clear();
     env.self = recv;
     out = {fn, m, impl, std::move(env)};
     for (auto &g : fn->generics)

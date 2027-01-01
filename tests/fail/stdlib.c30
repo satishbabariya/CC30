@@ -1,0 +1,83 @@
+//! err: 'new' needs K to implement 'Hashable', which Plain does not
+//! err: a method that borrows 'self' returns a part of it
+fn leaks() {
+    let m = HashMap<i32, i32>::new(); //~ E0422
+    let s = String::from("x").unwrap(); //~ E0422
+    let f = File::open("/tmp/x", FileMode::Read).unwrap(); //~ E0422
+    format("%d", 1).unwrap(); //~ E0422
+}
+
+fn formats() {
+    let t = format("%d", "x"); //~ E0349
+    let u = format("%d"); //~ E0348
+}
+
+fn closed_twice() {
+    let f = File::open("/tmp/x", FileMode::Read).unwrap();
+    f.close();
+    f.close(); //~ E0419
+}
+
+fn map_borrows() {
+    var m = HashMap<i32, i32>::new();
+    let a = m.get(&1);
+    m.insert(2, 2).unwrap(); //~ E2001
+    if (a != null) printf("%d\n", *a);
+    drop(m);
+}
+
+fn arena_borrows() {
+    var a = Arena::new(64).unwrap();
+    let xs = a.alloc<i32>(4, 0).unwrap();
+    a.reset(); //~ E2001
+    xs[0] = 1;
+    drop(a);
+}
+
+fn string_borrows() -> @borrowed array<u8> {
+    let s = String::from("x").unwrap();
+    defer drop(s); //~ E2006
+    return s.as_bytes(); //~ E0406
+}
+
+fn internals() {
+    var m = HashMap<i32, i32>::new();
+    m.grow().unwrap(); //~ E0602
+    let n = m.length; //~ E0602
+    drop(m);
+    let f = File { .handle = null }; //~ E0602
+}
+
+struct Plain { i32 x; }
+fn keys() {
+    let m = HashMap<Plain, i32>::new(); //~ E0320
+}
+
+struct Pair { i32 a; i32 b; }
+impl Pair {
+    fn pick(@borrowed Self* self, @borrowed i32* other) -> @borrowed i32* {
+        if (self->a > 0) return &self->a;
+        return other; //~ E2007
+    }
+    fn first(@borrowed Self* self, @borrowed i32* other) -> @borrowed i32* {
+        return &self->a;
+    }
+}
+
+fn only_self() {
+    let p = Pair { .a = 1, .b = 2 };
+    var x = 3;
+    let r = p.first(&x);
+    x = 4;
+    printf("%d\n", *r);
+}
+
+fn unwrap_leaks(Option<@owned i32*> p) -> bool { //~ E0422
+    return p.is_some();
+}
+
+comptime {
+    let s = format("%d", 1); //~ E1601
+}
+
+fn main() {}

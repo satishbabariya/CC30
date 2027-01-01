@@ -90,6 +90,8 @@ public:
   Signature signature(const FnRef &f);
   FnRef genericRef(Decl *d, Module *m); // fresh inference variables for each parameter
   bool findMethod(Type *recv, const std::string &name, FnRef &out);
+  // After findMethod() failed: the bound that ruled out a method of that name.
+  const std::string &unmetBound() const { return unmet_; }
   bool implements(Type *t, const std::string &protocol, Module *from);
   bool checkBounds(const std::vector<GenericParam> &gs, const GenericEnv &env, Module *m, Loc loc);
 
@@ -148,6 +150,7 @@ private:
   std::vector<FnInst *> tests_;
   FnInst *main_ = nullptr, *panicHook_ = nullptr;
   unsigned evalDepth_ = 0;
+  std::string unmet_;
 };
 
 // Lowering entry points (Lower.cpp).

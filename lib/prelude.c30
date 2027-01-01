@@ -15,9 +15,139 @@ export union Option<T> {
 
 export enum MemError : u8 { OutOfMemory, InvalidFree }
 export enum IOError : u8 { NotFound, PermissionDenied, Unknown }
-export enum ParseError : u8 { Invalid }
+export enum ParseError : u8 { Invalid, TooLarge }
 export enum ValueError : u8 { OutOfRange }
 export enum SystemError : u8 { Unknown }
+
+impl<T> Option<T> {
+    export fn is_some(@borrowed Self* self) -> bool {
+        return match *self { Some(_) => true, None => false };
+    }
+
+    export fn is_none(@borrowed Self* self) -> bool {
+        return !self->is_some();
+    }
+
+    export fn expect(Self self, string message) -> T {
+        match move(self) {
+            Some(value) => return move(value),
+            None => panic("%s", message),
+        }
+    }
+
+    export fn unwrap(Self self) -> T {
+        match move(self) {
+            Some(value) => return move(value),
+            None => panic("unwrap() of None"),
+        }
+    }
+
+    export fn unwrap_or(Self self, T other) -> T {
+        match move(self) {
+            Some(value) => {
+                discard(move(other));
+                return move(value);
+            }
+            None => return move(other),
+        }
+    }
+
+    export fn map<U>(Self self, @mut closure(T) -> U f) -> Option<U> {
+        match move(self) {
+            Some(value) => return Some(f(move(value))),
+            None => return None,
+        }
+    }
+
+    export fn ok_or<E>(Self self, E error) -> Result<T, E> {
+        match move(self) {
+            Some(value) => {
+                discard(move(error));
+                return Ok(move(value));
+            }
+            None => return Err(move(error)),
+        }
+    }
+}
+
+impl<T, E> Result<T, E> {
+    export fn is_ok(@borrowed Self* self) -> bool {
+        return match *self { Ok(_) => true, Err(_) => false };
+    }
+
+    export fn is_err(@borrowed Self* self) -> bool {
+        return !self->is_ok();
+    }
+
+    export fn expect(Self self, string message) -> T {
+        match move(self) {
+            Ok(value) => return move(value),
+            Err(error) => {
+                discard(move(error));
+                panic("%s", message);
+            }
+        }
+    }
+
+    export fn unwrap(Self self) -> T {
+        return self.expect("unwrap() of an error");
+    }
+
+    export fn unwrap_or(Self self, T other) -> T {
+        match move(self) {
+            Ok(value) => {
+                discard(move(other));
+                return move(value);
+            }
+            Err(error) => {
+                discard(move(error));
+                return move(other);
+            }
+        }
+    }
+
+    // The value without the reason why there is none.
+    export fn ok(Self self) -> Option<T> {
+        match move(self) {
+            Ok(value) => return Some(move(value)),
+            Err(error) => {
+                discard(move(error));
+                return None;
+            }
+        }
+    }
+
+    export fn map<U>(Self self, @mut closure(T) -> U f) -> Result<U, E> {
+        match move(self) {
+            Ok(value) => return Ok(f(move(value))),
+            Err(error) => return Err(move(error)),
+        }
+    }
+
+    export fn map_err<F>(Self self, @mut closure(E) -> F f) -> Result<T, F> {
+        match move(self) {
+            Ok(value) => return Ok(move(value)),
+            Err(error) => return Err(f(move(error))),
+        }
+    }
+}
+
+// Releases whatever `value` owns, if anything.
+fn discard<T>(T value) {
+    comptime if (needs_free<T>()) {
+        drop(value);
+    }
+}
+
+// The same where no memory is left to report a failure with. A `@move closure`
+// cannot be released without running it, so it leaks.
+fn give_up<T>(T value) {
+    comptime if (can_drop<T>()) {
+        discard(move(value));
+    } else {
+        unsafe { forget(move(value)); }
+    }
+}
 
 // --- target description (RFC-0016 §10.1), set by the compiler ---
 
@@ -65,6 +195,8 @@ impl Comparable for u16 { fn compare(@borrowed u16* self, @borrowed u16* other) 
 impl Comparable for u32 { fn compare(@borrowed u32* self, @borrowed u32* other) -> i32 { return order(*self, *other); } }
 impl Comparable for u64 { fn compare(@borrowed u64* self, @borrowed u64* other) -> i32 { return order(*self, *other); } }
 impl Comparable for usize { fn compare(@borrowed usize* self, @borrowed usize* other) -> i32 { return order(*self, *other); } }
+impl Comparable for isize { fn compare(@borrowed isize* self, @borrowed isize* other) -> i32 { return order(*self, *other); } }
+impl Comparable for bool { fn compare(@borrowed bool* self, @borrowed bool* other) -> i32 { return (i32)*self - (i32)*other; } }
 impl Comparable for f32 { fn compare(@borrowed f32* self, @borrowed f32* other) -> i32 { return order(*self, *other); } }
 impl Comparable for f64 { fn compare(@borrowed f64* self, @borrowed f64* other) -> i32 { return order(*self, *other); } }
 
@@ -81,6 +213,12 @@ impl Comparable for string {
     }
 }
 
+impl Hashable for i8 { fn hash(@borrowed i8* self) -> u64 { return mix((u64)*self); } }
+impl Hashable for i16 { fn hash(@borrowed i16* self) -> u64 { return mix((u64)*self); } }
+impl Hashable for isize { fn hash(@borrowed isize* self) -> u64 { return mix((u64)*self); } }
+impl Hashable for u8 { fn hash(@borrowed u8* self) -> u64 { return mix((u64)*self); } }
+impl Hashable for u16 { fn hash(@borrowed u16* self) -> u64 { return mix((u64)*self); } }
+impl Hashable for bool { fn hash(@borrowed bool* self) -> u64 { return mix((u64)*self); } }
 impl Hashable for i32 { fn hash(@borrowed i32* self) -> u64 { return mix((u64)*self); } }
 impl Hashable for i64 { fn hash(@borrowed i64* self) -> u64 { return mix((u64)*self); } }
 impl Hashable for u32 { fn hash(@borrowed u32* self) -> u64 { return mix((u64)*self); } }
@@ -88,15 +226,18 @@ impl Hashable for u64 { fn hash(@borrowed u64* self) -> u64 { return mix(*self);
 impl Hashable for usize { fn hash(@borrowed usize* self) -> u64 { return mix((u64)*self); } }
 
 impl Hashable for string {
-    @wrap
     fn hash(@borrowed string* self) -> u64 {
-        let s = *self;
-        var u64 h = 0xcbf29ce484222325; // FNV-1a
-        for (var usize i = 0; i < s.length; i++) {
-            h = (h ^ (u64)s[i]) * 0x100000001b3;
-        }
-        return h;
+        return hash_bytes(*self);
     }
+}
+
+@wrap
+fn hash_bytes(@borrowed array<u8> s) -> u64 {
+    var u64 h = 0xcbf29ce484222325; // FNV-1a
+    for (var usize i = 0; i < s.length; i++) {
+        h = (h ^ (u64)s[i]) * 0x100000001b3;
+    }
+    return h;
 }
 
 // --- memory (RFC-0009 §4) ---
@@ -119,6 +260,10 @@ export fn alloc<T>(count: usize) -> Result<@owned T*, MemError> {
 fn if_zero(usize n) -> usize {
     if (n == 0) return 1;
     return n;
+}
+
+export fn malloc(usize size) -> Result<@owned u8*, MemError> {
+    return alloc<u8>(size);
 }
 
 // Also accepts @owned array<T>, and does nothing for null.
@@ -177,7 +322,7 @@ impl<T> Vec<T> {
                 let usize grown = match self->capacity == 0 { true => 4, false => self->capacity * 2 };
                 let p = c_realloc((@raw void*)self->ptr, grown * if_zero(sizeof(T)));
                 if (p == null) {
-                    forget(move(value));
+                    give_up(move(value));
                     return Err(MemError::OutOfMemory);
                 }
                 self->ptr = (@owned T*)p;
@@ -219,17 +364,524 @@ impl<T> Vec<T> {
         }
     }
 
+    export fn get_mut(@mut @borrowed Self* self, usize index) -> @mut @borrowed T*? {
+        if (index >= self->length) return null;
+        return &mut (*self)[index];
+    }
+
+    // Takes out one element and moves the later ones down.
+    export fn remove(@mut @borrowed Self* self, usize index) -> Option<T> {
+        if (index >= self->length) return None;
+        unsafe {
+            let base = (@raw T*)&*self->ptr;
+            let taken = move(base[index]);
+            self->length -= 1;
+            for (var usize i = index; i < self->length; i++) {
+                base[i] = move(base[i + 1]);
+            }
+            return Some(move(taken));
+        }
+    }
+
+    // Releases every element and keeps the buffer.
     export fn clear(@mut @borrowed Self* self) {
-        comptime {
-            static_assert(!needs_free<T>(), "clear() would leak: the elements own memory, so pop and free them");
+        comptime if (needs_free<T>()) {
+            comptime if (can_drop<T>()) {
+                while (true) {
+                    match self->pop() {
+                        Some(item) => discard(move(item)),
+                        None => { return; }
+                    }
+                }
+            } else {
+                assert(self->length == 0, "these elements have to be taken out one by one");
+            }
         }
         self->length = 0;
     }
 
-    // Releases the buffer. Elements that own memory must be popped first.
+    // Releases the buffer and every element.
     export fn drop(Self self) {
-        assert(!needs_free<T>() || self.length == 0, "dropping a Vec whose elements still own memory");
-        unsafe { free(self.ptr); } // checked above: there is nothing left inside
+        var v = move(self);
+        v.clear();
+        unsafe { free(v.ptr); } // there is nothing left inside
+    }
+}
+
+impl<T: Copy> Vec<T> {
+    // Adds copies of `items` at the end.
+    export fn extend(@mut @borrowed Self* self, @borrowed array<T> items) -> Result<(), MemError> {
+        for (let item in items) {
+            self->push(item)?;
+        }
+        return Ok(());
+    }
+}
+
+// --- HashMap (RFC-0009 §5.2) ---
+
+struct Entry<K, V> {
+    K key;
+    V value;
+}
+
+// Open addressing with linear probing. The table starts with one tag per slot:
+// 0 for an empty one, otherwise the key's hash with the highest bit set. The
+// entries follow.
+export struct HashMap<K, V> {
+    private @owned u64*? table;
+    private usize capacity; // zero or a power of two
+    private usize length;
+}
+
+fn same_key<K: Comparable>(@borrowed K* a, @borrowed K* b) -> bool {
+    return a->compare(b) == 0;
+}
+
+fn tag_of<K: Hashable>(@borrowed K* key) -> u64 {
+    return key->hash() | (1_u64 << 63);
+}
+
+impl<K: Hashable + Comparable, V> HashMap<K, V> {
+    export fn new() -> HashMap<K, V> {
+        return HashMap<K, V> { .table = null, .capacity = 0, .length = 0 };
+    }
+
+    export fn len(@borrowed Self* self) -> usize {
+        return self->length;
+    }
+
+    export fn is_empty(@borrowed Self* self) -> bool {
+        return self->length == 0;
+    }
+
+    fn entries(@raw u64* table, usize capacity) -> @raw Entry<K, V>* {
+        unsafe { return (@raw Entry<K, V>*)(table + capacity); }
+    }
+
+    // The slot of `key`, or the free one where it belongs.
+    fn slot(@borrowed Self* self, @borrowed K* key, u64 tag) -> usize {
+        unsafe {
+            let tags = (@raw u64*)&*self->table;
+            let all = Self::entries(tags, self->capacity);
+            var i = (usize)tag & (self->capacity - 1);
+            while (tags[i] != 0 && !(tags[i] == tag && same_key(&all[i].key, key))) {
+                i = (i + 1) & (self->capacity - 1);
+            }
+            return i;
+        }
+    }
+
+    fn grow(@mut @borrowed Self* self) -> Result<(), MemError> {
+        comptime {
+            static_assert(alignof(Entry<K, V>) <= 16, "keys and values aligned to more than 16 bytes are not supported");
+        }
+        unsafe {
+            let usize capacity = match self->capacity == 0 { true => 8, false => self->capacity * 2 };
+            let tags = (@raw u64*)c_calloc(capacity, sizeof(u64) + sizeof(Entry<K, V>));
+            if (tags == null) return Err(MemError::OutOfMemory);
+            let all = Self::entries(tags, capacity);
+            if (self->capacity != 0) {
+                let old = (@raw u64*)&*self->table;
+                let from = Self::entries(old, self->capacity);
+                for (var usize n = 0; n < self->capacity; n++) {
+                    if (old[n] == 0) continue;
+                    var i = (usize)old[n] & (capacity - 1);
+                    while (tags[i] != 0) i = (i + 1) & (capacity - 1);
+                    tags[i] = old[n];
+                    all[i] = move(from[n]);
+                }
+                c_free((@raw void*)old);
+            }
+            forget(replace(&mut self->table, (@owned u64*)tags));
+            self->capacity = capacity;
+        }
+        return Ok(());
+    }
+
+    // Returns the value that `key` had before.
+    export fn insert(@mut @borrowed Self* self, K key, V value) -> Result<Option<V>, MemError> {
+        if (self->length * 4 >= self->capacity * 3) {
+            match self->grow() {
+                Ok(_) => {}
+                Err(e) => {
+                    give_up(move(key));
+                    give_up(move(value));
+                    return Err(e);
+                }
+            }
+        }
+        let tag = tag_of(&key);
+        let i = self->slot(&key, tag);
+        unsafe {
+            let tags = (@raw u64*)&*self->table;
+            let entry = Self::entries(tags, self->capacity) + i;
+            if (tags[i] != 0) {
+                discard(move(key));
+                let old = move(entry->value);
+                entry->value = move(value);
+                return Ok(Some(move(old)));
+            }
+            tags[i] = tag;
+            entry->key = move(key);
+            entry->value = move(value);
+        }
+        self->length += 1;
+        return Ok(None);
+    }
+
+    // Null if there is no such key.
+    export fn get(@borrowed Self* self, @borrowed K* key) -> @borrowed V*? {
+        if (self->length == 0) return null;
+        let i = self->slot(key, tag_of(key));
+        unsafe {
+            let tags = (@raw u64*)&*self->table;
+            if (tags[i] == 0) return null;
+            return (@borrowed V*)&Self::entries(tags, self->capacity)[i].value;
+        }
+    }
+
+    export fn get_mut(@mut @borrowed Self* self, @borrowed K* key) -> @mut @borrowed V*? {
+        if (self->length == 0) return null;
+        let i = self->slot(key, tag_of(key));
+        unsafe {
+            let tags = (@raw u64*)&*self->table;
+            if (tags[i] == 0) return null;
+            return (@mut @borrowed V*)&Self::entries(tags, self->capacity)[i].value;
+        }
+    }
+
+    export fn contains(@borrowed Self* self, @borrowed K* key) -> bool {
+        return self->get(key) != null;
+    }
+
+    export fn remove(@mut @borrowed Self* self, @borrowed K* key) -> Option<V> {
+        if (self->length == 0) return None;
+        var gap = self->slot(key, tag_of(key));
+        unsafe {
+            let tags = (@raw u64*)&*self->table;
+            let all = Self::entries(tags, self->capacity);
+            if (tags[gap] == 0) return None;
+            discard(move(all[gap].key));
+            let value = move(all[gap].value);
+            // Later entries that were pushed past the gap move into it.
+            let mask = self->capacity - 1;
+            var i = (gap + 1) & mask;
+            while (tags[i] != 0) {
+                let home = (usize)tags[i] & mask;
+                let from_home = distance(home, i, mask);
+                if (from_home >= distance(gap, i, mask)) {
+                    tags[gap] = tags[i];
+                    all[gap] = move(all[i]);
+                    gap = i;
+                }
+                i = (i + 1) & mask;
+            }
+            tags[gap] = 0;
+            self->length -= 1;
+            return Some(move(value));
+        }
+    }
+
+    // Calls `f` for every entry, in no particular order.
+    export fn each(@borrowed Self* self, @mut closure(@borrowed K*, @borrowed V*) -> void f) {
+        if (self->length == 0) return;
+        unsafe {
+            let tags = (@raw u64*)&*self->table;
+            let all = Self::entries(tags, self->capacity);
+            for (var usize i = 0; i < self->capacity; i++) {
+                if (tags[i] != 0) f((@borrowed K*)&all[i].key, (@borrowed V*)&all[i].value);
+            }
+        }
+    }
+
+    export fn each_mut(@mut @borrowed Self* self, @mut closure(@borrowed K*, @mut @borrowed V*) -> void f) {
+        if (self->length == 0) return;
+        unsafe {
+            let tags = (@raw u64*)&*self->table;
+            let all = Self::entries(tags, self->capacity);
+            for (var usize i = 0; i < self->capacity; i++) {
+                if (tags[i] != 0) f((@borrowed K*)&all[i].key, (@mut @borrowed V*)&all[i].value);
+            }
+        }
+    }
+
+    // Releases every key and value.
+    export fn clear(@mut @borrowed Self* self) {
+        if (self->length == 0) return;
+        unsafe {
+            let tags = (@raw u64*)&*self->table;
+            let all = Self::entries(tags, self->capacity);
+            for (var usize i = 0; i < self->capacity; i++) {
+                if (tags[i] != 0) {
+                    discard(move(all[i].key));
+                    discard(move(all[i].value));
+                    tags[i] = 0;
+                }
+            }
+        }
+        self->length = 0;
+    }
+
+    export fn drop(Self self) {
+        var map = move(self);
+        map.clear();
+        free(map.table);
+    }
+}
+
+// Steps from slot a to slot b.
+@wrap
+fn distance(usize a, usize b, usize mask) -> usize {
+    return (b - a) & mask;
+}
+
+// --- String (RFC-0009 §5.3) ---
+
+export enum StringError : u8 { Invalid, OutOfMemory }
+
+// Text that can grow. Always valid UTF-8.
+export struct String {
+    private Vec<u8> bytes;
+}
+
+// The length of the UTF-8 sequence at the start of `s`, or 0 if it is invalid.
+fn utf8_length(@borrowed array<u8> s) -> usize {
+    let u8 first = s[0];
+    if (first < 0x80) return 1;
+    var usize n = 0;
+    var u32 value = 0;
+    if (first >= 0xC2 && first < 0xE0) { n = 2; value = (u32)first & 0x1F; }
+    else if (first >= 0xE0 && first < 0xF0) { n = 3; value = (u32)first & 0x0F; }
+    else if (first >= 0xF0 && first < 0xF5) { n = 4; value = (u32)first & 0x07; }
+    if (n == 0 || s.length < n) return 0;
+    for (var usize i = 1; i < n; i++) {
+        if ((s[i] & 0xC0) != 0x80) return 0;
+        value = (value << 6) | ((u32)s[i] & 0x3F);
+    }
+    if (n == 3 && (value < 0x800 || (value >= 0xD800 && value < 0xE000))) return 0;
+    if (n == 4 && (value < 0x10000 || value > 0x10FFFF)) return 0;
+    return n;
+}
+
+export fn is_utf8(@borrowed array<u8> bytes) -> bool {
+    var usize i = 0;
+    while (i < bytes.length) {
+        let n = utf8_length(&bytes[i..bytes.length]);
+        if (n == 0) return false;
+        i += n;
+    }
+    return true;
+}
+
+fn formatted(@raw array<u8> text) -> Result<String, MemError> {
+    unsafe {
+        if (text.data == null) return Err(MemError::OutOfMemory);
+        return Ok(String { .bytes = Vec<u8> { .ptr = (@owned u8*)text.data, .length = text.length, .capacity = text.length + 1 } });
+    }
+}
+
+impl String {
+    export fn new() -> String {
+        return String { .bytes = Vec::new() };
+    }
+
+    export fn from(string text) -> Result<String, MemError> {
+        var s = String::new();
+        defer_on_err drop(s);
+        s.append(text)?;
+        return Ok(s);
+    }
+
+    // Copies `bytes` if they are valid UTF-8.
+    export fn from_utf8(@borrowed array<u8> bytes) -> Result<String, StringError> {
+        if (!is_utf8(bytes)) return Err(StringError::Invalid);
+        var s = String::new();
+        match s.bytes.extend(bytes) {
+            Ok(_) => return Ok(s),
+            Err(_) => {
+                drop(s);
+                return Err(StringError::OutOfMemory);
+            }
+        }
+    }
+
+    // The number of bytes.
+    export fn len(@borrowed Self* self) -> usize {
+        return self->bytes.len();
+    }
+
+    export fn is_empty(@borrowed Self* self) -> bool {
+        return self->bytes.is_empty();
+    }
+
+    export fn as_bytes(@borrowed Self* self) -> @borrowed array<u8> {
+        return self->bytes.as_slice();
+    }
+
+    export fn append(@mut @borrowed Self* self, string text) -> Result<(), MemError> {
+        return self->bytes.extend(text);
+    }
+
+    export fn append_string(@mut @borrowed Self* self, @borrowed String* other) -> Result<(), MemError> {
+        return self->bytes.extend(other->as_bytes());
+    }
+
+    // Adds one character, given by its code point.
+    export fn push(@mut @borrowed Self* self, u32 c) -> Result<(), MemError> {
+        assert(c <= 0x10FFFF && (c < 0xD800 || c >= 0xE000), "not a Unicode character");
+        if (c < 0x80) return self->bytes.push((u8)c);
+        if (c < 0x800) {
+            self->bytes.push((u8)(0xC0 | (c >> 6)))?;
+        } else {
+            if (c < 0x10000) {
+                self->bytes.push((u8)(0xE0 | (c >> 12)))?;
+            } else {
+                self->bytes.push((u8)(0xF0 | (c >> 18)))?;
+                self->bytes.push((u8)(0x80 | ((c >> 12) & 0x3F)))?;
+            }
+            self->bytes.push((u8)(0x80 | ((c >> 6) & 0x3F)))?;
+        }
+        return self->bytes.push((u8)(0x80 | (c & 0x3F)));
+    }
+
+    export fn clone(@borrowed Self* self) -> Result<String, MemError> {
+        var s = String::new();
+        defer_on_err drop(s);
+        s.append_string(self)?;
+        return Ok(s);
+    }
+
+    export fn equals(@borrowed Self* self, @borrowed array<u8> other) -> bool {
+        return compare_bytes(self->as_bytes(), other) == 0;
+    }
+
+    export fn starts_with(@borrowed Self* self, @borrowed array<u8> prefix) -> bool {
+        return self->len() >= prefix.length && compare_bytes(&self->as_bytes()[0..prefix.length], prefix) == 0;
+    }
+
+    export fn ends_with(@borrowed Self* self, @borrowed array<u8> suffix) -> bool {
+        let n = self->len();
+        return n >= suffix.length && compare_bytes(&self->as_bytes()[n - suffix.length..n], suffix) == 0;
+    }
+
+    // Where `part` first occurs.
+    export fn find(@borrowed Self* self, @borrowed array<u8> part) -> Option<usize> {
+        let all = self->as_bytes();
+        if (part.length > all.length) return None;
+        for (var usize i = 0; i <= all.length - part.length; i++) {
+            if (compare_bytes(&all[i..i + part.length], part) == 0) return Some(i);
+        }
+        return None;
+    }
+
+    export fn clear(@mut @borrowed Self* self) {
+        self->bytes.clear();
+    }
+
+    export fn drop(Self self) {
+        drop(self.bytes);
+    }
+}
+
+fn compare_bytes(@borrowed array<u8> a, @borrowed array<u8> b) -> i32 {
+    for (var usize i = 0; i < a.length && i < b.length; i++) {
+        if (a[i] != b[i]) return order(a[i], b[i]);
+    }
+    return order(a.length, b.length);
+}
+
+impl Comparable for String {
+    fn compare(@borrowed String* self, @borrowed String* other) -> i32 {
+        return compare_bytes(self->as_bytes(), other->as_bytes());
+    }
+}
+
+impl Hashable for String {
+    fn hash(@borrowed String* self) -> u64 {
+        return hash_bytes(self->as_bytes());
+    }
+}
+
+export fn parse_int(@borrowed array<u8> text) -> Result<i64, ParseError> {
+    var usize i = 0;
+    let negative = text.length > 0 && text[0] == '-';
+    if (text.length > 0 && (negative || text[0] == '+')) i = 1;
+    if (i == text.length) return Err(ParseError::Invalid);
+    var u64 n = 0;
+    let u64 most = match negative { true => 9223372036854775808, false => 9223372036854775807 };
+    while (i < text.length) {
+        if (text[i] < '0' || text[i] > '9') return Err(ParseError::Invalid);
+        let digit = (u64)(text[i] - '0');
+        if (n > (most - digit) / 10) return Err(ParseError::TooLarge);
+        n = n * 10 + digit;
+        i += 1;
+    }
+    if (!negative) return Ok((i64)n);
+    if (n == most) return Ok(i64::MIN);
+    return Ok(-(i64)n);
+}
+
+// --- arenas (RFC-0009 §4.3) ---
+
+// Hands out memory from one block, all of which is released at once. Threads
+// can share an arena. What it hands out is a borrow of the arena, so it cannot
+// be used after reset() or drop().
+export struct Arena {
+    private @owned u8*? memory;
+    private @raw u8* start;
+    private usize size;
+    private atomic<usize> used;
+}
+
+impl Arena {
+    export fn new(usize size) -> Result<Arena, MemError> {
+        let memory = alloc<u8>(size)?;
+        unsafe {
+            let start = (@raw u8*)&*memory;
+            return Ok(Arena { .memory = memory, .start = start, .size = size, .used = 0 });
+        }
+    }
+
+    // Uses memory that exists already, such as a static array. It must outlive
+    // the arena and not be used by anything else.
+    export unsafe fn from_buf(@mut @borrowed array<u8> buffer) -> Arena {
+        return Arena { .memory = null, .start = buffer.data, .size = buffer.length, .used = 0 };
+    }
+
+    // `count` copies of `fill`.
+    export fn alloc<T: Copy>(@borrowed Self* self, usize count, T fill) -> Result<@mut @borrowed array<T>, MemError> {
+        unsafe {
+            let base = (usize)self->start;
+            var old = load(self->used, Relaxed);
+            while (true) {
+                let at = (base + old + alignof(T) - 1) / alignof(T) * alignof(T) - base;
+                if (at > self->size || count > (self->size - at) / if_zero(sizeof(T))) return Err(MemError::OutOfMemory);
+                match compare_exchange(self->used, old, at + count * sizeof(T)) {
+                    Ok(_) => {
+                        let items = (@raw T*)(self->start + at);
+                        for (var usize i = 0; i < count; i++) {
+                            items[i] = fill;
+                        }
+                        return Ok((@mut @borrowed array<T>)array<T> { .data = items, .length = count });
+                    }
+                    Err(now) => { old = now; }
+                }
+            }
+        }
+    }
+
+    // Makes all memory available again.
+    export fn reset(@mut @borrowed Self* self) {
+        store(self->used, 0);
+    }
+
+    export fn used(@borrowed Self* self) -> usize {
+        return load(self->used);
+    }
+
+    export fn drop(Self self) {
+        free(self.memory);
     }
 }
 
@@ -741,5 +1393,138 @@ impl<T> Receiver<T> {
             signal(&s->taken);
             leave(s);
         }
+    }
+}
+
+// --- files (RFC-0009 §6) ---
+
+@link_name("open") extern fn c_open(@raw u8* path, i32 flags, ...) -> i32;
+@link_name("read") extern fn c_read(i32 fd, @raw void* out, usize size) -> isize;
+@link_name("write") extern fn c_write(i32 fd, @raw void* data, usize size) -> isize;
+@link_name("close") extern fn c_close(i32 fd) -> i32;
+comptime if (TARGET_OS == OS::linux) {
+    comptime i32 O_CREAT = 0x40;
+    comptime i32 O_TRUNC = 0x200;
+    comptime i32 O_APPEND = 0x400;
+    comptime i32 O_CLOEXEC = 0x80000;
+    @link_name("__errno_location") extern fn c_errno() -> @raw i32*;
+} else {
+    comptime i32 O_CREAT = 0x200;
+    comptime i32 O_TRUNC = 0x400;
+    comptime i32 O_APPEND = 0x8;
+    comptime i32 O_CLOEXEC = 0x1000000;
+    @link_name("__error") extern fn c_errno() -> @raw i32*;
+}
+
+export enum FileMode : u8 { Read, Write, Append, ReadWrite }
+
+// Never read: a file number in the form of a pointer, which the compiler
+// requires to be released.
+struct Descriptor { u8 unused; }
+
+// An open file. It has to be closed.
+export struct File {
+    private @owned Descriptor* handle;
+}
+
+fn last_error() -> IOError {
+    unsafe {
+        return match *c_errno() {
+            2 => IOError::NotFound,
+            1 | 13 => IOError::PermissionDenied,
+            _ => IOError::Unknown,
+        };
+    }
+}
+
+fn interrupted() -> bool {
+    unsafe { return *c_errno() == 4; }
+}
+
+impl File {
+    // Write empties the file first, and Append writes at its end. Both create
+    // it if needed.
+    export fn open(@borrowed array<u8> path, FileMode mode) -> Result<File, IOError> {
+        var u8[4096] name = [0];
+        if (path.length >= name.length) return Err(IOError::NotFound);
+        for (var usize i = 0; i < path.length; i++) {
+            if (path[i] == 0) return Err(IOError::NotFound);
+            name[i] = path[i];
+        }
+        let i32 flags = match mode {
+            FileMode::Read => O_CLOEXEC,
+            FileMode::Write => O_CLOEXEC | O_CREAT | O_TRUNC | 1,
+            FileMode::Append => O_CLOEXEC | O_CREAT | O_APPEND | 1,
+            FileMode::ReadWrite => O_CLOEXEC | O_CREAT | 2,
+        };
+        unsafe {
+            let fd = c_open((@raw u8*)&name[0], flags, 438);
+            if (fd < 0) return Err(last_error());
+            return Ok(File::from_fd(fd));
+        }
+    }
+
+    // Takes over a file number from C code.
+    export unsafe fn from_fd(i32 fd) -> File {
+        return File { .handle = (@owned Descriptor*)((usize)fd + 1) };
+    }
+
+    export fn fd(@borrowed Self* self) -> i32 {
+        unsafe { return (i32)((usize)(@raw Descriptor*)&*self->handle - 1); }
+    }
+
+    // Returns how many bytes were read, which is 0 at the end of the file.
+    export fn read(@borrowed Self* self, @mut @borrowed array<u8> buf) -> Result<usize, IOError> {
+        unsafe {
+            while (true) {
+                let n = c_read(self->fd(), (@raw void*)buf.data, buf.length);
+                if (n >= 0) return Ok((usize)n);
+                if (!interrupted()) return Err(last_error());
+            }
+        }
+    }
+
+    // May write less than all of `data`, and returns how much it was.
+    export fn write(@borrowed Self* self, @borrowed array<u8> data) -> Result<usize, IOError> {
+        unsafe {
+            while (true) {
+                let n = c_write(self->fd(), (@raw void*)data.data, data.length);
+                if (n >= 0) return Ok((usize)n);
+                if (!interrupted()) return Err(last_error());
+            }
+        }
+    }
+
+    export fn write_all(@borrowed Self* self, @borrowed array<u8> data) -> Result<(), IOError> {
+        var usize done = 0;
+        while (done < data.length) {
+            done += self->write(&data[done..data.length])?;
+        }
+        return Ok(());
+    }
+
+    // Everything from the current position to the end.
+    export fn read_all(@borrowed Self* self) -> Result<Vec<u8>, IOError> {
+        var all = Vec<u8>::new();
+        defer_on_err drop(all);
+        var u8[4096] part = [0];
+        while (true) {
+            let n = self->read(&mut part)?;
+            if (n == 0) return Ok(all);
+            match all.extend(&part[0..n]) {
+                Ok(_) => {}
+                Err(_) => return Err(IOError::Unknown),
+            }
+        }
+    }
+
+    export fn close(Self self) {
+        unsafe {
+            c_close((i32)((usize)(@raw Descriptor*)self.handle - 1));
+        }
+    }
+
+    export fn drop(Self self) {
+        self.close();
     }
 }

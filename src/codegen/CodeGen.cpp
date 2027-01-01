@@ -827,7 +827,7 @@ private:
   }
 
   // Completes a checked format string with sizes taken from the arguments.
-  void format(const Inst &s, std::string prefix, std::string suffix, std::vector<LV> args, const char *callee) {
+  LV format(const Inst &s, std::string prefix, std::string suffix, std::vector<LV> args, const char *callee) {
     std::string f = prefix;
     size_t n = 0;
     for (size_t i = 0; i < s.msg.size(); i++) {
@@ -887,9 +887,12 @@ private:
       }
     }
     f += suffix;
-    args.insert(args.begin() + (std::string(callee) == "dprintf"), text(f));
-    std::vector<LT> fixed = std::string(callee) == "dprintf" ? std::vector<LT>{ir.getInt32Ty(), ptr_} : std::vector<LT>{ptr_};
-    ir.CreateCall(libc(callee, ir.getInt32Ty(), fixed, true), args);
+    size_t first = std::string(callee) != "printf"; // arguments in front of the format
+    std::vector<LT> fixed(first + 1, ptr_);
+    if (std::string(callee) == "dprintf")
+      fixed[0] = ir.getInt32Ty();
+    args.insert(args.begin() + first, text(f));
+    return ir.CreateCall(libc(callee, ir.getInt32Ty(), fixed, true), args);
   }
 
   void atomic(const Inst &s) {
@@ -923,8 +926,17 @@ private:
 
   void call(const Inst &s) {
     auto &c = s.callee;
-    if (c.k == Callee::Printf)
-      return format(s, "", "", {}, "printf");
+    if (c.k == Callee::Printf) {
+      if (isVoid(B->locals[s.dest.local].ty))
+        return (void)format(s, "", "", {}, "printf");
+      llvm::IRBuilder<> entry(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
+      LV text = entry.CreateAlloca(ptr_), none = llvm::ConstantPointerNull::get(ptr_);
+      LV n = format(s, "", "", {text}, "asprintf"), ok = ir.CreateICmpSGE(n, ir.getInt32(0));
+      LV r = ir.CreateInsertValue(llvm::PoisonValue::get(pair_), ir.CreateSelect(ok, ir.CreateLoad(ptr_, text), none), 0);
+      Addr d = addr(s.dest);
+      ir.CreateAlignedStore(ir.CreateInsertValue(r, ir.CreateSelect(ok, ir.CreateZExt(n, ir.getInt64Ty()), ir.getInt64(0)), 1), d.p, d.a);
+      return;
+    }
     if (c.k == Callee::Panic) {
       if (P.opts.freestanding) {
         ir.CreateIntrinsic(llvm::Intrinsic::trap, {}, {});

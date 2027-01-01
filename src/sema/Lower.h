@@ -140,6 +140,7 @@ private:
   void finishClosure();
   void ownCaptures();
   bool release(const Place &p, Type *t, Loc l, int depth = 0);
+  bool canRelease(Type *t, int depth = 0);
   void privateField(Type *t, size_t field, Loc l);
   void setFlag(int flag, Loc l);
   void checkStorage(Type *t, Loc l, bool bounds = true);
@@ -164,6 +165,7 @@ private:
   Val expr(const Expr &e, Type *want = nullptr);
   Val expr1(const Expr &e, Type *want);
   Val exprTo(const Expr &e, Type *to, const char *what);
+  void explicitArgs(const std::vector<Type *> &to, const std::vector<TypeExprP> &args, const std::string &name, Loc l);
   bool unnamedMember(const PlaceV &in, const std::string &name, PlaceV &out, Loc l);
   PlaceV place(const Expr &e, bool forWrite = false);
   PlaceV deref(PlaceV base, Loc l);
@@ -206,7 +208,7 @@ private:
   Val closureExpr(const Expr &e, Type *want);
   Val toClosure(Val v, Type *to, Loc l, const char *what);
   Val variantValue(Type *u, int idx, const Expr *callE, Type *want, Loc l);
-  Val formatted(const Expr &e, size_t from, mir::Callee::Kind k);
+  Val formatted(const Expr &e, size_t from, mir::Callee::Kind k, bool keep = false);
   void panicWith(std::string fmt, std::vector<Operand> args, Loc l);
   Val coerce(Val v, Type *to, Loc l, const char *what = nullptr);
   Type *adoptOwnership(Type *declared, Type *init);

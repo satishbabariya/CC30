@@ -1265,6 +1265,19 @@ private:
           fail(cur().loc, "expected a member name, found " + describe(cur()));
         e->op = t_[p_++].text;
         e->a = std::move(a);
+        if (at("<")) // arena.alloc<i32>(4, 0)
+          attempt([&] {
+            p_++;
+            PathSeg s{e->op, {}};
+            do
+              s.args.push_back(type());
+            while (accept(","));
+            expectGt();
+            if (!at("("))
+              return false;
+            e->path.push_back(std::move(s));
+            return true;
+          });
       } else if (accept("[")) {
         withStruct([&] {
           ExprP lo;

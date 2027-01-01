@@ -269,6 +269,32 @@ void Lowerer::finishClosure() {
   F.failed = d.errors() != before;
 }
 
+// Would release() work for a value of type t?
+bool Lowerer::canRelease(Type *t, int depth) {
+  t = tc.strip(t);
+  if (!tc.needsFree(t))
+    return true;
+  if (depth > 8)
+    return false;
+  if (t->k == TK::Closure)
+    return t->closure() != ClosureKind::Once;
+  if (t->isPtrLike())
+    return !tc.needsFree(t->elem) || (t->k == TK::Ptr && canRelease(t->elem, depth + 1));
+  FnRef m;
+  if (P.findMethod(t, "drop", m) && m.decl->params.size() == 1)
+    return true;
+  if (t->k != TK::Struct && t->k != TK::Union)
+    return false;
+  tc.complete(t);
+  bool ok = true;
+  for (auto &f : t->fields)
+    ok = ok && canRelease(f.type, depth + 1);
+  for (auto &v : t->variants)
+    for (auto *p : v.payload)
+      ok = ok && canRelease(p, depth + 1);
+  return ok;
+}
+
 // Emits code that releases the value of type t stored at p, if the compiler
 // knows how.
 bool Lowerer::release(const Place &p, Type *t, Loc l, int depth) {
@@ -336,6 +362,37 @@ bool Lowerer::release(const Place &p, Type *t, Loc l, int depth) {
       call(m, v);
       return true;
     }
+  }
+  if (t->k == TK::Union) {
+    tc.complete(t);
+    int disc = rawLocal(tc.i32, l), done = newBlock();
+    Rvalue r;
+    r.k = Rvalue::Discr;
+    r.place = p;
+    r.ty = tc.i32;
+    Place dp;
+    dp.local = disc;
+    assign(dp, r, l);
+    bool ok = true;
+    for (size_t n = 0; n < t->variants.size(); n++) {
+      int yes = newBlock(), no = newBlock();
+      Term &x = terminate(Term::Switch, l);
+      x.cond = copyOf(disc);
+      x.cases = {{(int)n, yes}};
+      x.f = no;
+      x.onVariant = true;
+      x.place = p;
+      edge(yes);
+      edge(no);
+      setBlock(yes);
+      for (size_t i = 0; i < t->variants[n].payload.size(); i++)
+        ok &= release(p.with(Proj::Downcast, n).with(Proj::Field, i), t->variants[n].payload[i], l, depth + 1);
+      jump(done, l);
+      setBlock(no);
+    }
+    jump(done, l);
+    setBlock(done);
+    return ok;
   }
   if (t->k != TK::Struct)
     return false;

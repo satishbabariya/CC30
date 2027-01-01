@@ -1518,7 +1518,7 @@ void Lowerer::testPattern(const Pat &p, const Place &at, int fail) {
 void Lowerer::bindPattern(const Pat &p, const Place &at, bool move, bool mutableBase) {
   if (p.k == Pat::Bind) {
     Type *t = tc.shallow(p.ty);
-    PlaceV v{at, t, Mutability::Shared, "", p.loc};
+    PlaceV v{at, t, move ? Mutability::Mut : Mutability::Shared, "", p.loc};
     Val x;
     if (p.byRef) {
       x = refTo(v, false, p.loc);

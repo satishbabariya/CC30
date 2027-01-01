@@ -1,0 +1,53 @@
+//! out: 1 2 3, 7.5
+//! out: aligned 1, used 24
+//! out: full 1
+//! out: 9 after reset
+//! out: fixed 64, full 1
+//! out: 400 cells, sum 400
+static u8[64] memory = [0];
+struct Node { i64 value; u8 tag; }
+
+fn main() {
+    var a = Arena::new(256).unwrap();
+    {
+        let xs = a.alloc<i32>(3, 0).unwrap();
+        for (var i32 i = 0; i < 3; i++) { xs[i] = i + 1; }
+        let d = a.alloc<f64>(1, 7.5).unwrap(); // both can be used at once
+        xs[0] = 1;
+        printf("%d %d %d, %.1f\n", xs[0], xs[1], xs[2], d[0]);
+        unsafe { printf("aligned %d, used %zu\n", (usize)d.data % 8 == 0, a.used()); }
+        let n = a.alloc(2, Node { .value = 1, .tag = 2 }).unwrap();
+        n[1].value = 5;
+        printf("full %d\n", a.alloc<u8>(1000, 0).is_err() && a.alloc<i64>(2305843009213693952, 0).is_err());
+    }
+    a.reset();
+    let again = a.alloc<i32>(1, 9).unwrap();
+    printf("%d after reset\n", again[0]);
+    drop(a);
+
+    var fixed = Arena::new(0).unwrap();
+    unsafe {
+        drop(fixed);
+        fixed = Arena::from_buf(&mut memory);
+    }
+    let all = fixed.alloc<u8>(64, 1).unwrap();
+    printf("fixed %zu, full %d\n", all.length, fixed.alloc<u8>(1, 0).is_err());
+    drop(fixed);
+
+    // Threads can take from the same arena.
+    let shared = Arena::new(4000).unwrap();
+    let atomic<i32> sum = 0;
+    {
+        for (var i32 t = 0; t < 4; t++) {
+            spawn_scoped(|| {
+                for (var i32 i = 0; i < 100; i++) {
+                    let cell = shared.alloc<i32>(1, 0).unwrap();
+                    cell[0] += 1;
+                    fetch_add(sum, cell[0]);
+                }
+            });
+        }
+    }
+    printf("%zu cells, sum %d\n", shared.used() / 4, load(sum));
+    drop(shared);
+}

@@ -1,0 +1,50 @@
+//! out: 1 0 0 1
+//! out: 5 9 9
+//! out: 10 -1
+//! out: 3 7 7
+//! out: 8 1
+//! out: text 4
+//! out: moved 42
+//! out: ok 6, error 20
+// The methods of Option and Result.
+enum E : u8 { A = 10, B = 20 }
+
+fn half(i32 n) -> Result<i32, E> {
+    if (n % 2 != 0) return Err(E::B);
+    return Ok(n / 2);
+}
+
+fn first(@borrowed array<i32> xs) -> Option<i32> {
+    if (xs.length == 0) return None;
+    return Some(xs[0]);
+}
+
+fn main() {
+    let some: Option<i32> = Some(5);
+    let none: Option<i32> = None;
+    printf("%d %d %d %d\n", some.is_some(), some.is_none(), none.is_some(), none.is_none());
+    printf("%d %d %d\n", some.unwrap(), none.unwrap_or(9), Some(9).expect("nine"));
+    printf("%d %d\n", some.map(|x| x * 2).unwrap(), none.map(|x| x * 2).unwrap_or(-1));
+    printf("%d %d %d\n", half(6).unwrap(), half(7).unwrap_or(7), half(7).ok().unwrap_or(7));
+    printf("%d %d\n", half(4).map(|x| x * 4).unwrap(), half(1).is_err());
+
+    let text = half(8).map(|x| { return match x { 4 => "text", _ => "?" }; }).unwrap();
+    printf("%s %zu\n", text, text.length);
+
+    // Values that own memory are moved out, and the others released.
+    let p = alloc<i32>(1).unwrap();
+    *p = 42;
+    let owned: Option<@owned i32*> = Some(p);
+    let spare = alloc<i32>(1).unwrap();
+    let q = owned.unwrap_or(spare);
+    printf("moved %d\n", *q);
+    free(q);
+
+    let xs = [6, 7];
+    let found = first(&xs).ok_or(E::A).map_err(|e| (i32)e);
+    let odd = half(3).map_err(|e| (i32)e);
+    match odd {
+        Ok(_) => {}
+        Err(code) => printf("ok %d, error %d\n", found.unwrap(), code),
+    }
+}

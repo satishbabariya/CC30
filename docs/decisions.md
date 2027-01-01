@@ -42,8 +42,8 @@ to the language, so the RFC in question should be amended once it is confirmed.
   moved out, only taken with `replace`.
 - `alloc<T>` is rejected if zeroed memory is not a valid `T`, for example when
   `T` holds a pointer that cannot be null.
-- `Vec.push` leaks the new element if it fails for lack of memory. Its signature
-  in RFC-0009 has no way to hand the element back.
+- `Vec.push` and `HashMap.insert` release the new element if they fail for lack
+  of memory, because their signatures cannot give it back.
 - Fields of `@packed` structs that need alignment cannot be borrowed.
 
 **Statements**
@@ -134,6 +134,26 @@ to the language, so the RFC in question should be amended once it is confirmed.
   zero byte behind every string literal. Other strings may not have one.
 - `%s` prints a `@raw u8*` up to its zero byte, in `unsafe` code.
 
+## Standard library (RFC-0009 has been amended with these)
+
+- Everything is available without an import, like `Vec` and `Result` in the
+  RFCs' examples. A module's own names and its imports come first.
+- `File` has methods (`File::open`, `f.read(buf)`) instead of the functions
+  `open`, `read`, `write` and `close`, which would be names in every program.
+- Containers release what is in them when they are dropped. `drop` also works on
+  a tagged union such as `Option<String>`.
+- `HashMap` lookups return a pointer that may be null. Hashes are not seeded, so
+  a program that hashes untrusted keys can be slowed down on purpose.
+- `String` gives access to its text as `@borrowed array<u8>`. The type `string`
+  has no lifetime, so it only ever refers to constants. A `string` converts to
+  `@borrowed array<u8>` by itself.
+- `format("...", args)` takes what `printf` takes and returns a `String`.
+- An `Arena` lends its memory instead of returning `@owned` pointers, which
+  would have to be freed one by one. `reset` needs every loan to have ended.
+- A method that borrows `self` and returns a borrow returns a part of `self`
+  (RFC-0020 §5.4), so the key given to `get` is free again after the call.
+- Methods of library types that are not exported cannot be called.
+
 ## Not implemented yet
 
 Using any of these reports `E0100` with the RFC that defines it, or an unknown
@@ -143,7 +163,8 @@ name for library parts.
 - structs passed to or from C by value (RFC-0012), opaque structs outside of C
   headers, conditional imports, `.c30i`
   interface files (RFC-0006, RFC-0010)
-- arenas, other allocators, `HashMap`, files and strings (RFC-0009)
+- the `Allocator` protocol, so containers always use the system heap, and
+  containers with a fixed capacity (RFC-0009)
 - `c30.toml`, incremental builds, `fmt`, `doc`, cross compilation, sanitizers
   (RFC-0021), DWARF debug information (RFC-0013)
 

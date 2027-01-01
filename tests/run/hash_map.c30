@@ -1,0 +1,101 @@
+//! out: 0 1
+//! out: one 1, two 2
+//! out: replaced 1, now 11
+//! out: missing 1
+//! out: 1000 entries, sum 499500
+//! out: 500 entries, sum 249500, wrong 0
+//! out: 501 after
+//! out: a: 2 b: 1 c: 3
+//! out: names 2, Ada has 2 letters' worth
+//! out: cleared 0
+fn must<T>(Result<T, MemError> r) -> T { return r.expect("out of memory"); }
+
+// Keys that all collide.
+struct Bad { i32 n; }
+impl Hashable for Bad { fn hash(@borrowed Bad* self) -> u64 { return 7; } }
+impl Comparable for Bad {
+    fn compare(@borrowed Bad* self, @borrowed Bad* other) -> i32 { return self->n - other->n; }
+}
+
+fn at<K: Hashable + Comparable, V: Copy>(@borrowed HashMap<K, V>* m, K key) -> V {
+    let found = m->get(&key);
+    if (found == null) panic("no such key");
+    return *found;
+}
+
+fn count(@borrowed Vec<i32>*? v) -> usize {
+    if (v == null) return 0;
+    return v->len();
+}
+
+fn add(@mut @borrowed HashMap<String, Vec<i32>>* m, string key, i32 value) -> Result<(), MemError> {
+    let k = String::from(key)?;
+    let list = m->get_mut(&k);
+    if (list != null) {
+        drop(k);
+        return list->push(value);
+    }
+    var v = Vec<i32>::new();
+    must(v.push(value));
+    drop(must(m->insert(k, v)));
+    return Ok(());
+}
+
+fn main() {
+    var m = HashMap<string, i32>::new();
+    printf("%zu %d\n", m.len(), m.is_empty());
+    must(m.insert("one", 1));
+    must(m.insert("two", 2));
+    printf("one %d, two %d\n", at(&m, "one"), at(&m, "two"));
+    let before = must(m.insert("one", 11));
+    printf("replaced %d, now %d\n", before.unwrap(), at(&m, "one"));
+    printf("missing %d\n", m.get(&"three") == null && !m.contains(&"three") && m.remove(&"three").is_none());
+    drop(m);
+
+    var n = HashMap<i32, i32>::new();
+    for (var i32 i = 0; i < 1000; i++) { must(n.insert(i, i)); }
+    var sum = 0;
+    n.each(mut |k, v| { sum += *v; });
+    printf("%zu entries, sum %d\n", n.len(), sum);
+    for (var i32 i = 1; i < 1000; i += 2) { assert(n.remove(&i).unwrap() == i); }
+    sum = 0;
+    var wrong = 0;
+    for (var i32 i = 0; i < 1000; i++) {
+        let here = n.contains(&i);
+        if (here != (i % 2 == 0)) wrong++;
+        if (here) sum += at(&n, i);
+    }
+    printf("%zu entries, sum %d, wrong %d\n", n.len(), sum, wrong);
+    must(n.insert(-5, 5));
+    printf("%zu after\n", n.len());
+    drop(n);
+
+    var b = HashMap<Bad, i32>::new();
+    for (var i32 i = 0; i < 20; i++) { must(b.insert(Bad { .n = i }, i)); }
+    for (var i32 i = 0; i < 20; i += 3) { assert(b.remove(&Bad { .n = i }).unwrap() == i); }
+    for (var i32 i = 0; i < 20; i++) { assert(b.contains(&Bad { .n = i }) == (i % 3 != 0)); }
+    drop(b);
+
+    // Counting, with values changed in place.
+    var counts = HashMap<u8, i32>::new();
+    for (let c in "abcacc") {
+        let slot = counts.get_mut(&c);
+        if (slot != null) { *slot += 1; } else { must(counts.insert(c, 1)); }
+    }
+    counts.each_mut(|k, v| { *v *= 1; });
+    printf("a: %d b: %d c: %d\n", at(&counts, 'a'), at(&counts, 'b'), at(&counts, 'c'));
+    drop(counts);
+
+    // Keys and values that own memory are released with the map.
+    var names = HashMap<String, Vec<i32>>::new();
+    must(add(&mut names, "Ada", 1));
+    must(add(&mut names, "Alan", 2));
+    must(add(&mut names, "Ada", 3));
+    let ada = must(String::from("Ada"));
+    printf("names %zu, Ada has %zu letters' worth\n", names.len(), count(names.get(&ada)));
+    drop(names.remove(&ada));
+    drop(ada);
+    names.clear();
+    printf("cleared %zu\n", names.len());
+    drop(names);
+}

@@ -99,12 +99,21 @@ interface Allocator {
 ### 4.3 Stack and Arena Allocators
 
 ```c
-fn arena(size: usize) -> Arena;
-fn arena_alloc<T>(Arena*, usize count) -> @owned T*;
-fn arena_reset(Arena*);
+impl Arena {
+    fn new(usize size) -> Result<Arena, MemError>;
+    unsafe fn from_buf(@mut @borrowed array<u8> buffer) -> Arena;
+    fn alloc<T: Copy>(@borrowed Self* self, usize count, T fill) -> Result<@mut @borrowed array<T>, MemError>;
+    fn used(@borrowed Self* self) -> usize;
+    fn reset(@mut @borrowed Self* self);
+    fn drop(Self self);
+}
 ```
 
-* Lifetime of allocated memory bound to **arena lifetime**
+* Lifetime of allocated memory bound to **arena lifetime**: it is a borrow of the
+  arena, so `reset` and `drop` are errors while any of it is still used
+* Values that own memory cannot be stored in an arena, because nothing would
+  release them
+* Several threads can allocate from the same arena
 * Perfect for temporary allocations in kernel or embedded loops
 
 ---
@@ -124,15 +133,17 @@ struct Vec<T> {
 ```
 
 * Automatically resizes using `alloc`
-* `drop` frees memory when vector goes out of scope
+* `drop` releases the elements and the memory. As for every owned value, the
+  compiler reports a vector that goes out of scope without it
 * `push`, `pop`, `get` enforce lifetime and ownership rules
 
 Example:
 
 ```c
-let mut v = Vec<i32>::new();
-v.push(10);
-v.push(20);
+var v = Vec<i32>::new();
+v.push(10)?;
+v.push(20)?;
+drop(v);
 ```
 
 ---
@@ -141,22 +152,59 @@ v.push(20);
 
 ```c
 struct HashMap<K, V> { ... }
+
+impl<K: Hashable + Comparable, V> HashMap<K, V> {
+    fn new() -> HashMap<K, V>;
+    fn len(@borrowed Self* self) -> usize;
+    fn is_empty(@borrowed Self* self) -> bool;
+    fn insert(@mut @borrowed Self* self, K key, V value) -> Result<Option<V>, MemError>; // the old value
+    fn get(@borrowed Self* self, @borrowed K* key) -> @borrowed V*?;
+    fn get_mut(@mut @borrowed Self* self, @borrowed K* key) -> @mut @borrowed V*?;
+    fn contains(@borrowed Self* self, @borrowed K* key) -> bool;
+    fn remove(@mut @borrowed Self* self, @borrowed K* key) -> Option<V>;
+    fn each(@borrowed Self* self, @mut closure(@borrowed K*, @borrowed V*) -> void f);
+    fn each_mut(@mut @borrowed Self* self, @mut closure(@borrowed K*, @mut @borrowed V*) -> void f);
+    fn clear(@mut @borrowed Self* self);
+    fn drop(Self self);
+}
 ```
 
-* Uses explicit allocator for entries
-* Keys and values are `@owned` unless borrowed
-* Error handling via `Result` for insertions and lookups
+* The map owns its keys and values, and releases them with `clear` and `drop`
+* Insertion reports a lack of memory; a lookup returns null for a missing key
+* The order of the entries is not specified
 
 ---
 
 ### 5.3 Strings
 
 ```c
-struct String {
-    @owned u8* data;
-    usize length;
+struct String { ... }   // a Vec<u8> that is always valid UTF-8
+
+impl String {
+    fn new() -> String;
+    fn from(string text) -> Result<String, MemError>;
+    fn from_utf8(@borrowed array<u8> bytes) -> Result<String, StringError>;
+    fn len(@borrowed Self* self) -> usize;                 // in bytes
+    fn is_empty(@borrowed Self* self) -> bool;
+    fn as_bytes(@borrowed Self* self) -> @borrowed array<u8>;
+    fn append(@mut @borrowed Self* self, string text) -> Result<(), MemError>;
+    fn append_string(@mut @borrowed Self* self, @borrowed String* other) -> Result<(), MemError>;
+    fn push(@mut @borrowed Self* self, u32 character) -> Result<(), MemError>;
+    fn clone(@borrowed Self* self) -> Result<String, MemError>;
+    fn equals(@borrowed Self* self, @borrowed array<u8> other) -> bool;
+    fn starts_with(@borrowed Self* self, @borrowed array<u8> prefix) -> bool;
+    fn ends_with(@borrowed Self* self, @borrowed array<u8> suffix) -> bool;
+    fn find(@borrowed Self* self, @borrowed array<u8> part) -> Option<usize>;
+    fn clear(@mut @borrowed Self* self);
+    fn drop(Self self);
 }
+
+format("%d of %d", 1, 2)      // Result<String, MemError>, with the rules of printf
+fn is_utf8(@borrowed array<u8> bytes) -> bool;
+fn parse_int(@borrowed array<u8> text) -> Result<i64, ParseError>;
 ```
+
+A `string` can be passed where `@borrowed array<u8>` is expected.
 
 * UTF-8 by default
 * Memory managed via allocator
@@ -174,15 +222,23 @@ let s = String::from_utf8(buf)?; // propagates error
 C 2030 standard library provides **ownership-aware file handles**:
 
 ```c
-struct File {
-    @owned i32 fd;
-}
+struct File { ... }   // owns an open file, so it has to be closed
+enum FileMode { Read, Write, Append, ReadWrite }
 
-fn open(@owned string path, mode: FileMode) -> Result<@owned File, IOError>;
-fn read(@borrowed File* f, buf: @owned array<u8>) -> Result<usize, IOError>;
-fn write(@borrowed File* f, buf: @borrowed array<u8>) -> Result<usize, IOError>;
-fn close(@owned File* f);
+impl File {
+    fn open(@borrowed array<u8> path, FileMode mode) -> Result<File, IOError>;
+    unsafe fn from_fd(i32 fd) -> File;
+    fn fd(@borrowed Self* self) -> i32;
+    fn read(@borrowed Self* self, @mut @borrowed array<u8> buf) -> Result<usize, IOError>;
+    fn read_all(@borrowed Self* self) -> Result<Vec<u8>, IOError>;
+    fn write(@borrowed Self* self, @borrowed array<u8> data) -> Result<usize, IOError>;
+    fn write_all(@borrowed Self* self, @borrowed array<u8> data) -> Result<(), IOError>;
+    fn close(Self self);
+}
 ```
+
+* `Write` empties the file first and `Append` adds to its end. All modes except
+  `Read` create a missing file
 
 * Ownership guarantees safe closing
 * Error handling via `Result`
@@ -219,6 +275,9 @@ enum MemError { OutOfMemory, InvalidFree }
 ```
 
 * Error handling integrates with `?` operator (RFC 0007)
+* `Option` has the methods `is_some`, `is_none`, `expect`, `unwrap`, `unwrap_or`,
+  `map` and `ok_or`; `Result` has `is_ok`, `is_err`, `expect`, `unwrap`,
+  `unwrap_or`, `ok`, `map` and `map_err`. They release whatever they discard
 
 ---
 
@@ -253,8 +312,11 @@ fn free(@owned u8* ptr);
 Example:
 
 ```c
-static mut arena_buf: [u8; 4096];
-let a = Arena::from_buf(&arena_buf);
+static u8[4096] arena_buf = [0];
+
+fn setup() {
+    unsafe { let a = Arena::from_buf(&mut arena_buf); }   // nothing else may use arena_buf
+}
 ```
 
 * Deterministic allocation and deallocation

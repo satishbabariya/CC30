@@ -24,7 +24,7 @@ enum class Access { Read, Write, Move, Borrow, BorrowMut, Dead };
 
 class Checker {
 public:
-  Checker(Program &p, FnInst &f) : P(p), tc(p.tc), B(f.body), n_(f.body.locals.size()) {}
+  Checker(Program &p, FnInst &f) : P(p), tc(p.tc), F(f), B(f.body), n_(f.body.locals.size()) {}
 
   void run() {
     carries_.resize(n_);
@@ -478,12 +478,36 @@ private:
         for (size_t n = 0; n < x.args.size(); n++)
           if (x.args[n].k != Operand::Const && tc.runs(x.args[n].ty))
             storeBehind(s, given[n], {}, x.loc, reach(s, given[n]));
+        if (x.callee.k == Callee::Fn && x.callee.decl && lendsSelf(*x.callee.decl))
+          l = given[0];
         access(s, post, x.dest, Access::Write, x.loc, b, i + 1);
-        store(s, x.dest, l, x.loc); // the result may borrow from any argument
+        store(s, x.dest, l, x.loc); // otherwise the result may borrow from any argument
         break;
       }
       }
     }
+    if (B.blocks[b].term.k == Term::Return)
+      checkReturn(s, B.blocks[b].term.loc);
+  }
+
+  // RFC-0020 §5.3: a method that borrows `self` and returns a borrow returns a
+  // part of `self`. Its other arguments are free again after the call.
+  static bool lendsSelf(const Decl &d) {
+    auto borrow = [](const TypeExpr *t) { return t && (t->kind == TypeExpr::Ptr || t->kind == TypeExpr::Slice) && !t->quals.owned && !t->quals.raw; };
+    return !d.params.empty() && d.params[0].name == "self" && borrow(d.params[0].type.get()) && borrow(d.type.get()) &&
+           d.type->quals.borrowed;
+  }
+  void checkReturn(const std::map<int, Loans> &s, Loc l) {
+    auto it = s.find(0);
+    if (!report_ || it == s.end() || !lendsSelf(*F.decl))
+      return;
+    for (int n : it->second)
+      if (Loan &k = loans_[n]; k.param && k.place.local != 1) {
+        P.diag.error(l, "E2007", "this method returns a borrow of '" + rootName(k.place) + "' instead of 'self'")
+            .note(k.loc, "only borrowed during the call")
+            .help("a method that borrows 'self' returns a part of it; use a function outside of 'impl' for other borrows");
+        return;
+      }
   }
 
   int loanAt(int b, size_t i, const Rvalue &r, Loc l) {
@@ -502,6 +526,7 @@ private:
 
   Program &P;
   TypeCtx &tc;
+  FnInst &F;
   Body &B;
   size_t n_;
   std::vector<bool> carries_;

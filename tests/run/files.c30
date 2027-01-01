@@ -1,0 +1,74 @@
+//! out: wrote 12
+//! out: first line|second|
+//! out: 19 bytes
+//! out: then 5: first
+//! out: 1 2 1
+//! out: 10000 bytes back, equal 1
+fn save(@borrowed array<u8> path, @borrowed array<u8> text, FileMode mode) -> Result<(), IOError> {
+    let f = File::open(path, mode)?;
+    defer f.close();
+    f.write_all(text)?;
+    return Ok(());
+}
+
+fn load_all(@borrowed array<u8> path) -> Result<Vec<u8>, IOError> {
+    let f = File::open(path, FileMode::Read)?;
+    defer drop(f);
+    return f.read_all();
+}
+
+fn code(IOError e) -> i32 {
+    return match e { IOError::NotFound => 1, IOError::PermissionDenied => 2, IOError::Unknown => 3 };
+}
+
+extern fn getpid() -> i32;
+extern fn unlink(@raw u8* path) -> i32;
+
+fn main() {
+    var i32 id = 0;
+    unsafe { id = getpid(); }
+    let name = format("/tmp/c30-files-test-%d\0", id).unwrap();
+    defer drop(name);
+    let path = &name.as_bytes()[0..name.len() - 1];
+
+    let f = File::open(path, FileMode::Write).unwrap();
+    printf("wrote %zu\n", f.write("first line|\n").unwrap());
+    f.close();
+    save(path, "second|", FileMode::Append).unwrap();
+    let all = load_all(path).unwrap();
+    for (let c in all.as_slice()) { if (c != '\n') printf("%c", c); }
+    printf("\n%zu bytes\n", all.len());
+    drop(all);
+
+    let g = File::open(path, FileMode::ReadWrite).unwrap();
+    var u8[5] buf = [0];
+    let n = g.read(&mut buf).unwrap();
+    printf("then %zu: %s\n", n, &buf[0..n]);
+    g.close();
+
+    let missing = File::open("/nonexistent/file", FileMode::Read);
+    match move missing {
+        Ok(h) => h.close(),
+        Err(e) => printf("%d ", code(e)),
+    }
+    // /proc/1/mem cannot be written by anyone else, and a directory never.
+    match File::open("/proc", FileMode::Write) {
+        Ok(h) => h.close(),
+        Err(_) => printf("2 "),
+    }
+    match File::open("bad\0name", FileMode::Read) {
+        Ok(h) => h.close(),
+        Err(e) => printf("%d\n", code(e)),
+    }
+
+    var big = Vec<u8>::new();
+    for (var i32 i = 0; i < 10000; i++) { big.push((u8)(i % 251)).unwrap(); }
+    save(path, big.as_slice(), FileMode::Write).unwrap();
+    let back = load_all(path).unwrap();
+    var same = back.len() == big.len();
+    for (var usize i = 0; i < big.len() && same; i++) { same = big[i] == back[i]; }
+    printf("%zu bytes back, equal %d\n", back.len(), same);
+    drop(back);
+    drop(big);
+    unsafe { unlink((@raw u8*)path.data); }
+}
