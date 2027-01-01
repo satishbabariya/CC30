@@ -25,6 +25,7 @@ static const char kUsage[] = R"(usage: c30c <files> [options]         compile an
 A .c file among <files> is compiled by the C compiler ($CC or cc) and linked in.
 
 options:
+  --version
   -o <file>                 output file
   -c                        stop after producing an object file
   --emit=obj|asm|llvm-ir|mir
@@ -135,6 +136,9 @@ int main(int argc, char **argv) {
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (a == "-h" || a == "--help") {
       fputs(kUsage, stdout);
+      return 0;
+    } else if (a == "--version") {
+      puts("c30c " C30_VERSION);
       return 0;
     } else if (a == "-o") out = next();
     else if (a == "-c") objOnly = true;
