@@ -35,6 +35,7 @@ add_executable(c30c
   src/analysis/Ownership.cpp
   src/analysis/Borrow.cpp
   src/codegen/CodeGen.cpp
+  src/codegen/Debug.cpp
   src/driver/main.cpp
   ${PRELUDE_CPP})
 target_include_directories(c30c PRIVATE src)

@@ -30,6 +30,7 @@ options:
   -c                        stop after producing an object file
   --emit=obj|asm|llvm-ir|mir
   -O0 -O1 -O2 -O3 -Os       optimization level (default -O0)
+  -g                        add debug information (-g0: leave it out, the default)
   --release                 same as -O2, and sets IS_RELEASE
   -D NAME=VALUE             set a 'comptime' constant
   --root=<dir>              where imported modules are looked up
@@ -144,6 +145,7 @@ int main(int argc, char **argv) {
     else if (a == "-c") objOnly = true;
     else if (starts("--emit=")) emit = val();
     else if (starts("-O") && a.size() == 3 && strchr("0123s", a[2])) cg.opt = a[2];
+    else if (a == "-g" || a == "-g0") cg.debug = a == "-g";
     else if (a == "--release") release = true;
     else if (starts("-D")) {
       std::string d = a.size() > 2 ? a.substr(2) : next();
@@ -238,6 +240,7 @@ int main(int argc, char **argv) {
     return 0;
   }
   std::string stem = fs::path(files[0]).stem().string();
+  cg.mainFile = files[0];
   cg.testMain = mode == "test";
   cg.wantMain = cg.testMain || prog.mainFn();
   if (mode == "compile" && (emit != "obj" || objOnly)) {
@@ -262,6 +265,8 @@ int main(int argc, char **argv) {
     std::vector<std::string> cmd = {cc && *cc ? cc : "cc", "-o", exe, obj};
     if (!cFiles.empty())
       cmd.push_back(std::string("-O") + cg.opt);
+    if (cg.debug)
+      cmd.push_back("-g");
     for (auto &d : opt.includeDirs)
       cmd.push_back("-I" + d);
     cmd.insert(cmd.end(), cFiles.begin(), cFiles.end());

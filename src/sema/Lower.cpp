@@ -1,6 +1,7 @@
 // Lowering: function setup, scopes, statements and patterns.
 #include "sema/Lower.h"
 #include <algorithm>
+#include <utility>
 
 namespace c30 {
 using namespace mir;
@@ -110,7 +111,10 @@ void Lowerer::assertion(Operand cond, std::string msg, Loc l) {
 }
 
 int Lowerer::rawLocal(Type *t, Loc l, std::string name) {
+  bool named = !name.empty();
   B.locals.push_back({std::move(name), t, l});
+  if (named)
+    B.locals.back().from = l.end, B.locals.back().to = scopeEnd_;
   return B.locals.size() - 1;
 }
 int Lowerer::temp(Type *t, Loc l) {
@@ -320,6 +324,7 @@ Type *Lowerer::typeOf(const TypeExpr &t, PtrDefault def, bool infer) {
 
 void Lowerer::function() {
   push();
+  scopeEnd_ = F.decl->body->loc.end;
   size_t rt = 0;
   for (auto &p : F.decl->params) {
     if (p.isComptime)
@@ -568,6 +573,7 @@ void Lowerer::finalize() {
 
 void Lowerer::block(const Stmt &s) {
   push();
+  uint32_t outer = std::exchange(scopeEnd_, s.loc.end);
   threadScope(s);
   // In a generic function this may be true of one instance only.
   bool warned = !env.types.empty() || !env.consts.empty();
@@ -578,6 +584,7 @@ void Lowerer::block(const Stmt &s) {
     }
     stmt(*x);
   }
+  scopeEnd_ = outer;
   pop();
 }
 
@@ -642,7 +649,9 @@ void Lowerer::stmt(const Stmt &s) {
     testPattern(pat, p, miss);
     auto save = scopes_.back();
     push();
+    uint32_t outer = std::exchange(scopeEnd_, s.s1->loc.end);
     bindPattern(pat, p, move, true);
+    scopeEnd_ = outer;
     if (isLoop)
       loops_.push_back({end, head, depth});
     block(*s.s1);
@@ -669,13 +678,16 @@ void Lowerer::stmt(const Stmt &s) {
     return loop(s.e.get(), nullptr, *s.s1, true);
   case Stmt::DoWhile:
     return loop(s.e.get(), nullptr, *s.s1, false);
-  case Stmt::For:
+  case Stmt::For: {
     push();
+    uint32_t outer = std::exchange(scopeEnd_, s.s1->loc.end);
     if (s.init)
       stmt(*s.init);
+    scopeEnd_ = outer;
     loop(s.e.get(), s.e2.get(), *s.s1, true);
     pop();
     return;
+  }
   case Stmt::ForIn:
     return forIn(s);
   case Stmt::Return:
@@ -824,6 +836,7 @@ void Lowerer::let(const Stmt &s) {
     t = tc.error;
   }
   int id = rawLocal(t, s.nameLoc, s.name);
+  B.locals[id].from = s.loc.end; // its initializer cannot use it
   B.locals[id].isLet = isLet;
   Rvalue r;
   r.a = v.op;
@@ -921,6 +934,7 @@ void Lowerer::forIn(const Stmt &s) {
   PlaceV item{base.with(Proj::Index, idx), elem, Mutability::Shared, "", s.loc};
   Val v = tc.isCopy(elem) ? use(item, s.loc) : refTo(item, false, s.loc);
   int var = declareLocal(s.name, v.ty, s.mut == Stmt::LetM, s.nameLoc);
+  B.locals[var].to = s.s1->loc.end;
   Rvalue vr;
   vr.a = v.op;
   vr.ty = v.ty;
@@ -1611,7 +1625,9 @@ Lowerer::Val Lowerer::matchExpr(const Expr &e, Type *want, bool asStmt) {
       pop();
     }
     push();
+    uint32_t outer = std::exchange(scopeEnd_, arm.body ? arm.body->loc.end : arm.expr->loc.end);
     bindPattern(pat, p, move, true);
+    scopeEnd_ = outer;
     if (arm.body) {
       stmt(*arm.body);
       if (reachable() && !asStmt && !(rt && tc.shallow(rt)->k == TK::Void)) {

@@ -162,6 +162,17 @@ to the language, so the RFC in question should be amended once it is confirmed.
   (RFC-0020 §5.4), so the key given to `get` is free again after the call.
 - Methods of library types that are not exported cannot be called.
 
+## Debug information (RFC-0021 §6.2)
+
+- `-g` adds DWARF, at every optimization level. Without it there is none, and
+  `-g` also applies to `.c` files compiled along.
+- There is no DWARF language code for CC30, so programs are marked as C and
+  values are shown with C syntax. Types and functions keep their CC30 names, such
+  as `i32`, `Pair<i8, bool>` and `Node::sum`.
+- A tagged union appears as its `tag` and a `payload` with one part per variant.
+  `string` and `array<T>` appear as `data` and `length`.
+- Library functions carry no debug information, so `step` goes over them.
+
 ## Protocols called through pointers (RFC-0015 §5.5)
 
 - A pointer to a `@dynamic` protocol holds the address of a value and the
@@ -191,7 +202,7 @@ name for library parts.
 - the `Allocator` protocol, so containers always use the system heap, and
   containers with a fixed capacity (RFC-0009)
 - `c30.toml`, incremental builds, `fmt`, `doc`, cross compilation, sanitizers
-  (RFC-0021), DWARF debug information (RFC-0013)
+  (RFC-0021)
 
 ## Error codes
 

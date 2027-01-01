@@ -240,6 +240,7 @@ private:
   std::vector<Scope> scopes_;
   std::vector<Loop> loops_;
   std::map<int, int> flags_; // variable -> "not moved yet" flag, for deferred cleanup
+  uint32_t scopeEnd_ = 0; // where variables declared now stop being visible
   int unsafe_ = 0;
   const Expr *letInit_ = nullptr; // initializer of the 'let' being lowered
   bool inDefer_ = false, comptime_ = false;

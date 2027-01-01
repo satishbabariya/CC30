@@ -11,11 +11,15 @@ tests/run   programs that must compile and behave as described. A directory is
                                   the program
               //! mode: test      use `c30c test` instead of `c30c run`
             Every program runs at -O0 and at -O2.
+tests/debug programs for a debugger. gdb stops at each call of `stop` and runs:
+              //! gdb: <command>  the next command
+              //! out: <text>     must appear in the output of the last command
+            Skipped if there is no gdb, except under CI.
 tests/fail  programs that must be rejected. `//~ E0401` on a line expects that
             error there, `//~^ E0401` on the line above. Several may share a
             line. Anything reported but not expected fails the test.
 """
-import os, re, signal, subprocess, sys
+import os, re, shutil, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -66,6 +70,33 @@ def run_test(c30c, path):
     return None
 
 
+def debug_test(c30c, path):
+    if not shutil.which("gdb") and not os.environ.get("CI"):
+        return None
+    steps = []
+    for k, v in re.findall(r"^//! (gdb|out): (.*)$", open(path).read(), re.M):
+        if k == "gdb":
+            steps.append((v, []))
+        else:
+            steps[-1][1].append(v)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = os.path.join(tmp, "prog")
+        for opt in ("-O2", "-O0"): # gdb looks at the last one
+            p = run([c30c, "-g", opt, path, "-o", exe])
+            if p.returncode:
+                return f"{opt}: exit status {p.returncode}\n{p.stderr}"
+        cmd = ["gdb", "-nx", "-q", "-batch", "-ex", "set pagination off", "-ex", "set width 0", "-ex", "break stop", "-ex", "run"]
+        for n, (c, _) in enumerate(steps):
+            cmd += ["-ex", f"echo @{n}\\n", "-ex", c]
+        p = run(cmd + [exe])
+    parts = re.split(r"^@\d+\n", p.stdout, flags=re.M)[1:]
+    for (c, want), got in zip(steps, parts):
+        for w in want:
+            if w not in got:
+                return f"gdb: '{c}' does not print '{w}' but\n{got}"
+    return None if len(parts) == len(steps) else f"gdb stopped early\n{p.stdout}{p.stderr}"
+
+
 def fail_test(c30c, path):
     main = os.path.join(path, "main.c30") if os.path.isdir(path) else path
     want = []
@@ -97,7 +128,7 @@ def main():
         raise SystemExit(__doc__)
     c30c, filters = os.path.abspath(sys.argv[1]), sys.argv[2:]
     jobs = []
-    for kind, fn in (("run", run_test), ("fail", fail_test)):
+    for kind, fn in (("run", run_test), ("debug", debug_test), ("fail", fail_test)):
         for name in sorted(os.listdir(os.path.join(HERE, kind))):
             label = f"{kind}/{name}"
             if not filters or any(f in label for f in filters):
