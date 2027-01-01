@@ -121,9 +121,9 @@ static const char kHostArch[] = "riscv64";
 static const char kHostArch[] = "x86_64";
 #endif
 #if defined(__APPLE__)
-static const char kHostOS[] = "macos";
+static const char kHostOS[] = "macos", kShared[] = ".dylib";
 #else
-static const char kHostOS[] = "linux";
+static const char kHostOS[] = "linux", kShared[] = ".so";
 #endif
 
 // What --target=<arch>-<os>[-<abi>] stands for.
@@ -133,6 +133,9 @@ struct Target {
   std::string gcc() const { return arch + "-linux-" + abi + (arch == "arm" ? "eabihf" : "") + "-gcc"; }
 };
 
+// Programs run on macOS 11 and later, the first version for both processors.
+static std::string macTriple(const std::string &arch) { return (arch == "aarch64" ? "arm64" : arch) + "-apple-macosx11.0.0"; }
+
 static bool parseTarget(const std::string &s, Target &t) {
   size_t a = s.find('-'), b = a == std::string::npos ? a : s.find('-', a + 1);
   if (a == std::string::npos)
@@ -141,6 +144,9 @@ static bool parseTarget(const std::string &s, Target &t) {
   t.os = s.substr(a + 1, b == std::string::npos ? b : b - a - 1);
   t.abi = b == std::string::npos ? "" : s.substr(b + 1);
   bool arm = t.arch == "arm"; // 32 bits, ARMv7
+  // Only Macs have what programs for macOS are linked with.
+  if (t.os == "macos" && t.os == kHostOS && t.abi.empty() && (t.arch == "x86_64" || t.arch == "aarch64"))
+    return t.triple = macTriple(t.arch), true;
   if ((t.arch != "x86_64" && t.arch != "aarch64" && t.arch != "riscv64" && !arm) || (t.os != "linux" && t.os != "freebsd" && t.os != "none"))
     return false;
   if (t.os == "none")
@@ -242,7 +248,7 @@ int main(int argc, char **argv) {
     else if (starts("--comptime-recursion-limit=")) opt.recursionLimit = strtoul(val().c_str(), nullptr, 10);
     else if (starts("--comptime-iteration-limit=")) opt.iterationLimit = strtoull(val().c_str(), nullptr, 10);
     else if (a[0] == '-') return usage("unknown option '" + a + "'");
-    else if (fs::path(a).extension() == ".o" || fs::path(a).extension() == ".c30o" || fs::path(a).extension() == ".a" || fs::path(a).extension() == ".so")
+    else if (fs::path(a).extension() == ".o" || fs::path(a).extension() == ".c30o" || fs::path(a).extension() == ".a" || fs::path(a).extension() == ".so" || fs::path(a).extension() == ".dylib")
       inputs.push_back(a); // archives resolve in the order given
     else if (fs::path(a).extension() == ".c") cFiles.push_back(a);
     else files.push_back(a);
@@ -313,7 +319,7 @@ int main(int argc, char **argv) {
       std::error_code ec;
       if (!makefile)
         fs::create_directories(dir, ec);
-      target = dir + "/" + (project.isLibrary ? "lib" + m.name + (shared ? ".so" : ".a") : m.name);
+      target = dir + "/" + (project.isLibrary ? "lib" + m.name + (!shared ? ".a" : targetName.empty() ? kShared : targetName.find("-macos") != std::string::npos ? ".dylib" : ".so") : m.name);
       if (shared && !project.isLibrary)
         return usage("--shared is for libraries, and a project with src/main.c30 is a program");
       // An optimized build is one piece, so that functions of other modules
@@ -331,7 +337,7 @@ int main(int argc, char **argv) {
   if (!targetName.empty() && !parseTarget(targetName, to))
     return usage("cannot compile for '" + targetName + "'; targets are x86_64, aarch64, riscv64 or arm, '-', linux, freebsd or none, and for linux maybe '-gnu' or '-musl'");
   bool foreign = to.arch != kHostArch || to.os != kHostOS; // cannot run here without help
-  cg.triple = to.triple;
+  cg.triple = to.os == "macos" ? macTriple(to.arch) : to.triple;
   std::vector<std::string> ccFlags;
   if (!sysroot.empty())
     ccFlags.push_back("--sysroot=" + sysroot);
@@ -341,7 +347,9 @@ int main(int argc, char **argv) {
   const char *env = getenv("CC");
   std::vector<std::string> cc = {env && *env ? env : "cc"};
   if (!to.triple.empty() && !(env && *env)) {
-    if (to.os == "linux" && inPath(to.gcc()))
+    if (to.os == "macos")
+      cc = {"cc", "--target=" + to.triple};
+    else if (to.os == "linux" && inPath(to.gcc()))
       cc = {to.gcc()};
     else
       cc = {inPath("clang-18") ? "clang-18" : "clang", "--target=" + to.triple, "-fuse-ld=lld"};
@@ -593,8 +601,13 @@ int main(int argc, char **argv) {
     cmd.insert(cmd.end(), cFiles.begin(), cFiles.end());
     cmd.insert(cmd.end(), linkEnd.begin(), linkEnd.end());
     rc = spawn(cmd);
-    if (rc)
+    if (rc == 127 && cc[0] == "cc" && !inPath("cc"))
+      fprintf(stderr, "note: c30c links programs with a C compiler; %s\n",
+              to.os == "macos" ? "'xcode-select --install' installs Apple's" : "install gcc or clang with your system's package manager, or name one in $CC");
+    else if (rc)
       fprintf(stderr, "error: linking failed\n");
+    if (!rc && cg.debug && to.os == "macos") // or it stays in the object files
+      rc = spawn({"dsymutil", exe});
     runner.push_back(target.empty() ? exe : "./" + exe);
     if (!rc && mode == "run")
       rc = spawn(runner);

@@ -31,25 +31,28 @@ machines, formats code and writes its documentation.
 [docs/decisions.md](docs/decisions.md) lists what is missing, and what the
 compiler does where the RFCs disagree.
 
-## Build and use
+## Install
 
-On Ubuntu 24.04:
+On Linux (x86-64 or 64-bit ARM) and macOS 15 or later:
 
 ```sh
-sudo apt-get install llvm-18-dev clang-18 cmake ninja-build g++ python3
-# optional, for more tests: gdb gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu gcc-arm-linux-gnueabihf qemu-user
-cmake -S . -B build -G Ninja && cmake --build build
-ctest --test-dir build --output-on-failure
+curl -fsSL https://raw.githubusercontent.com/satishbabariya/CC30/rfc/install.sh | sh
+```
 
-build/c30c run hello.c30                 # compile and run
-build/c30c hello.c30 -o hello --release  # optimized executable
-build/c30c check hello.c30               # report errors only
-build/c30c test tests.c30                # run @test functions
-build/c30c main.c30 driver.c -I include   # with C code
-build/c30c header stdio.h                 # what `import legacy "stdio.h"` offers
-build/c30c fmt hello.c30                 # standard layout
-build/c30c doc hello.c30                 # documentation from /// comments
-build/c30c --help
+It also needs a C compiler, and clang to import C headers.
+[docs/getting-started.md](docs/getting-started.md) has the details and a first
+program and project.
+
+```sh
+c30c run hello.c30                 # compile and run
+c30c hello.c30 -o hello --release  # optimized executable
+c30c check hello.c30               # report errors only
+c30c test tests.c30                # run @test functions
+c30c main.c30 driver.c -I include  # with C code
+c30c header stdio.h                # what `import legacy "stdio.h"` offers
+c30c fmt hello.c30                 # standard layout
+c30c doc hello.c30                 # documentation from /// comments
+c30c --help
 ```
 
 Larger programs are projects: a directory with a `project.c30.toml` and modules in
@@ -72,6 +75,22 @@ shapes = { path = "../shapes" }
 prints a Makefile that builds the project. `project.c30.lock` records the commits of
 dependencies from Git, and `c30c update` looks for newer ones.
 
+## Build it yourself
+
+On Ubuntu 24.04:
+
+```sh
+sudo apt-get install llvm-18-dev clang-18 cmake ninja-build g++ python3
+# optional, for more tests: gdb gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu gcc-arm-linux-gnueabihf qemu-user
+cmake -S . -B build -G Ninja && cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+On macOS, `brew install llvm@18 cmake ninja` and add
+`-DCMAKE_PREFIX_PATH="$(brew --prefix llvm@18)"` to the first `cmake`.
+`-DC30_STATIC=ON` makes a `c30c` that also runs on other machines, which is how
+[the downloads](.github/workflows/downloads.yml) are built.
+
 ## License
 
 [Apache License 2.0 with LLVM Exceptions](LICENSE)
@@ -93,6 +112,7 @@ lib/           the prelude, embedded in the compiler
 tests/run      programs with expected output; tests/fail: programs with expected errors;
                tests/project: projects and what c30c prints for them;
                tests/fmt: programs before and after c30c fmt
+install.sh     installs a release; scripts/ has what makes and tests the downloads
 examples/      programs that use SQLite, zlib and sockets through their C headers
 ```
 

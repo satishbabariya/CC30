@@ -39,6 +39,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import callbacks, calls
 
+# What may not be missing when GitHub runs the tests.
+ALL = os.environ.get("CI") and sys.platform == "linux"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -98,7 +100,7 @@ def tools(arch):
 
 
 def can_run(arch):
-    return os.environ.get("CI") or (shutil.which(f"qemu-{arch}") and shutil.which(f"{tools(arch)}-gcc"))
+    return ALL or (shutil.which(f"qemu-{arch}") and shutil.which(f"{tools(arch)}-gcc"))
 
 
 def target(arch):
@@ -126,7 +128,7 @@ def calls_test(c30c, seed, arch, programs=calls):
 
 
 def debug_test(c30c, path):
-    if not shutil.which("gdb") and not os.environ.get("CI"):
+    if not shutil.which("gdb") and not ALL:
         return None
     steps = []
     for k, v in re.findall(r"^//! (gdb|out): (.*)$", open(path).read(), re.M):

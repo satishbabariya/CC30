@@ -1,0 +1,107 @@
+# Builds c30c as a program that needs nothing else, tests it, and attaches it to
+# a release when that is published.
+name: Downloads
+on:
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLVM 18 (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y llvm-18-dev clang-18 ninja-build libzstd-dev zlib1g-dev libncurses-dev gdb gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu gcc-arm-linux-gnueabihf qemu-user
+      - name: Install LLVM 18 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm@18 ninja zstd gnu-sed
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix llvm@18):$(brew --prefix zstd)" >> "$GITHUB_ENV"
+          echo "$(brew --prefix gnu-sed)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Build
+        run: cmake -S . -B build -G Ninja -DC30_STATIC=ON && cmake --build build
+      - name: Package
+        run: scripts/package.sh build/c30c out
+      - name: Test what is in the package
+        run: |
+          mkdir package && tar -xzf out/*.tar.gz -C package --strip-components=1
+          python3 tests/run_tests.py package/c30c
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}
+          path: out/*.tar.gz
+
+  sums:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - run: cd out && sha256sum *.tar.gz | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: downloads
+          path: out
+
+  install: # as somebody would who has nothing yet
+    needs: sums
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, image: "debian:12", setup: apt-get update && apt-get install -y curl gcc libc6-dev clang }
+          - { os: ubuntu-24.04, image: "fedora:latest", setup: dnf install -y gcc clang }
+          - { os: ubuntu-24.04, image: "alpine:latest", setup: apk add gcc musl-dev clang }
+          - { os: ubuntu-24.04-arm, image: "ubuntu:22.04", setup: apt-get update && apt-get install -y curl gcc clang }
+          - { os: macos-15 }
+          - { os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: downloads
+          path: out
+      - name: Install and use
+        env:
+          IMAGE: ${{ matrix.image }}
+          SETUP: ${{ matrix.setup }}
+        run: |
+          python3 -m http.server 8000 --bind 127.0.0.1 --directory out &
+          sleep 2
+          if [ -n "$IMAGE" ]; then
+            docker run --rm --network host -v "$PWD:/src:ro" "$IMAGE" sh -c "($SETUP) >/dev/null && sh /src/scripts/try_install.sh"
+          else
+            sh scripts/try_install.sh
+          fi
+
+  attach:
+    if: github.event_name == 'release'
+    needs: install
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: downloads
+          path: out
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          tar -xzf out/c30c-linux-x86_64.tar.gz
+          test "$(c30c-linux-x86_64/c30c --version)" = "c30c ${TAG#v}"
+          gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"
