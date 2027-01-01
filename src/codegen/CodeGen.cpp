@@ -110,7 +110,7 @@ private:
   // an ordinary SSA value.
   bool isMem(Type *t) {
     t = tc.strip(t);
-    return t->k == TK::Struct || t->k == TK::Union || t->k == TK::RawUnion || t->k == TK::Array;
+    return t->k == TK::Struct || t->k == TK::Union || t->k == TK::RawUnion || t->k == TK::Array || t->k == TK::Closure;
   }
   bool isVoid(Type *t) { return tc.strip(t)->k == TK::Void; }
   LT bytes(uint64_t n) { return llvm::ArrayType::get(ir.getInt8Ty(), n); }
@@ -176,7 +176,7 @@ private:
     case TK::Array: return llvm::ArrayType::get(type(t->elem), t->count);
     case TK::Enum: return type(tc.complete(t)->base);
     case TK::Struct: return structInfo(t).ty;
-    case TK::Union: case TK::RawUnion: return bytes(tc.layout(t).size);
+    case TK::Union: case TK::RawUnion: case TK::Closure: return bytes(tc.layout(t).size);
     default: return llvm::StructType::get(C); // void as a value
     }
   }
@@ -643,7 +643,7 @@ private:
       check(ok, "invalid value for enum " + tc.str(t), l);
       return ir.CreateIntCast(v, to, f->isSigned);
     }
-    case CastK::Numeric:
+    case CastK::Numeric: case CastK::Closure:
       break;
     }
     if (f->k == TK::Enum)
@@ -658,6 +658,8 @@ private:
       return f->isSigned ? ir.CreateSIToFP(v, to) : ir.CreateUIToFP(v, to);
     return ir.CreateIntCast(v, to, f->isSigned);
   }
+
+  LV part(LV p, uint64_t offset) { return ir.CreateConstInBoundsGEP1_64(ir.getInt8Ty(), p, offset); }
 
   void aggregate(Addr d, const Rvalue &r) {
     Type *t = tc.strip(r.ty);
@@ -694,6 +696,18 @@ private:
       ir.SetInsertPoint(done);
       return;
     }
+    if (t->k == TK::Closure) { // { code, release, captures }
+      ir.CreateAlignedStore(function(r.fn), d.p, d.a);
+      LV rel = r.fn->release ? (LV)function(r.fn->release) : llvm::ConstantPointerNull::get(ptr_);
+      ir.CreateAlignedStore(rel, part(d.p, 8), d.a);
+      LV env = part(d.p, kCaptureOffset);
+      StructInfo &si = structInfo(r.fn->captures);
+      for (size_t i = 0; i < r.ops.size(); i++) {
+        Type *ft = r.fn->captures->fields[i].type;
+        store({ir.CreateStructGEP(si.ty, env, si.index[i]), ft, std::min(d.a, align(ft))}, r.ops[i]);
+      }
+      return;
+    }
     if (t->k == TK::Union) {
       ir.CreateAlignedStore(ir.getInt32(r.variant), d.p, d.a);
       StructInfo si = payloadInfo(tc.complete(t), r.variant);
@@ -726,6 +740,10 @@ private:
     }
     if (r.k == Rvalue::Agg)
       return aggregate(addr(s.dest), r);
+    if (r.k == Rvalue::Cast && r.cast == CastK::Closure)
+      return store(addr(s.dest), r.a);
+    if (r.k == Rvalue::Ref && r.lend)
+      return copy(addr(s.dest), addr(r.place));
     LV v = nullptr;
     switch (r.k) {
     case Rvalue::Bin: v = binary(r, s.loc); break;
@@ -858,6 +876,16 @@ private:
     }
     if (c.k == Callee::StaticAssert)
       return;
+    if (c.k == Callee::Release) {
+      LV p = memory(c.ptr).p, rel = ir.CreateAlignedLoad(ptr_, part(p, 8), Align(8));
+      auto *yes = llvm::BasicBlock::Create(C, "", fn_), *done = llvm::BasicBlock::Create(C, "", fn_);
+      ir.CreateCondBr(ir.CreateIsNotNull(rel), yes, done);
+      ir.SetInsertPoint(yes);
+      ir.CreateCall(llvm::FunctionType::get(ir.getVoidTy(), {ptr_}, false), rel, {part(p, kCaptureOffset)});
+      ir.CreateBr(done);
+      ir.SetInsertPoint(done);
+      return;
+    }
     Type *ret = B->locals[s.dest.local].ty;
     std::vector<Type *> params;
     if (c.k == Callee::Fn)
@@ -888,6 +916,20 @@ private:
       // By this declaration's own type: two modules may declare one C function differently.
       ci = ir.CreateCall(fnType(params, ret, c.inst->decl->variadic), function(c.inst), args);
       extend(ci, params, ret);
+    } else if (c.k == Callee::Closure) {
+      Type *ct = tc.strip(c.ptr.ty);
+      LV p;
+      if (ct->k == TK::Ptr) {
+        p = value(c.ptr);
+        ct = tc.strip(ct->elem);
+      } else {
+        p = memory(c.ptr).p;
+      }
+      std::vector<Type *> ps = ct->args;
+      ps.push_back(tc.ptr(tc.voidT, Own::Raw, false, true));
+      args.push_back(part(p, kCaptureOffset));
+      ci = ir.CreateCall(fnType(ps, ct->elem, false), ir.CreateAlignedLoad(ptr_, p, Align(8)), args);
+      extend(ci, ct->args, ret);
     } else {
       Type *ft = tc.strip(c.ptr.ty);
       ci = ir.CreateCall(fnType(ft->args, ft->elem, false), value(c.ptr), args);

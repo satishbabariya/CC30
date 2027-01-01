@@ -74,6 +74,14 @@ to the language, so the RFC in question should be amended once it is confirmed.
 - `Numeric` and `Copy` are built-in protocols.
 - `init` blocks run in dependency order before `main`. Calling a foreign
   function and touching a mutable `static` both need `unsafe`.
+- Closures store up to 48 bytes of captures inside themselves, because the RFCs
+  rule out hidden allocations but also want to return and store closures. What
+  they may do with the captures is part of the type: `closure`, `@mut closure`,
+  `@owned closure` (release with `drop`) and `@move closure` (runs once, holds
+  no borrows, as `spawn` needs). RFC-0017 has been amended with the rules.
+- A closure without captures is a function pointer.
+- The `Callable` protocol of RFC-0017 §10 was dropped: closure types already
+  hide what was captured.
 - CC30 functions pass structs by address. Passing one by value to or from C is
   rejected for `extern` functions, but C code calling an exported function has
   to know about it.
@@ -83,7 +91,6 @@ to the language, so the RFC in question should be amended once it is confirmed.
 Using any of these reports `E0100` with the RFC that defines it, or an unknown
 name for library parts.
 
-- closures (RFC-0017)
 - threads, atomics, channels, `thread_local` (RFC-0008)
 - `@dynamic` protocols (RFC-0015 §5.5)
 - legacy C mode, `import legacy`, opaque structs, conditional imports, `.c30i`
@@ -96,5 +103,5 @@ name for library parts.
 
 `E01xx` syntax, `E02xx` tokens, `E03xx` types and names, `E04xx` ownership,
 `E05xx` protocols, `E06xx` modules, `E07xx` functions and `Result`, `E08xx`
-unsafe, `E16xx` compile-time code, `E18xx` patterns, `E20xx` borrows. Warnings
+unsafe, `E16xx` compile-time code, `E17xx` closures, `E18xx` patterns, `E20xx` borrows. Warnings
 start with `W`.

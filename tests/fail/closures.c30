@@ -1,0 +1,204 @@
+// What closures may not do (RFC-0017).
+struct Big { i64[9] data; }
+struct Node { @owned Node*? next; }
+struct Button { @owned closure() -> void on_click; }
+struct Handler { closure(i32) -> i32 run; }
+
+fn get() -> @owned i32* {
+    return match alloc<i32>(1) { Ok(p) => p, Err(_) => panic("memory") };
+}
+fn use_i32(i32 x) {}
+fn spawn_like(@move closure() -> void f) { f(); }
+fn twice(@mut closure() -> void f) { f(); f(); }
+fn pure(closure() -> i32 f) -> i32 { return f(); }
+
+fn escapes_return() -> closure() -> i32 {
+    var i32 x = 42;
+    return || x; //~ E1702
+}
+fn escapes_scope() {
+    var closure() -> i32 c = || 0;
+    {
+        let i32 y = 1;
+        c = || y; //~ E1702
+    }
+    use_i32(c());
+}
+fn not_a_fn() {
+    var i32 offset = 10;
+    let fn(i32) -> i32 f = |i32 x| x + offset; //~ E0304
+}
+fn must_move() {
+    let p = get();
+    defer free(p);
+    spawn_like(|| use_i32(*p)); //~ E1703
+}
+fn must_own(@borrowed i32* p) {
+    spawn_like(move || use_i32(*p)); //~ E1703
+}
+fn moved() {
+    let p = get();
+    let c = move || { free(p); };
+    use_i32(*p); //~ E0419
+    c();
+}
+fn once() {
+    let p = get();
+    let c = move || { free(p); };
+    c();
+    c(); //~ E0419
+}
+fn never_called() {
+    let p = get();
+    let c = move || { free(p); }; //~ E0422
+}
+fn never_released() {
+    let p = get();
+    let c = move || { *p = 1; }; //~ E0422
+    c();
+}
+fn forgets() {
+    let p = get();
+    spawn_like(move || { *p = 1; }); //~ E0422
+}
+fn read_only() {
+    var i32 n = 0;
+    let c = || { n += 1; }; //~ E2004
+}
+fn let_stays() {
+    let i32 n = 0;
+    let c = mut || { n += 1; }; //~ E0401
+}
+fn copies_stay() {
+    var i32 n = 0;
+    let c = copy || { n += 1; }; //~ E0401
+}
+fn exclusive() {
+    var i32 n = 0;
+    let c = mut || { n += 1; };
+    use_i32(n); //~ E2005
+    c();
+}
+fn two_writers() {
+    var i32 n = 0;
+    let a = mut || { n += 1; };
+    let b = mut || { n += 2; }; //~ E2001
+    a();
+    b();
+}
+fn changed_while_borrowed() {
+    var i32 n = 0;
+    let c = || n;
+    n = 1; //~ E2002
+    use_i32(c());
+}
+fn no_copy() {
+    let p = get();
+    defer free(p);
+    let c = copy || *p; //~ E1705
+}
+fn listed() {
+    let i32 a = 1;
+    let i32 b = 2;
+    let c = [borrow a] || a + b; //~ E1706
+    let e = [borrow nope] || 1; //~ E0319
+    let f = [borrow a, move a] || a; //~ E1706
+}
+fn kinds() {
+    var i32 n = 0;
+    let m = mut || { n += 1; return n; };
+    pure(m); //~ E0304
+}
+fn shared_call(@borrowed Button* b) {
+    b->on_click(); //~ E2004
+}
+fn shared_ok(@borrowed Handler* h) -> i32 { return h->run(1); }
+fn too_big() {
+    let b = Big { .data = [0] };
+    let c = copy || b.data[0]; //~ E1704
+}
+fn unknown_release() {
+    let n = Node { .next = null };
+    let c = move || n.next == null; //~ E1707
+}
+fn arity() {
+    let closure(i32) -> i32 c = || 1; //~ E0343
+    let d = |i32 a| a;
+    d(); //~ E0343
+}
+fn no_value() {
+    let closure() -> i32 c = || { }; //~ E0708
+}
+fn keeps_argument() {
+    let i32 first = 0;
+    var @borrowed i32* kept = &first;
+    let keep = mut |@borrowed i32* p| { kept = p; }; //~ E0406
+    {
+        let i32 x = 1;
+        keep(&x);
+    }
+    use_i32(*kept);
+}
+fn aliases() {
+    var i32 n = 0;
+    let c = mut || { return &mut n; };
+    let a = c();
+    let b = c(); //~ E2001
+    *a = 1;
+    *b = 2;
+}
+fn stored_alias() {
+    var i32 n = 0;
+    var i32 m = 0;
+    var @mut @borrowed i32* slot = &mut m;
+    let c = mut || { slot = &mut n; };
+    c();
+    n = 5; //~ E2002
+    *slot = 1;
+}
+fn own_captures_stay() {
+    let i32 m = 0;
+    var @borrowed i32* slot = &m;
+    let i32 n = 1;
+    let c = [mut slot, copy n] || { slot = &n; }; //~ E0406
+    c();
+    use_i32(*slot);
+}
+fn bad_kind(@borrowed closure() -> void f) {} //~ E0411
+fn bad_drop() {
+    let c = || 1;
+    let i32 n = 1;
+    let g = copy || n;
+    drop(g); //~ E0415
+}
+fn lent_twice(@mut closure() -> void f) {
+    let g = f;
+    f(); //~ E2001
+    g();
+}
+fn lent_ok(@mut closure() -> void f) {
+    twice(f);
+    twice(f);
+}
+
+// A borrow of something that holds borrows keeps those in use too.
+struct It { @borrowed i32* p; }
+impl It { fn get(@borrowed Self* self) -> @borrowed i32* { return self->p; } }
+fn through() {
+    var i32 x = 1;
+    let it = It { .p = &x };
+    let r = it.get();
+    x = 2; //~ E2002
+    use_i32(*r);
+}
+struct Link { @mut @borrowed It* slot; @borrowed i32* value; }
+fn store(@mut @borrowed Link* l) { l->slot->p = l->value; }
+fn linked() {
+    var i32 x = 1;
+    var i32 y = 2;
+    var s = It { .p = &y };
+    var l = Link { .slot = &mut s, .value = &x };
+    store(&mut l);
+    x = 5; //~ E2002
+    use_i32(*s.p);
+}

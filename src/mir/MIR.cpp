@@ -65,7 +65,17 @@ std::string placeName(TypeCtx &tc, const Body &b, const Place &p) {
   std::string s = b.locals[p.local].name;
   if (s.empty())
     s = "value";
-  for (size_t i = 0; i < p.proj.size(); i++) {
+  size_t from = 0;
+  if (p.local == b.captures) { // show a captured variable by its own name
+    size_t f = 0;
+    while (f < p.proj.size() && p.proj[f].k != Proj::Field)
+      f++;
+    if (f < p.proj.size() && p.proj[f].i < (int)b.capturedByRef.size()) {
+      s = placeType(tc, b, p, f)->fields[p.proj[f].i].name;
+      from = f + 1 + b.capturedByRef[p.proj[f].i];
+    }
+  }
+  for (size_t i = from; i < p.proj.size(); i++) {
     auto &x = p.proj[i];
     bool more = i + 1 < p.proj.size();
     if (x.k == Proj::Field) {
@@ -150,6 +160,8 @@ std::string dump(TypeCtx &tc, const FnInst &f) {
         s += d.place(x.dest) + " = ";
         s += x.callee.k == Callee::Fn ? (x.callee.inst ? x.callee.inst->name : x.callee.decl->name)
              : x.callee.k == Callee::Pointer ? "(" + d.op(x.callee.ptr) + ")"
+             : x.callee.k == Callee::Closure ? "closure (" + d.op(x.callee.ptr) + ")"
+             : x.callee.k == Callee::Release ? "release (" + d.op(x.callee.ptr) + ")"
              : x.callee.k == Callee::Printf ? "printf" : x.callee.k == Callee::Panic ? "panic" : "static_assert";
         s += "(";
         for (auto &a : x.args)

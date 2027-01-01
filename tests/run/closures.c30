@@ -1,0 +1,189 @@
+// Closures (RFC-0017).
+//! out: 42 14 5
+//! out: 10 20
+//! out: count 2
+//! out: copied 10
+//! out: move 7
+//! out: add5 15
+//! out: clicks 1 2 3
+//! out: dropped tracker 9
+//! out: evens 2 4 6
+//! out: sum 21
+//! out: map 2 4 6 8 10 12
+//! out: nested 111
+//! out: fn 9 16
+//! out: twice 5
+//! out: handler 1 0
+//! out: lent 3
+//! out: text [a=1] [b=2]
+//! out: big 300 7
+//! out: comptime 30
+//! out: unused ok
+//! out: dropped tracker 1
+//! out: last 103
+
+type Callback = closure(i32) -> bool;
+
+struct Tracker { i32 id; @owned i32* mem; }
+impl Tracker {
+    fn drop(Self self) {
+        printf("dropped tracker %d\n", self.id);
+        free(self.mem);
+    }
+}
+fn tracker(i32 id) -> Tracker {
+    return Tracker { .id = id, .mem = match alloc<i32>(1) { Ok(p) => p, Err(_) => panic("memory") } };
+}
+
+fn make_adder(i32 n) -> closure(i32) -> i32 {
+    return move |i32 x| x + n;
+}
+
+fn counter() -> @owned closure() -> i32 {
+    guard let Ok(count) = alloc<i32>(1) else { panic("memory"); }
+    return move || {
+        *count += 1;
+        return *count;
+    };
+}
+
+struct Button { @owned closure() -> i32 on_click; i32 id; }
+impl Button {
+    fn click(@mut @borrowed Self* self) -> i32 { return self->on_click(); }
+}
+
+fn each(@borrowed array<i32> xs, @mut closure(i32) -> void f) {
+    for (var usize i = 0; i < xs.length; i++) { f(xs[i]); }
+}
+fn filter_print(@borrowed array<i32> xs, closure(@borrowed i32*) -> bool keep) {
+    for (var usize i = 0; i < xs.length; i++) {
+        if (keep(&xs[i])) { printf(" %d", xs[i]); }
+    }
+}
+fn map<T, U>(@borrowed array<T> xs, closure(T) -> U f, @mut @borrowed Vec<U>* out) {
+    for (var usize i = 0; i < xs.length; i++) {
+        match out->push(f(xs[i])) { Ok(_) => {}, Err(_) => panic("memory") }
+    }
+}
+fn apply<F>(F f, i32 x) -> i32 { return f(x); }
+fn square(i32 x) -> i32 { return x * x; }
+fn call_fn(fn(i32) -> i32 f, i32 x) -> i32 { return f(x); }
+fn twice(@mut closure() -> void f) { f(); f(); }
+fn finish(@move closure() -> i32 f) -> i32 { return f(); }
+
+struct Big { i64[32] data; }
+
+comptime fn sum_to(i32 n) -> i32 {
+    var i32 total = 0;
+    var add = mut |i32 x| { total += x; };
+    let scale = move |i32 x| x * n;
+    for (var i32 i = 1; i <= 3; i++) { add(scale(i)); }
+    return total;
+}
+
+fn main() {
+    // forms
+    let answer = || 42;
+    let dbl = |i32 x| x * 2;
+    let add = |i32 x, i32 y| { return x + y; };
+    printf("%d %d %d\n", answer(), dbl(7), add(2, 3));
+
+    // borrowing sees later changes
+    var i32 x = 10;
+    let show = || { printf("%d", x); };
+    show(); printf(" ");
+    x = 20;
+    let show2 = || { printf("%d\n", x); };
+    show2();
+
+    var i32 count = 0;
+    let bump = mut || { count += 1; };
+    bump();
+    bump();
+    printf("count %d\n", count);
+
+    x = 10;
+    let old = copy || x;
+    x = 20;
+    printf("copied %d\n", old());
+
+    guard let Ok(buf) = alloc<i32>(1) else { panic("memory"); }
+    *buf = 7;
+    let c = move || {
+        printf("move %d\n", *buf);
+        free(buf);
+    };
+    c();
+
+    let add5 = make_adder(5);
+    printf("add5 %d\n", add5(10));
+
+    var b = Button { .on_click = counter(), .id = 1 };
+    printf("clicks %d %d", b.click(), b.on_click());
+    printf(" %d\n", b.on_click());
+    drop(b.on_click);
+
+    let t = tracker(9);
+    let owner = move || t.id;
+    assert(owner() == 9);
+    drop(owner);
+
+    let nums = [1, 2, 3, 4, 5, 6];
+    printf("evens");
+    filter_print(&nums, |n| *n % 2 == 0);
+    printf("\n");
+    var i32 sum = 0;
+    each(&nums, mut |n| sum += n);
+    printf("sum %d\n", sum);
+
+    var doubled: Vec<i64> = Vec::new();
+    defer drop(doubled);
+    map(&nums, |n| (i64)n * 2, &mut doubled);
+    printf("map");
+    for (var usize i = 0; i < doubled.len(); i++) { printf(" %d", doubled[i]); }
+    printf("\n");
+
+    let i32 one = 1;
+    let outer = |i32 a| {
+        let ten = 10;
+        let inner = |i32 b| a + b + ten + one;
+        return inner(100 - one + 1);
+    };
+    printf("nested %d\n", outer(0));
+
+    let closure(i32) -> i32 wide = square;
+    printf("fn %d %d\n", call_fn(|v| v * v, 3), wide(4));
+
+    var i32 n = 1;
+    twice(mut || n += 2);
+    printf("twice %d\n", n);
+
+    let Callback big = |v| v > n;
+    printf("handler %d %d\n", (i32)big(6), (i32)big(5));
+
+    var own = counter();
+    defer drop(own);
+    twice(mut || { own(); });
+    printf("lent %d\n", own());
+
+    let string a = "a";
+    let text = |string k, i32 v| printf("[%s=%d]", k, v);
+    printf("text ");
+    text(a, 1); printf(" "); text("b", 2); printf("\n");
+
+    var big2 = Big { .data = [0] };
+    big2.data[3] = 300;
+    let get = |usize i| big2.data[i];
+    printf("big %d %d\n", get(3), apply(|v| v + 1, 6));
+
+    printf("comptime %d\n", sum_to(5));
+
+    let never = || panic("not called");
+    printf("unused ok\n");
+
+    let t2 = tracker(1);
+    printf("last %d\n", finish([move t2, copy n] || {
+        defer drop(t2);
+        return 102 + t2.id;
+    }));
+}

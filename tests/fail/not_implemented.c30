@@ -1,7 +1,4 @@
 // Parts of the RFCs that are still missing say so instead of misbehaving.
-fn closures() {
-    let f = |i32 x| x + 1; //~ E0100
-}
 
 @dynamic //~ E0100
 protocol Draw { fn draw(@borrowed Self* self); }

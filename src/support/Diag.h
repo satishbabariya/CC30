@@ -57,6 +57,7 @@ public:
   std::string str(Loc l) const;
 
   DiagRecord &error(Loc l, std::string code, std::string msg);
+  DiagRecord &last() { return *pending_.back(); }
   DiagRecord &warn(Loc l, std::string code, std::string msg);
   // Prints everything reported since the last flush, dropping duplicates
   // (each instance of a generic function repeats the errors in its body).

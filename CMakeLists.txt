@@ -27,6 +27,7 @@ add_executable(c30c
   src/sema/Program.cpp
   src/sema/Lower.cpp
   src/sema/LowerExpr.cpp
+  src/sema/LowerClosure.cpp
   src/sema/PatternCheck.cpp
   src/sema/Interp.cpp
   src/mir/MIR.cpp

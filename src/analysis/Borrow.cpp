@@ -15,6 +15,8 @@ struct Loan {
   Place place;
   bool mut = false;
   bool param = false; // stands for whatever a borrowed parameter points to
+  bool capture = false; // made by a closure that borrows a variable
+  bool lend = false;    // a copy of a closure, which the original need not outlive
   Loc loc;
 };
 
@@ -94,8 +96,7 @@ private:
       op(o);
     for (auto &o : i.args)
       op(o);
-    if (i.k == Inst::Call)
-      op(i.callee.ptr);
+    op(i.callee.ptr);
     if (i.k == Inst::Assign && (i.rv.k == Rvalue::Ref || i.rv.k == Rvalue::RefRange || i.rv.k == Rvalue::Discr))
       f(i.rv.place.local);
     if ((i.k == Inst::Assign || i.k == Inst::Call) && !i.dest.proj.empty())
@@ -168,6 +169,12 @@ private:
 
   void store(std::map<int, Loans> &s, const Place &d, const Loans &l, Loc loc) {
     int v = d.local;
+    for (int id : l) // `x = f(&x)`, where the result still points into x
+      if (report_ && !unsafe_ && d.proj.empty() && carries_[v] && conflicts(loans_[id], d, Access::Write)) {
+        P.diag.error(loc, "E2002", "cannot store a borrow of '" + rootName(d) + "' in '" + placeName(tc, B, d) + "' itself")
+            .note(loans_[id].loc, "borrowed here");
+        break;
+      }
     if (d.proj.empty()) {
       if (carries_[v])
         s[v] = l;
@@ -183,6 +190,32 @@ private:
   // Something carrying `l` was written into memory reached through `via`.
   // `own` are loans that may have been written there too, but only where the
   // types allow it: a call can store an argument behind itself.
+  // Adds the loans held by variables that `l` leads to.
+  Loans reach(std::map<int, Loans> &s, Loans l) {
+    std::vector<int> work(l.begin(), l.end());
+    while (!work.empty()) {
+      Loan &t = loans_[work.back()];
+      work.pop_back();
+      if (t.param || !carries_[t.place.local] || !tc.hasBorrow(placeType(tc, B, t.place)))
+        continue;
+      auto at = s.find(t.place.local);
+      if (at == s.end())
+        continue;
+      for (int y : at->second)
+        if (l.insert(y).second)
+          work.push_back(y);
+    }
+    return l;
+  }
+  // Does y point to memory that belongs to this closure itself?
+  bool ownCapture(const Loan &y) {
+    if (y.param || y.place.local != B.captures)
+      return false;
+    for (size_t i = 1; i < y.place.proj.size(); i++) // the first step leads to the captures
+      if (y.place.proj[i].k == Proj::Deref && tc.strip(placeType(tc, B, y.place, i))->own != Own::Owned)
+        return false;
+    return true;
+  }
   void storeBehind(std::map<int, Loans> &s, const Loans &via, const Loans &l, Loc loc, const Loans &own = {}) {
     auto stored = [&](Type *into) {
       Loans r = l;
@@ -213,8 +246,14 @@ private:
       Loan &t = loans_[x];
       if (!t.param || !tc.stores(B.locals[t.place.local].ty))
         continue;
+      bool captures = t.place.local == B.captures;
       for (int y : stored(B.locals[t.place.local].ty))
-        if (!loans_[y].param && !route(loans_[y].place).foreign && report_ && !unsafe_)
+        if (captures && report_ && !unsafe_ && (ownCapture(loans_[y]) || (loans_[y].param && loans_[y].place.local != B.captures)))
+          P.diag.error(loc, "E0406", loans_[y].param ? "what '" + rootName(loans_[y].place) + "' refers to may not outlive this call of the closure"
+                                                     : "'" + placeName(tc, B, loans_[y].place) + "' belongs to the closure and cannot be borrowed for longer")
+              .note(loans_[y].loc, loans_[y].param ? "passed in here" : "borrowed here")
+              .note("a closure may only keep borrows that it captured");
+        else if (!loans_[y].param && !route(loans_[y].place).foreign && report_ && !unsafe_)
           P.diag.error(loc, "E0406", "borrow of '" + rootName(loans_[y].place) + "' escapes through a parameter")
               .note(loans_[y].loc, "borrowed here")
               .note("the caller could use it after this function returns");
@@ -232,7 +271,7 @@ private:
     if (!l.mut && (a == Access::Read || a == Access::Borrow))
       return false;
     if (a == Access::Dead)
-      return !route(l.place).foreign;
+      return !l.lend && !route(l.place).foreign;
     if (a == Access::Write && l.place.proj.size() > p.proj.size()) {
       // Pointing a borrowed pointer elsewhere does not touch its old target.
       bool same = std::equal(p.proj.begin(), p.proj.end(), l.place.proj.begin());
@@ -249,10 +288,11 @@ private:
       return;
     if (a != Access::Dead && route(p).shared && a != Access::Write)
       return; // reading through a shared pointer never conflicts
-    for (auto &[v, ls] : s) {
+    for (auto &[v, held] : s) {
       if (!live[v])
         continue;
-      for (int id : ls) {
+      // A borrow of something that holds borrows keeps those in use as well.
+      for (int id : reach(s, held)) {
         Loan &k = loans_[id];
         if (!conflicts(k, p, a))
           continue;
@@ -277,6 +317,12 @@ private:
           e = &P.diag.error(l, "E2006", "cannot move or free '" + n + "' while it is borrowed");
           break;
         default:
+          if (k.capture) {
+            e = &P.diag.error(k.loc, "E1702", "closure borrows '" + root + "' which does not live long enough");
+            e->note(l, "'" + root + "' goes out of scope here while the closure can still run")
+                .help("write 'move' before the parameters to give the closure its own copy or ownership");
+            break;
+          }
           e = &P.diag.error(k.loc, "E0406", (B.locals[p.local].name.empty() ? root : "'" + root + "'") + " does not live long enough");
           e->note(l, B.locals[p.local].name.empty() ? "it is destroyed here" : "'" + root + "' goes out of scope here while still borrowed");
         }
@@ -358,7 +404,7 @@ private:
           operand(r.b);
           access(s, pre, r.place, r.mut ? Access::BorrowMut : Access::Borrow, x.loc, b, i);
           Route via = route(r.place);
-          if (via.foreign)
+          if (via.foreign || r.lend)
             l = s[r.place.local];
           if (!via.shared && !unsafe_)
             l.insert(loanAt(b, i, r, x.loc));
@@ -375,8 +421,15 @@ private:
             auto h = held(s, o);
             l.insert(h.begin(), h.end());
           }
-          if (r.ty && !tc.hasBorrow(r.ty))
+          if (r.ty && !tc.hasBorrow(r.ty)) {
+            if (tc.strip(r.ty)->k == TK::Closure && !l.empty() && report_ && !unsafe_) {
+              Loan &k = loans_[*l.begin()];
+              P.diag.error(x.loc, "E1703", "a '@move closure' cannot hold borrows, but this one borrows from '" + rootName(k.place) + "'")
+                  .note(k.loc, k.param ? "borrowed by the caller" : "borrowed here")
+                  .help("capture with 'move' instead, and only values that are not borrows themselves");
+            }
             l.clear();
+          }
         }
         access(s, post, x.dest, Access::Write, x.loc, b, i + 1);
         store(s, x.dest, l, x.loc);
@@ -389,6 +442,12 @@ private:
           auto h = held(s, o);
           l.insert(h.begin(), h.end());
         }
+        Loans code; // what the closure being called has captured
+        if (x.callee.k == Callee::Closure || x.callee.k == Callee::Release) {
+          operand(x.callee.ptr);
+          code = held(s, x.callee.ptr);
+          l.insert(code.begin(), code.end());
+        }
         // A callee may store what it was given behind any mutable borrow
         // whose target can hold borrows.
         std::vector<Loans> given;
@@ -398,12 +457,18 @@ private:
           auto &o = x.args[n];
           if (o.k == Operand::Const || !tc.stores(o.ty))
             continue;
-          Loans others;
+          Loans others = code;
           for (size_t m = 0; m < given.size(); m++)
             if (m != n)
               others.insert(given[m].begin(), given[m].end());
-          storeBehind(s, s[o.place.local], others, x.loc, given[n]);
+          storeBehind(s, s[o.place.local], others, x.loc, reach(s, given[n]));
         }
+        // A closure that runs can store one thing it captured in another.
+        if (x.callee.k == Callee::Closure && tc.runs(x.callee.ptr.ty))
+          storeBehind(s, code, {}, x.loc, reach(s, code));
+        for (size_t n = 0; n < x.args.size(); n++)
+          if (x.args[n].k != Operand::Const && tc.runs(x.args[n].ty))
+            storeBehind(s, given[n], {}, x.loc, reach(s, given[n]));
         access(s, post, x.dest, Access::Write, x.loc, b, i + 1);
         store(s, x.dest, l, x.loc); // the result may borrow from any argument
         break;
@@ -418,6 +483,8 @@ private:
       Loan k;
       k.place = r.place;
       k.mut = r.mut;
+      k.capture = r.capture;
+      k.lend = r.lend;
       k.loc = l;
       loans_.push_back(k);
     }

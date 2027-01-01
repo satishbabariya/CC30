@@ -1,0 +1,10 @@
+//! out: 1 1
+fn main() {
+    let i32 a = 1;
+    var v = Vec<@borrowed i32*>::new();
+    for (var i32 i = 0; i < 3; i++) {
+        match v.push(&a) { Ok(_) => {}, Err(_) => {} }
+    }
+    printf("%d %d\n", *v[0], *v[2]);
+    drop(v);
+}

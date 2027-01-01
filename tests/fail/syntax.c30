@@ -16,7 +16,7 @@ fn c() {
 }
 
 fn d() {
-    let f = |i32 x| x + 1; //~ E0100
+    let f = |i32 x x + 1; //~ E0101
 }
 
 fn e() {
