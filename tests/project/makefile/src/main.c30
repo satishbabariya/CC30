@@ -1,0 +1,10 @@
+import num.add;
+import legacy "mul.h";
+
+comptime string PRICE = "";
+
+fn main() {
+    unsafe {
+        printf("%d %d %d %s\n", add::add(1, 2), mul(3, 4), FACTOR, PRICE);
+    }
+}

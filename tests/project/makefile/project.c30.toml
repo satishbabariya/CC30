@@ -1,0 +1,9 @@
+[project]
+name = "sums"
+
+[build]
+c-sources = ["c code/mul.c"]
+include-dirs = ["c code"]
+
+[comptime]
+PRICE = "it's 5 $ # net"

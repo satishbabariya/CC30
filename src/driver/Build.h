@@ -36,4 +36,17 @@ int spawn(const std::vector<std::string> &args);
 bool buildModules(Program &p, const std::string &cache, const std::vector<std::string> &flags, unsigned limit,
                   std::vector<std::string> &objects);
 
+// What a Makefile for a project consists of.
+struct MakeRules {
+  std::string output, cache;            // the program or library; where object files go
+  std::vector<std::string> cc;          // the C compiler
+  std::vector<std::string> modules;     // what compiles modules, without "c30c"
+  std::vector<std::string> cFlags;      // what compiles C files
+  std::vector<std::string> cFiles;
+  std::vector<std::string> linkBefore, linkAfter; // around the object files; both empty: 'ar' makes a library
+  std::vector<std::string> wholeFiles;  // if not empty, all modules are compiled at once from these
+};
+// Prints it. False, with an error, if make cannot express it.
+bool printMakefile(Program &p, const MakeRules &r);
+
 } // namespace c30

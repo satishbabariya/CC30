@@ -109,6 +109,7 @@ Module *Program::loadHeader(Module *from, const ImportDecl &i) {
   m->name = i.name;
   m->isLegacy = true;
   m->missing = std::move(h.skipped);
+  m->headerFiles = std::move(h.files);
   m->state = 2;
   order_.push_back(m.get());
   modules_.push_back(std::move(m));

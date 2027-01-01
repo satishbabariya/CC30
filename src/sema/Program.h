@@ -20,6 +20,7 @@ struct Module {
   bool isLegacy = false; // a C header
   bool isInterface = false; // from a .c30i file: compiled separately
   std::string interface;    // text for its own .c30i file, if wanted
+  std::vector<std::string> headerFiles; // of a C header: the files it was read from
   std::map<std::string, std::string> missing; // names of the header that CC30 cannot use, and why
   std::map<std::string, Decl *> symbols;
   std::vector<Module *> imports;
