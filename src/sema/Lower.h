@@ -164,6 +164,7 @@ private:
   Val expr(const Expr &e, Type *want = nullptr);
   Val expr1(const Expr &e, Type *want);
   Val exprTo(const Expr &e, Type *to, const char *what);
+  bool unnamedMember(const PlaceV &in, const std::string &name, PlaceV &out, Loc l);
   PlaceV place(const Expr &e, bool forWrite = false);
   PlaceV deref(PlaceV base, Loc l);
   PlaceV indexPlace(const Expr &e, bool forWrite);

@@ -1,6 +1,7 @@
 #include "sema/Program.h"
 #include "analysis/Analysis.h"
 #include <cerrno>
+#include "legacy/Header.h"
 #include "syntax/Parser.h"
 #include <algorithm>
 #include <filesystem>
@@ -68,14 +69,92 @@ bool Program::load(const std::vector<std::string> &files, const std::string &roo
     visit(m, stack);
   if (diag.errors())
     return false;
+  collectHeaders();
   for (auto *m : order_)
-    collect(m, m->ast.decls);
+    if (!m->isLegacy)
+      collect(m, m->ast.decls);
   resultDecl_ = prelude_->symbols.at("Result");
   tc.atomicDecl = prelude_->symbols.at("atomic");
   tc.mutexDecl = prelude_->symbols.at("Mutex");
   for (auto *m : order_)
     resolveComptimeIfs(m, m->ast.decls);
   return true;
+}
+
+Module *Program::loadHeader(Module *from, const ImportDecl &i) {
+  std::vector<std::string> dirs = {fs::path(from->path).parent_path().string()};
+  if (dirs[0].empty())
+    dirs[0] = ".";
+  std::error_code ec;
+  std::string key = fs::exists(fs::path(dirs[0]) / i.header, ec) ? (fs::path(dirs[0]) / i.header).lexically_normal().string() : i.header;
+  auto [it, fresh] = headers_.insert({key, nullptr});
+  if (!fresh && it->second)
+    return it->second;
+  dirs.insert(dirs.end(), opts.includeDirs.begin(), opts.includeDirs.end());
+  Header h = readHeader(i.header, dirs);
+  if (!h.error.empty()) {
+    diag.error(i.loc, "E0611", "cannot import the C header '" + i.header + "'").note(h.error);
+    return nullptr;
+  }
+  auto m = std::make_unique<Module>();
+  m->path = "<" + i.header + ">";
+  m->ast = parseModule(diag, diag.addFile(m->path, h.source), false, true);
+  m->name = i.name;
+  m->isLegacy = true;
+  m->missing = std::move(h.skipped);
+  m->state = 2;
+  order_.push_back(m.get());
+  modules_.push_back(std::move(m));
+  return it->second = modules_.back().get();
+}
+
+// Headers include each other, so the same declaration can be found in several
+// of them. It has to be one type or function for all.
+void Program::collectHeaders() {
+  std::map<std::string, Decl *> same;     // by text
+  std::map<std::string, Decl *> complete; // structs by name; null if they differ
+  auto isStruct = [](Decl &d) { return d.kind == Decl::Struct || d.kind == Decl::RawUnion; };
+  for (bool opaque : {false, true})
+    for (auto *m : order_)
+      for (auto &d : m->ast.decls) {
+        if (!m->isLegacy || d->opaque != opaque)
+          continue;
+        owner_[d.get()] = m;
+        Decl *use = d.get();
+        if (auto c = complete.find(d->name); opaque && c != complete.end() && c->second) {
+          use = c->second;
+        } else {
+          use = same.insert({diag.file(d->loc.file).text.substr(d->loc.begin, d->loc.end - d->loc.begin), use}).first->second;
+          if (!opaque && isStruct(*d))
+            if (auto [it, fresh] = complete.insert({d->name, use}); !fresh && it->second != use)
+              it->second = nullptr;
+        }
+        m->symbols.insert({d->name, use});
+      }
+}
+
+void Program::explainMissing(DiagRecord &r, Module *from, const std::string &name) {
+  auto look = [&](Module *m) {
+    auto it = m->missing.find(name);
+    if (it != m->missing.end())
+      r.note("'" + name + "' in " + m->path + " cannot be used: " + it->second);
+    return it != m->missing.end();
+  };
+  if (look(from))
+    return;
+  for (auto *m : from->imports)
+    if (look(m))
+      return;
+}
+
+bool Program::checkComplete(Type *t, Loc l) {
+  t = tc.strip(t);
+  while (t->k == TK::Array)
+    t = tc.strip(t->elem);
+  if (!t->isNominal() || !t->decl->opaque)
+    return true;
+  diag.error(l, "E0357", "the contents of " + tc.str(t) + " are not known here, so it can only be used through a pointer");
+  return false;
 }
 
 // Depth-first over imports, producing a topological order.
@@ -86,8 +165,14 @@ bool Program::visit(Module *m, std::vector<Module *> &stack) {
   stack.push_back(m);
   for (auto &i : m->ast.imports) {
     Module *dep = nullptr;
+    if (!i.header.empty()) {
+      dep = loadHeader(m, i);
+      if (dep && std::find(m->imports.begin(), m->imports.end(), dep) == m->imports.end())
+        m->imports.push_back(dep);
+      continue;
+    }
     for (auto &o : modules_)
-      if (o->name == i.name && !o->isPrelude)
+      if (o->name == i.name && !o->isPrelude && !o->isLegacy)
         dep = o.get();
     if (!dep) {
       std::string rel = i.name;
@@ -180,25 +265,34 @@ Decl *Program::lookup(Module *from, const std::string &name, Module *&owner, Loc
     return it->second;
   }
   Decl *found = nullptr;
-  for (auto *m : from->imports) {
-    auto j = m->symbols.find(name);
-    if (j == m->symbols.end() || !j->second->exported)
-      continue;
-    if (found) {
-      diag.error(loc, "E0609", "'" + name + "' is exported by both '" + owner->name + "' and '" + m->name + "'")
-          .help("write '" + owner->name.substr(owner->name.rfind('.') + 1) + "::" + name + "' to choose one");
-      return found;
+  auto imports = [&](bool legacy) {
+    Module *in = nullptr;
+    for (auto *m : from->imports) {
+      auto j = m->symbols.find(name);
+      if (m->isLegacy != legacy || j == m->symbols.end() || !j->second->exported || j->second == found)
+        continue;
+      if (found) {
+        diag.error(loc, "E0609", "'" + name + "' is exported by both '" + in->name + "' and '" + m->name + "'")
+            .help("write '" + in->name.substr(in->name.rfind('.') + 1) + "::" + name + "' to choose one");
+        return true;
+      }
+      found = j->second;
+      owner = owner_.at(found);
+      in = m;
     }
-    found = j->second;
-    owner = m;
-  }
-  if (found)
+    return found != nullptr;
+  };
+  if (imports(false))
     return found;
   auto p = prelude_->symbols.find(name);
   if (p != prelude_->symbols.end() && (from == prelude_ || p->second->exported)) {
     owner = prelude_;
     return p->second;
   }
+  // C headers declare so much that everything else comes first.
+  static const std::set<std::string> kVariants = {"Ok", "Err", "Some", "None"};
+  if (!kVariants.count(name) && imports(true))
+    return found;
   for (auto *m : from->imports)
     if (m->symbols.count(name)) { // private: lookupIn explains
       owner = m;
@@ -269,7 +363,9 @@ Type *Program::resolveType(const TypeExpr &t, const TypeScope &s) {
     const Quals &q = t.quals;
     Own o = Own::Raw;
     bool mut = q.mut;
-    if (q.owned)
+    if (s.mod->isLegacy)
+      o = Own::Raw;
+    else if (q.owned)
       o = Own::Owned;
     else if (q.borrowed)
       o = Own::Borrowed;
@@ -370,12 +466,14 @@ Type *Program::resolveType(const TypeExpr &t, const TypeScope &s) {
       m = findImport(s.mod, segs, used);
       if (m && used == segs.size() - 1)
         d = lookupIn(m, s.mod, t.path.back(), t.loc);
+      if (d)
+        m = owner_.at(d);
     }
     std::string full;
     for (auto &p : t.path)
       full += (full.empty() ? "" : "::") + p;
     if (!d) {
-      diag.error(t.loc, "E0312", "unknown type '" + full + "'");
+      explainMissing(diag.error(t.loc, "E0312", "unknown type '" + full + "'"), m ? m : s.mod, t.path.back());
       return tc.error;
     }
     if (d->kind != Decl::Struct && d->kind != Decl::Union && d->kind != Decl::RawUnion && d->kind != Decl::Enum &&
@@ -469,13 +567,16 @@ void Program::completeType(Type *t) {
     for (auto &f : d->fields) {
       VariantT v{f.name, {}, (__int128)t->variants.size()};
       for (auto &p : f.payload)
-        v.payload.push_back(resolveType(*p, s));
+        if (v.payload.push_back(resolveType(*p, s)); !checkComplete(v.payload.back(), p->loc))
+          v.payload.back() = tc.error;
       t->variants.push_back(std::move(v));
     }
     break;
   default:
     for (auto &f : d->fields) {
       Type *ft = resolveType(*f.type, s);
+      if (!checkComplete(ft, f.type->loc))
+        ft = tc.error;
       if (t->k == TK::RawUnion && ft->k != TK::Error && tc.needsFree(ft))
         diag.error(f.loc, "E0412", "raw union fields cannot be @owned")
             .help("use a tagged union, so that the compiler knows which field is live");
@@ -969,6 +1070,8 @@ void Program::checkImpl(Module *m, Decl *d) {
 }
 
 void Program::checkDecl(Module *m, Decl *d) {
+  if (m->isLegacy) // looked at when used
+    return;
   static const std::set<std::string> known = {"packed", "aligned",   "deprecated", "test",   "wrap",
                                               "saturate", "link_name", "dynamic",    "inline", "noinline"};
   for (auto &a : d->attrs)
@@ -1001,6 +1104,13 @@ void Program::checkDecl(Module *m, Decl *d) {
   case Decl::Static: {
     Type *t = resolveType(*d->type, {m, nullptr, PtrDefault::Required, false});
     Value v;
+    if (d->isExtern) {
+      if (d->value)
+        diag.error(d->nameLoc, "E0704", "extern variables cannot have a value");
+      else if (checkComplete(t, d->type->loc) && t->k != TK::Error && tc.needsFree(t))
+        diag.error(d->nameLoc, "E0704", "extern variables cannot own anything").help("use an @raw pointer");
+      break;
+    }
     if (d->threadLocal && !d->value && tc.zeroable(t))
       consts_[d] = {Value(), t}; // all zero
     else if (t->k != TK::Error && !d->value)

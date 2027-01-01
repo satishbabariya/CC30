@@ -22,6 +22,7 @@ struct Token {
 };
 
 // Tokenizes a whole file. Reports errors through `diag`.
-std::vector<Token> lex(Diag &diag, uint32_t file);
+std::vector<Token> lex(Diag &diag, uint32_t file, bool legacy = false);
+bool isKeyword(const std::string &s);
 
 } // namespace c30

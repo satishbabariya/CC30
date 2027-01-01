@@ -324,8 +324,51 @@ import legacy "linux/list.h";
 
 Rules:
 
-* Legacy imports are isolated
+* Legacy imports are isolated: macros defined by one header or file do not
+  affect another, and only the file with the import sees its names
 * Symbols must be explicitly re-exported to escape
+
+The header becomes a module. Its name is the path without the extension, with
+dots for slashes, so `list::list_sort` and `linux::list::list_sort` both name a
+function of `linux/list.h`. Names that are not qualified are looked up in the
+file, its other imports and the prelude first. The quotes work as in C: the
+directory of the importing file is searched, then the `-I` directories, then the
+system.
+
+| C | In the module |
+| --- | --- |
+| integers | the type of the same size: `int` is `i32`, `char` is `u8`, `long` is `isize`, `size_t` is `usize`, `int64_t` is `i64` |
+| `T*`, `const T*`, `void*` | `@raw T*`, `@raw void*` |
+| function pointers | `fn(...)` for parameters, `@raw void*` elsewhere, because they may be null |
+| `struct`, `union` | a struct or raw union with the same layout |
+| `typedef` of a struct | a type alias; other typedefs are replaced by what they stand for |
+| members without a name | fields `anon0`, `anon1`, ...; their own fields can be used directly |
+| `enum` | `i32`, and a constant for each enumerator, since C allows other values |
+| `int m[2][3]` | `i32[3][2]`: the innermost dimension comes first |
+| macros for numbers and strings | constants |
+| functions, `extern` variables | `extern fn`, `extern static`, both `unsafe` to use |
+
+A struct whose layout CC30 cannot describe (incomplete, packed, over-aligned,
+with bit-fields or a flexible array) is opaque: it can only be used through a
+pointer. Other macros, inline functions, and functions that take or return
+structs by value or use types such as `long double` are left out, and using one
+explains why.
+
+A name that is a keyword in CC30 gets a trailing underscore, such as `type_`. A
+struct that shares its name with a function is called `struct_<name>`, such as
+`struct_stat`.
+
+Two headers that contain the same declaration, usually because both include a
+third, share one type.
+
+### Mixing C and CC30 Files
+
+C source files can be given to the compiler together with CC30 files. They are
+compiled as C, with all of C's rules, and linked in:
+
+```
+c30c main.c30 driver.c -I include -o driver
+```
 
 ---
 

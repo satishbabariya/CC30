@@ -1,0 +1,64 @@
+//! flags: $DIR/shapes.c -I $DIR
+//! out: 16 15 4886718345 shapes 1.5 -9223372036854775808
+//! out: 0 5 6 -1 0
+//! out: made 1: box 3x-4, id 1, corner 7, grid 9
+//! out: layout ok
+//! out: 42 11 12
+//! out: visited 2, sum 3
+//! out: 123456
+//! out: by C, 1
+//! out: 1 32
+//! out: opened
+//! out: done
+import legacy "shapes.h";
+import legacy "stdio.h";
+import legacy "stdlib.h";
+import other;
+
+fn add_id(@raw shape* s, @raw void* arg) -> i32 {
+    unsafe {
+        *(@raw i32*)arg += s->anon0.id;
+    }
+    return 1;
+}
+
+fn main() {
+    printf("%d %d %ld %s %.1f %ld\n", MAX_SHAPES, SHAPES_MASK, SHAPES_BIG, SHAPES_NAME, SHAPES_SCALE, SHAPES_LOWEST);
+    printf("%d %d %d %d %d\n", CIRCLE, BOX, LINE, RED, GREEN);
+
+    unsafe {
+        let s = (@raw shape*)calloc(1, sizeof(shape));
+        shape_add(s, "box", 3, -4);
+        printf("made %d: %s %dx%d, id %d, corner %d, grid %d\n", shapes_made, s->name, (i32)s->size.box.w,
+               (i32)s->size.box.h, s->id, s->corners[1].x, s->grid[1][2]);
+        if (shape_bytes() == sizeof(shape) && s->type_ == BOX) {
+            printf("layout ok\n");
+        }
+
+        var struct_total t = struct_total { .sum = 21 };
+        let c = counter_new(10);
+        printf("%d %d %d\n", total((@raw struct_total*)&t), counter_step(c), counter_step(c));
+        counter_free(c);
+
+        let second = (@raw shape*)calloc(1, sizeof(shape));
+        shape_add(second, "other", 1, 1);
+        s->next = second;
+        var sum = 0;
+        let n = visit_all(s, add_id, (@raw void*)&mut sum);
+        printf("visited %d, sum %d\n", n, sum);
+
+        var i32[3][2] grid = [[1, 2, 3], [4, 5, 6]];
+        printf("%d\n", grid_sum((@raw i32[3]*)&mut grid[0]));
+        printf("by %s, %d\n", shapes_author, shapes_match(BOX, 5));
+        printf("%d %d\n", other::first_id(s), other::largest());
+
+        let @raw FILE* f = fopen("/dev/null", "r");
+        if (f != null) {
+            printf("opened\n");
+            fclose(f);
+        }
+        stdlib::free((@raw void*)s);
+        stdlib::free((@raw void*)second);
+        fprintf(stdout, "%s\n", "done");
+    }
+}

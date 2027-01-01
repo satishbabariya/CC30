@@ -7,7 +7,8 @@ tests/run   programs that must compile and behave as described. A directory is
                                   the path of the program
               //! exit: <code>    expected exit status (default 0; `trap` = abort)
               //! err: <text>     must appear on stderr
-              //! flags: <args>   extra compiler arguments
+              //! flags: <args>   extra compiler arguments; $DIR is the directory of
+                                  the program
               //! mode: test      use `c30c test` instead of `c30c run`
             Every program runs at -O0 and at -O2.
 tests/fail  programs that must be rejected. `//~ E0401` on a line expects that
@@ -27,7 +28,7 @@ def directives(path):
         if k in ("out", "err"):
             d[k].append(v)
         elif k == "flags":
-            d[k] += v.split()
+            d[k] += v.replace("$DIR", os.path.dirname(path)).split()
         elif k in d:
             d[k] = v
         else:

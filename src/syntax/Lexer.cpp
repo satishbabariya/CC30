@@ -40,7 +40,7 @@ int hexVal(char c) {
 
 class Lexer {
 public:
-  Lexer(Diag &d, uint32_t f) : d_(d), f_(f), s_(d.file(f).text) {}
+  Lexer(Diag &d, uint32_t f, bool legacy) : d_(d), f_(f), s_(d.file(f).text), legacy_(legacy) {}
 
   std::vector<Token> run() {
     checkUtf8();
@@ -50,6 +50,13 @@ public:
         break;
       next();
     }
+    // C libraries declare such names, so files that import headers can use them.
+    for (size_t i = 0; i + 2 < out_.size(); i++)
+      legacy_ |= out_[i].is("import") && out_[i + 1].isIdent("legacy") && out_[i + 2].kind == Tok::Str;
+    for (auto &[l, name] : reserved_)
+      if (!legacy_)
+        d_.error(l, "E0204", "identifier '" + name + "' is reserved")
+            .help("identifiers may not start with '__' or '_' and an uppercase letter");
     Token e;
     e.loc = at(s_.size(), s_.size());
     out_.push_back(e);
@@ -138,8 +145,7 @@ private:
       t.text = s_.substr(b, p_ - b);
       t.kind = kKeywords.count(t.text) ? Tok::Keyword : Tok::Ident;
       if (t.text.size() > 1 && t.text[0] == '_' && (t.text[1] == '_' || (t.text[1] >= 'A' && t.text[1] <= 'Z')))
-        d_.error(at(b, p_), "E0204", "identifier '" + t.text + "' is reserved")
-            .help("identifiers may not start with '__' or '_' and an uppercase letter");
+        reserved_.push_back({at(b, p_), t.text});
     } else if (isDigit(c)) {
       number(t);
     } else if (c == '"') {
@@ -320,10 +326,14 @@ private:
   const std::string &s_;
   size_t p_ = 0;
   std::vector<Token> out_;
+  bool legacy_; // declared in a C header, or next to imports of one
+  std::vector<std::pair<Loc, std::string>> reserved_;
 };
 
 } // namespace
 
-std::vector<Token> lex(Diag &diag, uint32_t file) { return Lexer(diag, file).run(); }
+std::vector<Token> lex(Diag &diag, uint32_t file, bool legacy) { return Lexer(diag, file, legacy).run(); }
+
+bool isKeyword(const std::string &s) { return kKeywords.count(s); }
 
 } // namespace c30

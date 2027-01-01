@@ -54,6 +54,13 @@ Lowerer::Val Lowerer::coerce(Val v, Type *to, Loc l, const char *what) {
     v.m = m;
     return v;
   };
+  // Constant strings end with a zero byte in memory, as C functions expect.
+  if (from->k == TK::String && v.op.k == Operand::Const && to->k == TK::Ptr && to->own == Own::Raw && tc.strip(to->elem) == tc.u8) {
+    PlaceV data;
+    data.p = toPlace(v, l).with(Proj::Field, 0);
+    data.ty = to;
+    return use(data, l);
+  }
   if (from->k == TK::Null) {
     if (to->k == TK::Infer) {
       d.error(l, "E0301", "unable to infer a pointer type from 'null'");
@@ -169,7 +176,7 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
     if (hidden.count(n) && path.size() == 1)
       d.error(e.loc, "E1604", "'" + n + "' is not known at compile time");
     else
-      d.error(e.loc, "E0319", "unknown name '" + n + "'");
+      P.explainMissing(d.error(e.loc, "E0319", "unknown name '" + n + "'"), mod, n);
     r.type = tc.error;
     return r;
   };
@@ -259,15 +266,19 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
     size_t used = 0;
     if (Module *m = P.findImport(mod, path, used)) {
       at = used;
-      owner = m;
       decl = P.lookupIn(m, mod, path[at].name, e.loc);
-      if (!decl)
-        return unknown(path[at].name + "' in module '" + m->name);
+      if (!decl) {
+        unknown(path[at].name + "' in module '" + m->name);
+        if (!quiet)
+          P.explainMissing(d.last(), m, path[at].name);
+        return r;
+      }
+      owner = P.ownerOf(decl);
     }
   }
   if (!t && !decl) {
     decl = P.lookup(mod, first, owner, e.loc);
-    if (path.size() == 1 && (!decl || owner->isPrelude) && kBuiltins.count(first) && !(mod->isPrelude && decl)) {
+    if (path.size() == 1 && (!decl || owner->isPrelude || owner->isLegacy) && kBuiltins.count(first) && !(mod->isPrelude && decl)) {
       r.k = PathRes::Builtin;
       r.name = first;
       return r;
@@ -522,10 +533,13 @@ Lowerer::PlaceV Lowerer::indexPlace(const Expr &e, bool forWrite) {
                                                         : "use an array<T>, which knows its length");
     return {b.p, tc.error};
   }
-  if (raw)
+  if (raw) {
     needUnsafe(e.loc, "indexing a raw pointer");
-  else
+    if (!P.checkComplete(t->elem, e.loc))
+      return {b.p, tc.error};
+  } else {
     b = sliceable(b, forWrite, e.a->loc);
+  }
   t = tc.strip(b.ty);
   if (t->k == TK::Error)
     return b;
@@ -584,6 +598,32 @@ Lowerer::PlaceV Lowerer::indexPlace(const Expr &e, bool forWrite) {
   if (t->k == TK::String)
     res.m = Mutability::Shared;
   return res;
+}
+
+// Structs from C headers may have members without a name, whose fields C treats
+// as fields of the struct itself.
+bool Lowerer::unnamedMember(const PlaceV &in, const std::string &name, PlaceV &out, Loc l) {
+  Type *t = tc.strip(in.ty);
+  if (!t->isNominal() || !t->mod->isLegacy)
+    return false;
+  tc.complete(t);
+  for (size_t i = 0; i < t->fields.size(); i++) {
+    auto &f = t->fields[i];
+    bool unnamed = f.name.rfind("anon", 0) == 0 && f.name.size() > 4 && f.name.find_first_not_of("0123456789", 4) == std::string::npos;
+    PlaceV v = in;
+    v.p = in.p.with(Proj::Field, i);
+    v.ty = tc.shallow(f.type);
+    bool found = f.name == name;
+    if (found)
+      out = v;
+    else if (unnamed)
+      found = unnamedMember(v, name, out, l);
+    if (found && t->k == TK::RawUnion)
+      needUnsafe(l, "accessing a raw union field");
+    if (found)
+      return true;
+  }
+  return false;
 }
 
 Lowerer::PlaceV Lowerer::place(const Expr &e, bool forWrite) {
@@ -683,6 +723,10 @@ Lowerer::PlaceV Lowerer::place(const Expr &e, bool forWrite) {
           }
           return v;
         }
+      if (!P.checkComplete(t, e.loc))
+        return {b.p, tc.error};
+      if (PlaceV v; unnamedMember(b, e.op, v, e.loc))
+        return v;
     } else if (t->k == TK::Union) {
       d.error(e.loc, "E0330", "the contents of a tagged union can only be reached by matching")
           .help("use 'match', 'if let' or 'guard let'");
@@ -712,6 +756,8 @@ Lowerer::Val Lowerer::use(const PlaceV &p, Loc l) {
     d.error(l, "E0331", "the contents of a slice cannot be used as a value").help("borrow it with '&'");
     return errorVal();
   }
+  if (!P.checkComplete(t, l))
+    return errorVal();
   if (t->isPtrLike() && t->own == Own::Borrowed && t->mut && !p.temp) {
     Rvalue r;
     r.k = Rvalue::Ref;
@@ -1011,6 +1057,8 @@ Lowerer::Val Lowerer::binaryVals(const std::string &op, Val a, Val b, Loc l) {
         return fromRvalue(r, tc.boolT, l);
       if (op == "-" && ta->own == Own::Raw && tb->own == Own::Raw) {
         needUnsafe(l, "pointer arithmetic");
+        if (!P.checkComplete(ta->elem, l))
+          return errorVal();
         return fromRvalue(r, tc.isize, l);
       }
     }
@@ -1020,6 +1068,8 @@ Lowerer::Val Lowerer::binaryVals(const std::string &op, Val a, Val b, Loc l) {
         return errorVal();
       }
       needUnsafe(l, "pointer arithmetic");
+      if (!P.checkComplete(ta->elem, l))
+        return errorVal();
       return fromRvalue(r, a.ty, l);
     }
   }
@@ -1807,7 +1857,10 @@ Lowerer::Val Lowerer::finishCall(FnRef f, const Expr &e, const PlaceV *self, Typ
       continue;
     }
     // Variadic arguments follow C's default promotions.
-    Val v = pinned(expr(*a.value), a.value->loc);
+    Val v = expr(*a.value);
+    if (v.op.k == Operand::Const && tc.shallow(v.ty)->k == TK::String)
+      v = coerce(v, tc.ptr(tc.u8, Own::Raw, false, true), a.value->loc, "argument");
+    v = pinned(v, a.value->loc);
     Type *t = tc.strip(v.ty);
     bad |= t->k == TK::Error;
     Type *up = t->k == TK::Float && t->bits == 32 ? tc.f64
@@ -1916,7 +1969,11 @@ Lowerer::Val Lowerer::formatted(const Expr &e, size_t from, Callee::Kind k) {
     if (t->k == TK::Infer && tc.unify(t, tc.i32))
       t = tc.i32;
     bool isInt = t->k == TK::Int || t->k == TK::Enum || t->k == TK::Bool;
-    bool ok = strchr("diuxXo", c)     ? isInt
+    bool cstr = c == 's' && t->k == TK::Ptr && t->own == Own::Raw && tc.strip(t->elem) == tc.u8;
+    if (cstr)
+      needUnsafe(ae.loc, "reading a string through a raw pointer");
+    bool ok = cstr                    ? true
+              : strchr("diuxXo", c)   ? isInt
               : c == 'c'              ? t->k == TK::Int
               : c == 's'              ? t->k == TK::String || t->k == TK::Bool || (t->k == TK::Slice && tc.shallow(t->elem) == tc.u8)
               : c == 'p'              ? t->k == TK::Ptr
@@ -2251,6 +2308,8 @@ Lowerer::Val Lowerer::expr1(const Expr &e, Type *want) {
       d.error(e.loc, "E0301", "the size of this type is not known yet");
       return errorVal();
     }
+    if (!P.checkComplete(t, e.loc))
+      return errorVal();
     Layout l = tc.layout(t);
     if (l.size > kMaxSize) {
       d.error(e.loc, "E0353", tc.str(t) + " is too large to exist in memory");

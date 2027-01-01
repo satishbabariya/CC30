@@ -24,7 +24,8 @@ fn main() {
 The core language works end to end: ownership, borrow and null checking,
 generics, protocols, tagged unions and `match`, `Result` and `?`, `defer`,
 closures, threads, atomics, locks and channels, modules, compile-time
-execution, `unsafe` and calls into C. Legacy C mode and most of the standard library are not there yet.
+execution, `unsafe`, and C: headers can be imported and C files built alongside.
+Most of the standard library is not there yet.
 [docs/decisions.md](docs/decisions.md) lists what is missing, and what the
 compiler does where the RFCs disagree.
 
@@ -33,7 +34,7 @@ compiler does where the RFCs disagree.
 On Ubuntu 24.04:
 
 ```sh
-sudo apt-get install llvm-18-dev cmake ninja-build g++ python3
+sudo apt-get install llvm-18-dev clang-18 cmake ninja-build g++ python3
 cmake -S . -B build -G Ninja && cmake --build build
 ctest --test-dir build --output-on-failure
 
@@ -41,6 +42,8 @@ build/c30c run hello.c30                 # compile and run
 build/c30c hello.c30 -o hello --release  # optimized executable
 build/c30c check hello.c30               # report errors only
 build/c30c test tests.c30                # run @test functions
+build/c30c main.c30 driver.c -I include   # with C code
+build/c30c header stdio.h                 # what `import legacy "stdio.h"` offers
 build/c30c --help
 ```
 
@@ -49,6 +52,7 @@ build/c30c --help
 ```
 src/support    source locations and diagnostics
 src/syntax     lexer, parser, AST
+src/legacy     import of C headers
 src/sema       modules, types, inference, lowering to MIR, comptime interpreter
 src/mir        the intermediate representation every later stage works on
 src/analysis   ownership, null and borrow checks

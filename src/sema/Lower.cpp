@@ -411,6 +411,7 @@ void lowerStepBody(Program &p, FnInst &f, const std::string &name, Type *t, cons
 }
 
 void Lowerer::checkStorage(Type *t, Loc l, bool bounds) {
+  P.checkComplete(t, l);
   if (tc.layout(t).size > kMaxSize)
     d.error(l, "E0353", tc.str(t) + " is too large to exist in memory");
   if (bounds && t->isNominal() && !t->decl->generics.empty()) {

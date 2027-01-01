@@ -1,0 +1,52 @@
+//! flags: -I $DIR/legacy_c
+//! err: passing structs by value to or from C is not implemented yet
+//! err: 'flags_t' in <lib.h> cannot be used: C's name for u32
+//! err: macros with parameters have no equivalent in CC30
+//! err: it is an inline function
+import legacy "lib.h";
+import legacy "lib2.h";
+
+extern static i32 with_value = 3; //~ E0704
+
+struct Holder { bits inner; } //~ E0357
+
+fn by_value(bits b) {} //~ E0357
+
+fn skipped() {
+    unsafe {
+        let p = make_pair(); //~ E0319
+        let t = TWICE(2); //~ E0319
+        let h = lib::helper(); //~ E0319
+        let w = WORDS; //~ E0319
+        let x = precise(1.0); //~ E0319
+    }
+    var flags_t f = 0; //~ E0312
+}
+
+fn opaque() {
+    unsafe {
+        let b = get_bits();
+        let copy = *b; //~ E0357
+        let next = b + 1; //~ E0357
+        let second = &b[1]; //~ E0357
+        let n = sizeof(bits); //~ E0357
+        let a = b->low; //~ E0357
+        let same = b == null;
+    }
+}
+
+fn checks() {
+    plain(1); //~ E0801
+    let l = level; //~ E0801
+    let two = shared_limit; //~ E0609
+    let one = lib2::shared_limit;
+    let @raw pair_alias* fine = null;
+    unsafe { plain("text"); } //~ E0304
+    printf("%s\n", fine); //~ E0349
+}
+
+comptime {
+    static_assert(level == 0, "not known"); //~ E0801
+}
+
+fn main() {}
