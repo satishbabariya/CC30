@@ -314,6 +314,7 @@ private:
       while (!accept("}")) {
         auto f = std::make_unique<Decl>();
         f->loc = cur().loc;
+        f->isUnsafe = accept("unsafe");
         fnDecl(*f);
         d->members.push_back(std::move(f));
       }

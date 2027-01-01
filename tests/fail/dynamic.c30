@@ -40,6 +40,23 @@ impl Shape for Shape { //~ E0507
     fn scale(@mut @borrowed Self* self, i32 by) { }
 }
 
+@dynamic protocol Risky {
+    unsafe fn poke(@borrowed Self* self);
+    fn fine(@borrowed Self* self);
+    fn now(@borrowed Self* self);
+}
+impl Risky for Circle {
+    fn poke(@borrowed Self* self) { } //~ E0505
+    unsafe fn fine(@borrowed Self* self) { } //~ E0505
+    comptime fn now(@borrowed Self* self) { } //~ E0505
+}
+impl Risky for Other {
+    unsafe fn poke(@borrowed Self* self) { }
+    fn fine(@borrowed Self* self) { }
+    fn now(@borrowed Self* self) { }
+}
+fn poke(@borrowed Risky* r) { r->poke(); r->fine(); unsafe { r->poke(); } } //~ E0801
+
 extern fn to_c(@raw Shape* s); //~ E0704
 fn by_value(Shape s) { } //~ E0357
 fn not_dynamic(@borrowed Static* s) { } //~ E0313

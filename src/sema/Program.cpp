@@ -1138,6 +1138,13 @@ void Program::checkImpl(Module *m, Decl *d) {
     if (!same)
       diag.error(have->loc, "E0505", "'" + have->name + "' does not match its declaration in protocol '" + p->name + "'")
           .note(want->loc, "declared here");
+    else if (want->isUnsafe != have->isUnsafe) // a caller only sees the protocol, and an implementer has to know the contract
+      diag.error(have->loc, "E0505", "'" + have->name + "' is " + (have->isUnsafe ? "unsafe" : "safe") + " here but " +
+                                         (have->isUnsafe ? "safe" : "unsafe") + " in protocol '" + p->name + "'")
+          .note(want->loc, "declared here");
+    else if (have->isComptime && p->attr("dynamic"))
+      diag.error(have->loc, "E0505", "'" + have->name + "' is called at run time through '" + p->name + "', so it cannot be comptime")
+          .note(want->loc, "declared here");
   }
   for (auto &x : d->members)
     if (!find(p, x->name))

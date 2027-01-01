@@ -177,6 +177,8 @@ to the language, so the RFC in question should be amended once it is confirmed.
   has no way to say how long they last. Generic functions accept such values.
 - The protocol type satisfies a bound on the same protocol, and `impl Shape`
   adds functions to it.
+- A function of a protocol may be `unsafe`, and is then `unsafe` in every
+  implementation. One that is not cannot have an `unsafe` implementation.
 - C has no counterpart of these pointers, so `extern` functions cannot take them.
 
 ## Not implemented yet
