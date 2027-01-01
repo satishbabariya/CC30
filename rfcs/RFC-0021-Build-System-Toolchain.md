@@ -381,7 +381,12 @@ export fn connect(@borrowed SocketAddr* addr) -> Result<@owned Connection*, TcpE
 c30c doc                            # generate HTML documentation
 c30c doc --format=markdown          # generate Markdown
 c30c doc --open                     # generate and open in browser
+c30c doc -o docs/api src/net        # somewhere else, for some files only
 ```
+
+The result goes to `target/doc`, one page per module. It covers exported
+declarations, with the fields, variants and methods that have a comment of their
+own. A doc comment before the `module` declaration describes the module.
 
 ### 11.3 Cross-References
 
@@ -391,6 +396,9 @@ Doc comments can reference other symbols:
 /// See [`connect`] for establishing a connection.
 /// Returns errors defined in [`TcpError`].
 ```
+
+[`Type::method`], [`module`] and [`module.name`] work too. A reference to
+something that is not exported is a warning.
 
 ---
 
@@ -416,7 +424,13 @@ Doc comments can reference other symbols:
 c30c fmt                            # format all project files
 c30c fmt --check                    # check without modifying
 c30c fmt src/net/tcp.c30            # format specific file
+c30c fmt -                          # format standard input, for editors
 ```
+
+The formatter keeps the author's line breaks inside lists and expressions, and
+breaks lines that are longer than the limit at their outermost block or list. It
+changes nothing but spaces and the comma before a closing bracket, so the naming
+conventions are not enforced.
 
 ---
 

@@ -1,0 +1,13 @@
+// Lines over 100 characters are broken at their outermost list.
+fn with_many_parameters<T: Copy>(@borrowed T* first, i32 second, @mut @borrowed i32* third) -> Result<i32, MemError> { return Ok(1); }
+fn short(@borrowed i32* first, i32 second) -> i32 { let sum = *first + second; return sum * sum - second; }
+fn main() {
+    if (some_condition_that_is_long(1, 2, 3) && another_condition_of_this_kind(4, 5) && a_third_one(6, 7)) return;
+    if (first_is_long_enough_to_need_a_break(1, 2, 3) || second_is_long(4)) call(1, 2); else call(3, 4, 5, 6);
+    let text = text(format("%d and %d and %d and %d", first_number, second_number, third_number, fourth_number));
+    let value = match pick(1) { Some(x) => x, None => { printf("nothing was there\n"); return; }, _ => 30000000000000 };
+    call(Point { .x = 100000000, .y = 200000000 }, |i32 a, i32 b| a + b, [1000000, 2000000, 3000000, 4000000, 5000000]); // why
+    // Strings and arithmetic are left alone.
+    let x = 1000000000000 + 2000000000000 + 3000000000000 + 4000000000000 + 5000000000000 + 6000000000000 + 7000000000000;
+}
+comptime fn f(u64 n) -> u32 { var u32 c = 0; while (n != 1) { if (c % 2 == 0) c /= 2; else c = 3 * c + 1; } return c; }

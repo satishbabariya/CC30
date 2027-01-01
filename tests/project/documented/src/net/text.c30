@@ -1,0 +1,14 @@
+/// Helpers for <text> & such, used by [`net.tcp`].
+module net.text;
+
+/// Removes spaces:
+///
+/// 1. at the start
+/// 2. at the end
+///
+/// See [the manual](https://example.com/a?b=1&c=2), or [`trim_all()`].
+export fn trim(string s) -> string { return s; }
+
+export fn trim_all<T: Copy, comptime usize N>(@borrowed T[N]* all, closure(@borrowed T*) -> bool is_space) -> usize {
+    return 0;
+}

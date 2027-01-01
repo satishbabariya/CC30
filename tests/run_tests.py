@@ -24,8 +24,12 @@ tests/project projects. `steps` is what a terminal shows: each line `$ command`
             is run by sh in a copy of the directory, and what follows is its
             output. Times are written as (time). Skipped like ARM tests if it
             mentions aarch64.
+tests/fmt   `name.c30` is a program as somebody typed it, `name.out` what
+            `c30c fmt` makes of it. fmt/other formats all other programs, also
+            with their spaces changed at random: nothing may be left to do when
+            the result is formatted again.
 """
-import difflib, os, re, shutil, signal, subprocess, sys, tempfile
+import difflib, glob, os, random, re, shutil, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -160,17 +164,56 @@ def project_test(c30c, path):
     return None
 
 
+def fmt_test(c30c, path):
+    want = open(path[:-4] + ".out").read()
+    for src in (path, path[:-4] + ".out"):
+        with open(src) as f:
+            p = subprocess.run([c30c, "fmt", "-"], stdin=f, capture_output=True, text=True, timeout=60)
+        if p.stdout != want or p.returncode:
+            diff = difflib.unified_diff(want.splitlines(), p.stdout.splitlines(), "expected", "got", lineterm="")
+            return f"{os.path.basename(src)}: exit {p.returncode}\n{p.stderr}" + "\n".join(diff)
+    return None
+
+
+def fmt_other_test(c30c, _):
+    piece = re.compile(r"""//[^\n]*|/\*.*?\*/|r"[^"]*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\s+|\w+|.""", re.S)
+    choose = random.Random(30)
+    lib = os.path.join(HERE, "..", "lib")
+    with tempfile.TemporaryDirectory() as tmp:
+        for n, f in enumerate(sorted(glob.glob(f"{HERE}/run/**/*.c30", recursive=True)) + glob.glob(f"{lib}/*.c30")):
+            text, comment = "", False
+            for t in piece.findall(open(f).read()):
+                if t.isspace() and choose.random() < 0.2:
+                    t = "\n" if comment else choose.choice([" ", "\n", "\n\n", "\t", " /* c */ ", " // c\n"])
+                comment = t.startswith("//")
+                text += t
+            open(f"{tmp}/{n}.c30", "w").write(text)
+            shutil.copy(f, f"{tmp}/{n}_.c30")
+        p = run([c30c, "fmt", tmp])
+        if p.returncode:
+            return f"exit {p.returncode}\n{p.stderr}"
+        p = run([c30c, "fmt", "--check", tmp, lib])
+        if p.returncode:
+            return "not finished after formatting once:\n" + p.stdout
+    return None
+
+
 def main():
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
     c30c, filters = os.path.abspath(sys.argv[1]), sys.argv[2:]
     jobs = []
-    for kind, fn in (("run", run_test), ("arm", arm_test), ("debug", debug_test), ("fail", fail_test), ("project", project_test)):
+    for kind, fn in (("run", run_test), ("arm", arm_test), ("debug", debug_test), ("fail", fail_test), ("project", project_test), ("fmt", fmt_test)):
         where = "run" if kind == "arm" else kind
         for name in sorted(os.listdir(os.path.join(HERE, where))):
+            if name.endswith(".out"):
+                continue
             label = f"{kind}/{name}"
             if not filters or any(f in label for f in filters):
                 jobs.append((label, fn, os.path.join(HERE, where, name)))
+
+    if not filters or any(f in "fmt/other" for f in filters):
+        jobs.append(("fmt/other", fmt_other_test, None))
 
     def go(job):
         try:

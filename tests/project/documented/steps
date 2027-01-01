@@ -1,0 +1,245 @@
+$ c30c doc --format=markdown && cat target/doc/README.md target/doc/net.tcp.md target/doc/net.text.md
+warning: net.tcp: 'nothing' is not an exported declaration
+target/doc/README.md
+# netkit
+
+- [`index`](index.md): The module [`index`](index.md) shows [`sample`](index.md#sample) on two pages.
+- [`net.tcp`](net.tcp.md): Connections over TCP.
+- [`net.text`](net.text.md): Helpers for <text> & such, used by [`net.tcp`](net.tcp.md).
+# net.tcp
+
+Connections over TCP.
+
+Start with [`connect`](#connect).
+
+## <a id="TcpError"></a>enum `TcpError`
+
+```c
+export enum TcpError {
+    Refused,
+    TimedOut,
+}
+```
+
+Why something failed. See [`Connection::close`](#Connection.close), [`net.text.trim`](net.text.md#trim) and `nothing`.
+
+### <a id="TcpError.Refused"></a>variant `Refused`
+
+Nobody listens at the address.
+
+## <a id="Connection"></a>struct `Connection`
+
+```c
+export struct Connection {
+    i32 port;
+    bool open;
+    // and private fields
+}
+```
+
+Implements [`Sendable`](#Sendable).
+
+An open connection.
+
+It closes itself:
+
+- when it is dropped,
+- or **earlier**, with [`Connection::close`](#Connection.close).
+
+### <a id="Connection.port"></a>field `port`
+
+The port at the *other* side, `1 < port`.
+
+### <a id="Connection.close"></a>method `close`
+
+```c
+export fn close(@mut @borrowed Self* self);
+```
+
+Closes it. Further calls do nothing.
+
+## <a id="DEFAULT_PORT"></a>constant `DEFAULT_PORT`
+
+```c
+export comptime i32 DEFAULT_PORT = 80;
+```
+
+## <a id="Sendable"></a>protocol `Sendable`
+
+```c
+@dynamic
+export protocol Sendable {
+    fn size(@borrowed Self* self) -> usize;
+}
+```
+
+Implemented by [`Connection`](#Connection). Implemented by `i32`.
+
+What can be sent.
+
+### <a id="Sendable.size"></a>function `size`
+
+The number of bytes.
+
+## <a id="connect"></a>function `connect`
+
+```c
+export fn connect(string host, i32 port) -> Result<Connection, TcpError>;
+```
+
+Connects to a remote server at the given address.
+
+Returns a connection on success, or a [`TcpError`](#TcpError)
+if it cannot be established.
+
+#### Example
+
+```c
+let conn = connect("localhost", 80)?; // may fail
+conn.close();
+```
+
+## <a id="epoll"></a>function `epoll`
+
+```c
+export fn epoll();
+```
+
+Only if `TARGET_OS == OS::linux`.
+
+Only there on Linux.
+# net.text
+
+Helpers for <text> & such, used by [`net.tcp`](net.tcp.md).
+
+## <a id="trim"></a>function `trim`
+
+```c
+export fn trim(string s) -> string;
+```
+
+Removes spaces:
+
+1. at the start
+2. at the end
+
+See [the manual](https://example.com/a?b=1&c=2), or [`trim_all()`](#trim_all).
+
+## <a id="trim_all"></a>function `trim_all`
+
+```c
+export fn trim_all<T: Copy, comptime usize N>(
+    @borrowed T[N]* all,
+    closure(@borrowed T*) -> bool is_space,
+) -> usize;
+```
+$ rm -r target; c30c doc && ls target/doc && sed -n '/<main>/,$p' target/doc/net.tcp.html
+warning: net.tcp: 'nothing' is not an exported declaration
+target/doc/index.html
+index-2.html
+index.html
+net.tcp.html
+net.text.html
+<main>
+<h1><span class="kind">module</span> net.tcp</h1>
+<p>Connections over TCP.</p>
+<p>Start with <a href="#connect"><code>connect</code></a>.</p>
+<h2 id="TcpError"><span class="kind">enum</span> <a href="#TcpError">TcpError</a></h2>
+<pre><code><b>export</b> <b>enum</b> <a href="#TcpError">TcpError</a> {
+    Refused,
+    TimedOut,
+}</code></pre>
+<p>Why something failed. See <a href="#Connection.close"><code>Connection::close</code></a>, <a href="net.text.html#trim"><code>net.text.trim</code></a> and <code>nothing</code>.</p>
+<h3 id="TcpError.Refused"><span class="kind">variant</span> <a href="#TcpError.Refused">Refused</a></h3>
+<p>Nobody listens at the address.</p>
+<h2 id="Connection"><span class="kind">struct</span> <a href="#Connection">Connection</a></h2>
+<pre><code><b>export</b> <b>struct</b> <a href="#Connection">Connection</a> {
+    i32 port;
+    <b>bool</b> open;<i>
+    // and private fields
+</i>}</code></pre>
+<p class="notes">Implements <a href="#Sendable"><code>Sendable</code></a>.</p>
+<p>An open connection.</p>
+<p>It closes itself:</p>
+<ul>
+<li>when it is dropped,</li>
+<li>or <strong>earlier</strong>, with <a href="#Connection.close"><code>Connection::close</code></a>.</li>
+</ul>
+<h3 id="Connection.port"><span class="kind">field</span> <a href="#Connection.port">port</a></h3>
+<p>The port at the <em>other</em> side, <code>1 &lt; port</code>.</p>
+<h3 id="Connection.close"><span class="kind">method</span> <a href="#Connection.close">close</a></h3>
+<pre><code><b>export</b> <b>fn</b> close(<b>@</b><b>mut</b> <b>@</b><b>borrowed</b> Self* self);</code></pre>
+<p>Closes it. Further calls do nothing.</p>
+<h2 id="DEFAULT_PORT"><span class="kind">constant</span> <a href="#DEFAULT_PORT">DEFAULT_PORT</a></h2>
+<pre><code><b>export</b> <b>comptime</b> i32 <a href="#DEFAULT_PORT">DEFAULT_PORT</a> = 80;</code></pre>
+<h2 id="Sendable"><span class="kind">protocol</span> <a href="#Sendable">Sendable</a></h2>
+<pre><code><b>@</b><b>dynamic</b>
+<b>export</b> <b>protocol</b> <a href="#Sendable">Sendable</a> {
+    <b>fn</b> size(<b>@</b><b>borrowed</b> Self* self) -&gt; usize;
+}</code></pre>
+<p class="notes">Implemented by <a href="#Connection"><code>Connection</code></a>. Implemented by <code>i32</code>.</p>
+<p>What can be sent.</p>
+<h3 id="Sendable.size"><span class="kind">function</span> <a href="#Sendable.size">size</a></h3>
+<p>The number of bytes.</p>
+<h2 id="connect"><span class="kind">function</span> <a href="#connect">connect</a></h2>
+<pre><code><b>export</b> <b>fn</b> connect(string host, i32 port) -&gt; Result&lt;<a href="#Connection">Connection</a>, <a href="#TcpError">TcpError</a>&gt;;</code></pre>
+<p>Connects to a remote server at the given address.</p>
+<p>Returns a connection on success, or a <a href="#TcpError"><code>TcpError</code></a>
+if it cannot be established.</p>
+<h4>Example</h4>
+<pre><code><b>let</b> conn = connect(<q>&quot;localhost&quot;</q>, 80)?;<i> // may fail
+</i>conn.close();
+</code></pre>
+<h2 id="epoll"><span class="kind">function</span> <a href="#epoll">epoll</a></h2>
+<pre><code><b>export</b> <b>fn</b> epoll();</code></pre>
+<p class="notes">Only if <code>TARGET_OS == OS::linux</code>.</p>
+<p>Only there on Linux.</p>
+</main>
+</body>
+</html>
+$ sed -n '/<main>/,$p' target/doc/net.text.html
+<main>
+<h1><span class="kind">module</span> net.text</h1>
+<p>Helpers for &lt;text&gt; &amp; such, used by <a href="net.tcp.html"><code>net.tcp</code></a>.</p>
+<h2 id="trim"><span class="kind">function</span> <a href="#trim">trim</a></h2>
+<pre><code><b>export</b> <b>fn</b> trim(string s) -&gt; string;</code></pre>
+<p>Removes spaces:</p>
+<ol>
+<li>at the start</li>
+<li>at the end</li>
+</ol>
+<p>See <a href="https://example.com/a?b=1&amp;c=2">the manual</a>, or <a href="#trim_all"><code>trim_all()</code></a>.</p>
+<h2 id="trim_all"><span class="kind">function</span> <a href="#trim_all">trim_all</a></h2>
+<pre><code><b>export</b> <b>fn</b> trim_all&lt;T: Copy, <b>comptime</b> usize N&gt;(
+    <b>@</b><b>borrowed</b> T[N]* all,
+    <b>closure</b>(<b>@</b><b>borrowed</b> T*) -&gt; <b>bool</b> is_space,
+) -&gt; usize;</code></pre>
+</main>
+</body>
+</html>
+$ c30c doc -o out src/net/text.c30; ls out
+warning: net.text: 'net.tcp' is not an exported declaration
+out/index.html
+index.html
+net.text.html
+$ c30c doc --pdf
+error: unknown option '--pdf'; 'c30c doc' has --format=html, --format=markdown, --open and -o <dir>
+$ c30c fmt --check; c30c fmt && git diff --no-index /dev/null src/net/text.c30 | tail -6
+src/net/text.c30
++export fn trim_all<T: Copy, comptime usize N>(
++    @borrowed T[N]* all,
++    closure(@borrowed T*) -> bool is_space,
++) -> usize {
++    return 0;
++}
+$ c30c fmt --check && echo clean
+clean
+$ printf 'fn f( {' > bad.c30; c30c fmt bad.c30; echo $?; cat bad.c30
+error[E0101]: expected a type, found '{'
+  --> bad.c30:1:7
+    |
+  1 | fn f( {
+    |       ^
+
+1
+fn f( {
