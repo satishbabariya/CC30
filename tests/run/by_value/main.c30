@@ -1,0 +1,55 @@
+//! flags: $DIR/values.c
+//! out: ints 11 12 13
+//! out: three 3 2 1
+//! out: vec3 2 4 6
+//! out: mixed -1.5 -2
+//! out: big 11 44, still 1 4
+//! out: empty 7
+//! out: word 1
+//! out: crowded 732115
+//! out: apply 2 5
+//! out: area 0 12 20
+//! out: cross 0 0 1
+//! out: div 3 rest 2
+module by_value;
+import legacy "values.h";
+import legacy "stdlib.h";
+
+union Shape { Dot, Circle(f64), Box(i32, i32) }
+struct Empty {}
+extern fn empty(Empty a, i32 n, Empty b) -> i32;
+extern fn area(Shape s) -> f64;
+
+fn shift(ints i, big b, f64 by) -> big {
+    return big { .v = [b.v[0] + (i64)((f64)i.a * by), b.v[1], b.v[2], b.v[3] + 1] };
+}
+
+export fn cross(vec3 a, vec3 b) -> vec3 {
+    return vec3 { .x = a.y * b.z - a.z * b.y, .y = a.z * b.x - a.x * b.z, .z = a.x * b.y - a.y * b.x };
+}
+
+fn main() {
+    unsafe {
+        let i = ints_add(ints { .a = 1, .b = 2, .c = 3 }, 10);
+        printf("ints %d %d %d\n", i.a, i.b, i.c);
+        let t = three_swap(three { .r = 1, .g = 2, .b = 3 });
+        printf("three %d %d %d\n", t.r, t.g, t.b);
+        let v = vec3_scale(vec3 { .x = 1.0, .y = 2.0, .z = 3.0 }, 2.0);
+        printf("vec3 %g %g %g\n", v.x, v.y, v.z);
+        let m = mixed_neg(mixed { .d = 1.5, .k = 2 });
+        printf("mixed %g %d\n", m.d, m.k);
+        let one = big { .v = [1, 2, 3, 4] };
+        let sum = big_add(one, big { .v = [10, 20, 30, 40] });
+        printf("big %ld %ld, still %ld %ld\n", sum.v[0], sum.v[3], one.v[0], one.v[3]);
+        printf("empty %d\n", empty(Empty {}, 7, Empty {}));
+        printf("word %d\n", word_bits(word { .i = 0 }).i);
+        printf("crowded %ld\n", crowded(1, 2, 3, 4, 5, ints { .a = 1, .b = 2, .c = 3 }, 7));
+        let r = apply(shift, ints { .a = 2, .b = 0, .c = 0 }, one);
+        printf("apply %ld %ld\n", r.v[0], r.v[3]);
+        printf("area %g %g %g\n", area(Shape::Dot), area(Shape::Circle(2.0)), area(Shape::Box(4, 5)));
+        let c = call_back();
+        printf("cross %g %g %g\n", c.x, c.y, c.z);
+        let q = div(17, 5);
+        printf("div %d rest %d\n", q.quot, q.rem);
+    }
+}

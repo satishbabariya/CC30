@@ -35,6 +35,12 @@ public:
       fprintf(stderr, "error: %s\n", err.c_str());
       return false;
     }
+    llvm::Triple tt(triple);
+    arm_ = tt.isAArch64();
+    if (!arm_ && (tt.getArch() != llvm::Triple::x86_64 || tt.isOSWindows())) {
+      fprintf(stderr, "error: CC30 does not know how functions are called on '%s'\n", triple.c_str());
+      return false;
+    }
     auto level = O.opt == '0' ? llvm::CodeGenOptLevel::None : llvm::CodeGenOptLevel::Default;
     std::unique_ptr<llvm::TargetMachine> tm(
         target->createTargetMachine(triple, "generic", "", {}, llvm::Reloc::PIC_, {}, level));
@@ -184,13 +190,319 @@ private:
   }
   Align align(Type *t) { return Align(std::max<uint64_t>(1, tc.layout(t).align)); }
 
-  llvm::FunctionType *fnType(const std::vector<Type *> &params, Type *ret, bool variadic) {
+  struct Addr {
+    LV p;
+    Type *ty;
+    Align a;
+  };
+
+  // --- calling convention (RFC-0012 §4.1): that of C on the target ---
+
+  // A value in registers, as one or more pieces of it.
+  struct Piece {
+    LT ty;
+    uint64_t offset;
+  };
+  struct Pass {
+    enum Kind {
+      Direct,  // an SSA value
+      Nothing, // an empty struct
+      Pieces,
+      Stack,   // a copy on the stack (x86-64)
+      Copy,    // the address of a copy that belongs to the callee (AArch64)
+      Address, // the address of a value that the callee copies; C has no such types
+    } k = Direct;
+    std::vector<Piece> pieces;
+  };
+  struct Abi {
+    Pass ret;
+    std::vector<Pass> args;
+    llvm::FunctionType *ty;
+    bool sret() const { return ret.k > Pass::Pieces; }
+  };
+
+  // x86-64: how the eightbytes of a struct are passed. False if in memory.
+  enum Class : uint8_t { NoClass, Sse, SseDouble, Integer };
+  bool classify(Type *t, uint64_t at, Class (&c)[2]) {
+    t = tc.strip(t);
+    Layout l = tc.layout(t);
+    auto add = [&](Class k) { c[at / 8] = std::max(c[at / 8], k); };
+    if (l.size == 0)
+      return true;
+    if (at % l.align)
+      return false; // misaligned field of a packed struct
+    switch (t->k) {
+    case TK::Float:
+      add(t->bits == 32 ? Sse : SseDouble);
+      return true;
+    case TK::String: case TK::Slice:
+      c[0] = c[1] = Integer;
+      return true;
+    case TK::Array:
+      for (uint64_t i = 0, n = tc.layout(t->elem).size; i < t->count; i++)
+        if (!classify(t->elem, at + i * n, c))
+          return false;
+      return true;
+    case TK::Struct: {
+      bool packed = t->decl->attr("packed");
+      for (auto &f : tc.complete(t)->fields) {
+        Layout x = tc.layout(f.type);
+        at = packed ? at : (at + x.align - 1) / x.align * x.align;
+        if (!classify(f.type, at, c))
+          return false;
+        at += x.size;
+      }
+      return true;
+    }
+    case TK::RawUnion:
+      for (auto &f : tc.complete(t)->fields)
+        if (!classify(f.type, at, c))
+          return false;
+      return true;
+    case TK::Union: {
+      add(Integer);
+      at += payloadOffset(t);
+      for (auto &v : t->variants) {
+        uint64_t to = at;
+        for (auto *p : v.payload) {
+          Layout x = tc.layout(p);
+          to = (to + x.align - 1) / x.align * x.align;
+          if (!classify(p, to, c))
+            return false;
+          to += x.size;
+        }
+      }
+      return true;
+    }
+    default:
+      add(Integer);
+      return true;
+    }
+  }
+  // AArch64: the number of members if t consists of floats of one type only.
+  int floats(Type *t, Type *&base) {
+    t = tc.strip(t);
+    switch (t->k) {
+    case TK::Float:
+      if (base && base != t)
+        return -1;
+      base = t;
+      return 1;
+    case TK::Array: {
+      int n = t->count ? floats(t->elem, base) : 0;
+      return n < 0 || n * t->count > 4 ? -1 : n * (int)t->count;
+    }
+    case TK::Struct: case TK::RawUnion: {
+      int n = 0;
+      for (auto &f : tc.complete(t)->fields) {
+        int k = floats(f.type, base);
+        if (k < 0)
+          return -1;
+        n = t->k == TK::Struct ? n + k : std::max(n, k);
+      }
+      return n > 4 || (n && tc.layout(t).size != n * tc.layout(base).size) ? -1 : n;
+    }
+    default:
+      return -1;
+    }
+  }
+  // For arguments, AArch64 ignores alignment asked for by the struct itself.
+  bool wideMember(Type *t) {
+    return t->k != TK::Union && std::any_of(t->fields.begin(), t->fields.end(), [&](FieldT &f) { return tc.layout(f.type).align == 16; });
+  }
+  // `ints` and `sses` count the registers left on x86-64.
+  Pass pass(Type *t, bool isRet, int &ints, int &sses) {
+    Pass p;
+    t = tc.strip(t);
+    if (t->k == TK::Void)
+      return p;
+    if (!isMem(t)) {
+      (t->k == TK::Float ? sses : ints) -= type(t) == pair_ ? 2 : 1;
+      return p;
+    }
+    uint64_t size = tc.layout(t).size;
+    if (t->k == TK::Array || t->k == TK::Closure) {
+      p.k = Pass::Address;
+      ints -= !isRet;
+      return p;
+    }
+    if (!size) {
+      p.k = Pass::Nothing;
+      return p;
+    }
+    p.k = Pass::Pieces;
+    if (arm_) {
+      Type *base = nullptr;
+      if (int n = floats(t, base); n > 0)
+        p.pieces = {{llvm::ArrayType::get(type(base), n), 0}};
+      else if (size > 16)
+        p.k = Pass::Copy;
+      else if (isRet && size < 8)
+        p.pieces = {{ir.getIntNTy(size * 8), 0}};
+      else if (size <= 8)
+        p.pieces = {{ir.getInt64Ty(), 0}};
+      else if (isRet ? tc.layout(t).align == 16 : wideMember(t))
+        p.pieces = {{ir.getInt128Ty(), 0}};
+      else
+        p.pieces = {{llvm::ArrayType::get(ir.getInt64Ty(), 2), 0}};
+      return p;
+    }
+    Class c[2] = {NoClass, NoClass};
+    if (size > 16 || !classify(t, 0, c)) {
+      p.k = Pass::Stack;
+      return p;
+    }
+    int i = 0, s = 0;
+    for (int n = 0; n < 2; n++) {
+      uint64_t rest = std::min<uint64_t>(8, size - std::min<uint64_t>(size, 8 * n));
+      if (c[n] == NoClass)
+        continue;
+      (c[n] == Integer ? i : s)++;
+      p.pieces.push_back({c[n] == Integer     ? (LT)ir.getIntNTy(rest * 8)
+                          : c[n] == SseDouble ? ir.getDoubleTy()
+                          : rest == 4         ? ir.getFloatTy()
+                                              : (LT)llvm::FixedVectorType::get(ir.getFloatTy(), 2),
+                          8ull * n});
+    }
+    if (!isRet && (i > std::max(ints, 0) || s > std::max(sses, 0))) { // never partly in registers
+      p.k = Pass::Stack;
+      p.pieces.clear();
+      return p;
+    }
+    if (p.pieces.empty())
+      p.k = Pass::Nothing; // only padding
+    ints -= i;
+    sses -= s;
+    return p;
+  }
+  // `extra` are the types of arguments in place of '...'.
+  Abi abi(const std::vector<Type *> &params, Type *ret, bool variadic, Type *captures = nullptr, const std::vector<Type *> &extra = {}) {
+    Abi a;
+    int ints = 6, sses = 8, none = 0;
+    a.ret = pass(ret, true, none, none);
     std::vector<LT> ps;
-    if (isMem(ret))
+    if (a.sret()) {
       ps.push_back(ptr_);
-    for (auto *p : params)
-      ps.push_back(isMem(p) ? ptr_ : type(p));
-    return llvm::FunctionType::get(isMem(ret) || isVoid(ret) ? ir.getVoidTy() : type(ret), ps, variadic);
+      ints--;
+    }
+    auto add = [&](Type *t) {
+      if (t == captures) // passed by code that does not know their type
+        return Pass{Pass::Address, {}};
+      return pass(t, false, ints, sses);
+    };
+    for (auto *t : params) {
+      a.args.push_back(add(t));
+      Pass &p = a.args.back();
+      if (p.k == Pass::Pieces)
+        for (auto &x : p.pieces)
+          ps.push_back(x.ty);
+      else if (p.k != Pass::Nothing)
+        ps.push_back(p.k == Pass::Direct ? type(t) : ptr_);
+    }
+    for (auto *t : extra)
+      a.args.push_back(add(t));
+    LT r = a.ret.k == Pass::Direct && !isVoid(ret) ? type(ret) : ir.getVoidTy();
+    if (a.ret.k == Pass::Pieces)
+      r = a.ret.pieces.size() == 1 ? a.ret.pieces[0].ty : llvm::StructType::get(C, {a.ret.pieces[0].ty, a.ret.pieces[1].ty});
+    a.ty = llvm::FunctionType::get(r, ps, variadic);
+    return a;
+  }
+  // Marks what the types alone do not say. `F` is a function or a call.
+  template <class F> void attributes(F *f, const Abi &a, const std::vector<Type *> &args, Type *ret) {
+    unsigned at = 0;
+    if (a.sret())
+      f->addParamAttr(at++, llvm::Attribute::getWithStructRetType(C, type(ret)));
+    else if (auto k = extension(ret); k != llvm::Attribute::None)
+      f->addRetAttr(k);
+    for (size_t i = 0; i < args.size(); i++) {
+      const Pass &p = a.args[i];
+      if (p.k == Pass::Stack) {
+        f->addParamAttr(at, llvm::Attribute::getWithByValType(C, type(args[i])));
+        f->addParamAttr(at, llvm::Attribute::getWithAlignment(C, onStack(args[i])));
+      } else if (p.k == Pass::Direct) {
+        if (auto k = extension(args[i]); k != llvm::Attribute::None)
+          f->addParamAttr(at, k);
+      }
+      at += p.k == Pass::Pieces ? p.pieces.size() : p.k != Pass::Nothing;
+    }
+  }
+  Align onStack(Type *t) { return std::max(Align(8), align(t)); }
+  // The C ABI widens small integers in registers.
+  llvm::Attribute::AttrKind extension(Type *t) {
+    t = tc.strip(t);
+    if (t->k == TK::Enum)
+      t = tc.strip(tc.complete(t)->base);
+    if (t->k != TK::Bool && (t->k != TK::Int || t->bits >= 32))
+      return llvm::Attribute::None;
+    return t->k == TK::Int && t->isSigned ? llvm::Attribute::SExt : llvm::Attribute::ZExt;
+  }
+
+  // Memory for the time of one call.
+  LV scratch(uint64_t size, Align a) {
+    auto &entry = fn_->getEntryBlock();
+    llvm::IRBuilder<> at(&entry, entry.begin());
+    auto *s = at.CreateAlloca(bytes(size), nullptr);
+    s->setAlignment(a);
+    return s;
+  }
+  // The pieces may reach past the end of the value, where nothing may be read
+  // or written. Then they go through a larger copy.
+  uint64_t reach(const Pass &p) {
+    auto &x = p.pieces.back();
+    return x.offset + M.getDataLayout().getTypeStoreSize(x.ty);
+  }
+  void split(const Pass &p, Addr v, std::vector<LV> &out) {
+    if (uint64_t n = reach(p); n > tc.layout(v.ty).size) {
+      Addr wide{scratch(n, Align(16)), v.ty, Align(16)};
+      copy(wide, v);
+      v = wide;
+    }
+    for (auto &x : p.pieces)
+      out.push_back(ir.CreateAlignedLoad(x.ty, part(v.p, x.offset), llvm::commonAlignment(v.a, x.offset)));
+  }
+  void join(const Pass &p, Addr d, llvm::function_ref<LV(unsigned)> piece) {
+    Addr to = d;
+    if (uint64_t n = reach(p); n > tc.layout(d.ty).size)
+      to = {scratch(n, Align(16)), d.ty, Align(16)};
+    for (unsigned i = 0; i < p.pieces.size(); i++)
+      ir.CreateAlignedStore(piece(i), part(to.p, p.pieces[i].offset), llvm::commonAlignment(to.a, p.pieces[i].offset));
+    if (to.p != d.p)
+      copy(d, to);
+  }
+
+  // Calls `code`. The result goes to `d`.
+  // An argument is an address if it is an aggregate, otherwise the value itself.
+  void invoke(const Abi &a, LV code, const std::vector<Type *> &types, const std::vector<Addr> &values, Type *ret, Addr d, bool foreign) {
+    std::vector<LV> args;
+    Addr result = d;
+    if (a.sret()) {
+      if (foreign) // C assumes that nothing else points there
+        result = {scratch(tc.layout(ret).size, align(ret)), ret, align(ret)};
+      args.push_back(result.p);
+    }
+    for (size_t i = 0; i < types.size(); i++) {
+      const Pass &p = a.args[i];
+      const Addr &v = values[i];
+      if (p.k == Pass::Pieces) {
+        split(p, v, args);
+      } else if (p.k == Pass::Copy || (p.k == Pass::Stack && v.a < onStack(types[i]))) {
+        Addr own{scratch(tc.layout(types[i]).size, onStack(types[i])), types[i], onStack(types[i])};
+        copy(own, v);
+        args.push_back(own.p);
+      } else if (p.k != Pass::Nothing) {
+        args.push_back(v.p);
+      }
+    }
+    auto *ci = ir.CreateCall(a.ty, code, args);
+    attributes(ci, a, types, ret);
+    if (a.sret()) {
+      if (result.p != d.p)
+        copy(d, result);
+    } else if (a.ret.k == Pass::Pieces) {
+      join(a.ret, d, [&](unsigned i) { return a.ret.pieces.size() == 1 ? (LV)ci : ir.CreateExtractValue(ci, i); });
+    } else if (a.ret.k == Pass::Direct && !isVoid(ret)) {
+      ir.CreateAlignedStore(ci, d.p, d.a);
+    }
   }
 
   llvm::Function *function(FnInst *f) {
@@ -201,35 +513,19 @@ private:
       if (auto *old = M.getFunction(f->linkName))
         return slot = old;
     bool ext = f->decl->isExtern || (f->decl->exported && !f->mod->isPrelude);
-    auto *fn = llvm::Function::Create(fnType(f->params, f->ret, f->decl->variadic),
+    Abi a = abi(f->params, f->ret, f->decl->variadic, f->captures);
+    auto *fn = llvm::Function::Create(a.ty,
                                       ext ? llvm::Function::ExternalLinkage : llvm::Function::InternalLinkage, f->linkName, M);
     fn->addFnAttr(llvm::Attribute::NoUnwind);
     if (f->decl->attr("noinline"))
       fn->addFnAttr(llvm::Attribute::NoInline);
     if (f->decl->attr("inline"))
       fn->addFnAttr(llvm::Attribute::InlineHint);
-    extend(fn, f->params, f->ret);
+    attributes(fn, a, f->params, f->ret);
     slot = fn;
     if (f->decl->body)
       queue_.push_back(f);
     return fn;
-  }
-
-  // The C ABI widens small integers in registers. `F` is a function or a call.
-  template <class F> void extend(F *f, const std::vector<Type *> &params, Type *ret) {
-    auto attr = [&](Type *t) {
-      t = tc.strip(t);
-      if (t->k == TK::Enum)
-        t = tc.strip(tc.complete(t)->base);
-      return t->k == TK::Bool || (t->k == TK::Int && t->bits < 32)
-                 ? (t->k == TK::Int && t->isSigned ? llvm::Attribute::SExt : llvm::Attribute::ZExt)
-                 : llvm::Attribute::None;
-    };
-    for (size_t i = 0; i < params.size(); i++)
-      if (auto a = attr(params[i]); a != llvm::Attribute::None)
-        f->addParamAttr(i + isMem(ret), a);
-    if (auto a = attr(ret); a != llvm::Attribute::None)
-      f->addRetAttr(a);
   }
 
   llvm::FunctionCallee libc(const char *name, LT ret, std::vector<LT> ps, bool va = false) {
@@ -405,12 +701,6 @@ private:
 
   // --- function bodies ---
 
-  struct Addr {
-    LV p;
-    Type *ty;
-    Align a;
-  };
-
   void define(FnInst &f) {
     inst_ = &f;
     B = &f.body;
@@ -418,21 +708,36 @@ private:
     ir.SetInsertPoint(llvm::BasicBlock::Create(C, "entry", fn_));
     slots_.clear();
     unsigned arg = 0;
-    LV sret = isMem(f.ret) ? fn_->getArg(arg++) : nullptr;
+    Abi how = abi(f.params, f.ret, false, f.captures);
+    LV sret = how.sret() ? fn_->getArg(arg++) : nullptr;
     for (size_t i = 0; i < B->locals.size(); i++) {
       Type *t = B->locals[i].ty;
       if (i == 0 && sret) {
         slots_.push_back(sret);
         continue;
       }
+      if (i && i <= (size_t)B->params && how.args[i - 1].k >= Pass::Stack && how.args[i - 1].k <= Pass::Copy) {
+        slots_.push_back(nullptr); // the caller made a copy already
+        continue;
+      }
       auto *a = ir.CreateAlloca(type(t), nullptr, B->locals[i].name);
-      a->setAlignment(align(t));
+      a->setAlignment(isMem(t) && tc.layout(t).size > 16 ? onStack(t) : align(t));
       slots_.push_back(a);
     }
     for (unsigned i = 1; i <= B->params; i++) {
       Type *t = B->locals[i].ty;
+      const Pass &p = how.args[i - 1];
+      if (p.k == Pass::Nothing)
+        continue;
+      if (p.k == Pass::Pieces) {
+        join(p, {slots_[i], t, align(t)}, [&](unsigned n) { return fn_->getArg(arg + n); });
+        arg += p.pieces.size();
+        continue;
+      }
       LV v = fn_->getArg(arg++);
-      if (isMem(t))
+      if (!slots_[i])
+        slots_[i] = v;
+      else if (isMem(t))
         copy({slots_[i], t, align(t)}, {v, t, Align(1)}); // may come from a packed struct
       else
         ir.CreateAlignedStore(v, slots_[i], align(t));
@@ -478,6 +783,8 @@ private:
   // Address of a place. A slice's contents are addressed by its data pointer.
   Addr addr(const Place &p, size_t len) {
     Addr a{slots_[p.local], B->locals[p.local].ty, align(B->locals[p.local].ty)};
+    if (auto *s = llvm::dyn_cast<llvm::AllocaInst>(a.p))
+      a.a = s->getAlign();
     for (size_t i = 0; i < len; i++) {
       Type *t = tc.strip(a.ty);
       const Proj &x = p.proj[i];
@@ -968,12 +1275,14 @@ private:
     std::vector<Type *> params;
     if (c.k == Callee::Fn)
       params = c.inst->params;
-    std::vector<LV> args;
+    std::vector<Addr> args;
     Addr d = addr(s.dest);
-    if (isMem(ret))
-      args.push_back(d.p);
+    std::vector<Type *> types, extra;
     for (size_t i = 0; i < s.args.size(); i++) {
       Type *t = s.args[i].ty;
+      types.push_back(t);
+      if (c.k == Callee::Fn && i >= params.size())
+        extra.push_back(t);
       if (!isMem(t)) {
         LV v = value(s.args[i]);
         if (c.k == Callee::Fn && i >= params.size()) { // C's default promotions
@@ -983,17 +1292,15 @@ private:
           else if (v->getType()->isIntegerTy() && v->getType()->getIntegerBitWidth() < 32)
             v = ir.CreateIntCast(v, ir.getInt32Ty(), u->k == TK::Int && u->isSigned);
         }
-        args.push_back(v);
+        args.push_back({v, t, align(t)});
         continue;
       }
-      // The callee copies aggregates on entry, so passing the address is safe.
-      args.push_back(memory(s.args[i]).p);
+      args.push_back(memory(s.args[i]));
     }
-    llvm::CallInst *ci;
     if (c.k == Callee::Fn) {
       // By this declaration's own type: two modules may declare one C function differently.
-      ci = ir.CreateCall(fnType(params, ret, c.inst->decl->variadic), function(c.inst), args);
-      extend(ci, params, ret);
+      Abi a = abi(params, ret, c.inst->decl->variadic, c.inst->captures, extra);
+      invoke(a, function(c.inst), types, args, ret, d, c.inst->decl->isExtern);
     } else if (c.k == Callee::Closure) {
       Type *ct = tc.strip(c.ptr.ty);
       LV p;
@@ -1005,16 +1312,13 @@ private:
       }
       std::vector<Type *> ps = ct->args;
       ps.push_back(tc.ptr(tc.voidT, Own::Raw, false, true));
-      args.push_back(part(p, kCaptureOffset));
-      ci = ir.CreateCall(fnType(ps, ct->elem, false), ir.CreateAlignedLoad(ptr_, p, Align(8)), args);
-      extend(ci, ct->args, ret);
+      types.push_back(ps.back());
+      args.push_back({part(p, kCaptureOffset), types.back(), Align(8)});
+      invoke(abi(ps, ct->elem, false), ir.CreateAlignedLoad(ptr_, p, Align(8)), types, args, ret, d, false);
     } else {
       Type *ft = tc.strip(c.ptr.ty);
-      ci = ir.CreateCall(fnType(ft->args, ft->elem, false), value(c.ptr), args);
-      extend(ci, ft->args, ret);
+      invoke(abi(ft->args, ft->elem, false), value(c.ptr), types, args, ret, d, true);
     }
-    if (!isMem(ret) && !isVoid(ret))
-      ir.CreateAlignedStore(ci, d.p, d.a);
   }
 
   void inst(const Inst &s) {
@@ -1048,7 +1352,19 @@ private:
       break;
     }
     case Term::Return:
-      if (isMem(inst_->ret) || isVoid(inst_->ret))
+      if (int ints = 0, sses = 0; isMem(inst_->ret)) {
+        Pass p = pass(inst_->ret, true, ints, sses);
+        if (p.k != Pass::Pieces) {
+          ir.CreateRetVoid();
+          break;
+        }
+        std::vector<LV> v;
+        split(p, {slots_[0], inst_->ret, align(inst_->ret)}, v);
+        if (v.size() == 1)
+          ir.CreateRet(v[0]);
+        else
+          ir.CreateAggregateRet(v.data(), v.size());
+      } else if (isVoid(inst_->ret))
         ir.CreateRetVoid();
       else
         ir.CreateRet(ir.CreateAlignedLoad(type(inst_->ret), slots_[0], align(inst_->ret)));
@@ -1090,7 +1406,8 @@ private:
     if (isMem(u->ret)) { // Result: the error becomes a failing exit status
       auto *a = ir.CreateAlloca(type(u->ret));
       a->setAlignment(align(u->ret));
-      ir.CreateCall(function(u), {a});
+      fn_ = m;
+      invoke(abi({}, u->ret, false), function(u), {}, {}, u->ret, {a, u->ret, align(u->ret)}, false);
       LV tag = ir.CreateLoad(i32, a);
       ir.CreateRet(ir.CreateSelect(ir.CreateICmpEQ(tag, ir.getInt32(0)), ir.getInt32(0), ir.getInt32(1)));
     } else {
@@ -1105,6 +1422,7 @@ private:
   llvm::LLVMContext C;
   llvm::Module M;
   llvm::IRBuilder<> ir;
+  bool arm_ = false;
   llvm::PointerType *ptr_;
   llvm::StructType *pair_; // string and array<T>: { data, length }
   llvm::Function *trap_ = nullptr, *onPanic_ = nullptr;
