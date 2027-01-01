@@ -1,0 +1,165 @@
+// RFC-0008: what safe code may share between threads, and for how long.
+struct Pair { i32 a; i32 b; }
+static i32 plain = 0;
+static atomic<i32> ok = 0;
+const atomic<i32> bad_const = 0; //~ E0803
+thread_local i32 mine;
+thread_local Pair pair;
+struct Mixed { atomic<i32> a; i32 b; }
+static Mixed mixed = Mixed { .a = 0, .b = 1 };
+fn borrows_local() {
+    var i32 x = 0;
+    let t = spawn(|| { x += 1; }); //~ E2004
+    t.detach();
+}
+
+fn sends_borrow(@borrowed i32* p) {
+    let t = spawn(move || { printf("%d\n", *p); }); //~ E1703
+    t.detach();
+}
+
+fn forgets() {
+    spawn(move || {}); //~ E0422
+}
+
+fn two_writers() {
+    var i32 x = 0;
+    {
+        spawn_scoped(mut || { x += 1; });
+        spawn_scoped(mut || { x += 1; }); //~ E2001
+    }
+}
+
+fn loop_writer() {
+    var i32 x = 0;
+    for (var i32 i = 0; i < 3; i++) spawn_scoped(mut || { x += 1; }); //~ E2001
+}
+
+fn use_while_running() {
+    var i32 x = 0;
+    spawn_scoped(mut || { x += 1; });
+    printf("%d\n", x); //~ E2005
+}
+
+fn inner_dies() {
+    {
+        if (true) {
+            var i32 x = 0;
+            spawn_scoped(|| { printf("%d\n", x); }); //~ E1702
+        }
+    }
+}
+
+fn frees_early(@owned i32* p) {
+    spawn_scoped(|| { printf("%d\n", *p); });
+    free(p); //~ E2006
+}
+
+fn orderings() {
+    let atomic<i32> a = 0;
+    load(a, Relaxed); //~ E0801
+    load(a, Release); //~ E0802
+    store(a, 1, Acquire); //~ E0802
+    fetch_add(a, 1, Strong); //~ E0802
+    fetch_add(a, true); //~ E0304
+    let atomic<f32> f = 0.0; //~ E0803
+    let b = a;
+    a = 3; //~ E0401
+}
+
+fn statics() {
+    plain += 1; //~ E0801
+    store(ok, 1);
+    ok = 2; //~ E2004
+    let m = &mut ok; //~ E2004
+    printf("%d\n", mixed.b); //~ E0801
+    mine += 1;
+    let p = &mine; //~ E0801
+    pair.a = 1; //~ E0801
+}
+
+fn locks(@borrowed Mutex<i32>* m, @borrowed Mutex<i32>* n) {
+    let a = m->lock();
+    let b = n->lock(); //~ E0805
+    printf("%d\n", *n->lock()); //~ E0804
+}
+
+fn escape(@borrowed Mutex<i32>* m) -> @borrowed i32* {
+    let a = m->lock(); //~ E0807
+    return a;
+}
+
+fn outlives(@borrowed Mutex<i32>* m) {
+    var i32 z = 0;
+    var p = &mut z;
+    {
+        let a = m->lock(); //~ E0807
+        p = a;
+    }
+    *p = 1;
+}
+
+fn borrow_in_mutex(@borrowed i32* p) {
+    let m = Mutex::new(p); //~ E1611
+}
+
+fn moves_locked(Mutex<i32> m) -> i32 {
+    let a = m.lock();
+    return m.into_inner(); //~ E2006
+}
+
+fn receives_borrow(@borrowed i32* p) {
+    let Channel<@borrowed i32*> c = channel(1); //~ E1611 E0422
+}
+
+fn inner_lock_leaves(@borrowed Mutex<i32>* m) {
+    {
+        let g = m->lock();
+        {
+            spawn_scoped(mut || { *g += 1; }); // joined before the lock is released
+        }
+    }
+    {
+        if (true) {
+            let g = m->lock();
+            spawn_scoped(mut || { *g += 1; }); //~ E1702
+        }
+    }
+}
+
+fn stores_borrow(@borrowed i32* p) {
+    var i32 x = 1;
+    var @borrowed i32* q = p;
+    {
+        spawn_scoped(mut || { let i32 y = 2; q = &y; }); //~ E0406
+    }
+}
+
+fn values() {
+    let f = load<i32>; //~ E0321
+    let g = spawn_scoped; //~ E0321
+    let atomic<bool> b = false;
+    fetch_add(b, true); //~ E0304
+    let i32 n = 0;
+    load(n); //~ E0304
+    load(); //~ E0343
+    spawn_scoped(); //~ E0343
+    let x = Mutex::new(1).lock();
+}
+
+comptime fn at_compile_time() -> i32 {
+    let atomic<i32> a = 1;
+    return load(a); //~ E1601
+}
+
+fn no_block() {
+    let c = || spawn_scoped(|| {}); //~ E0806
+}
+
+fn guard(i32 guard) -> i32 {
+    guard guard > 0 else { return 0; }
+    guard = 2;
+    return guard;
+}
+
+fn main() {}

@@ -494,6 +494,8 @@ private:
     case Callee::Panic:
       return fail(s.loc, "E1613", "panic during compile-time execution",
                   s.args.empty() ? s.msg.substr(0, s.msg.find('\n')) : args[0].k == Value::Str ? args[0].s : s.msg);
+    case Callee::Atomic:
+      return fail(s.loc, "E1601", "atomic operations only work at run time");
     case Callee::Printf:
       return fail(s.loc, "E1601", "comptime functions cannot perform I/O");
     case Callee::Pointer: {
@@ -524,7 +526,7 @@ private:
     case Callee::Fn:
       break;
     }
-    if (!fn->decl->isComptime && !fn->captures)
+    if (!fn->decl->isComptime && !fn->captures && !isConstructor(fn->mod, *fn->decl))
       return fail(s.loc, "E1601", "cannot call non-comptime function '" + fn->decl->name + "' in comptime context");
     if (fn->lowering && !fn->lowered)
       return fail(s.loc, "E1605", "'" + fn->name + "' needs its own result to compile");

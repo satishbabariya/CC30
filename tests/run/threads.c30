@@ -1,0 +1,128 @@
+//! out: joined 1
+//! out: detached 1
+//! out: n 4000
+//! out: 10 20 30 40
+//! out: phases 1 2
+//! out: early 3
+//! out: defer after join 1
+//! out: boxed 42
+//! out: nested 8
+//! out: mine 7, theirs 1, pair 3 0
+//! out: err true, side 1
+//! out: inner scope done true
+// RFC-0008 §3, §9, §11: threads, scoped threads, thread-local variables, panics.
+//! err: panic: first
+//! err: panic: a scoped thread panicked
+static atomic<i32> flag = 0;
+thread_local i32 mine;
+struct Pair { i32 a; i32 b; }
+thread_local static Pair pair;
+
+fn bump(@borrowed atomic<i32>* a, i32 times) {
+    for (var i32 i = 0; i < times; i++) fetch_add(a, 1);
+}
+
+fn finished(Thread t) -> bool {
+    match t.join() {
+        Ok(_) => { return true; }
+        Err(ThreadError::Panic) => { return false; }
+    }
+}
+
+fn early(i32 n) -> i32 {
+    let atomic<i32> seen = 0;
+    for (var i32 i = 0; i < 10; i++) {
+        if (i == n) return load(seen) * 0 + n;
+        spawn_scoped(|| bump(&seen, 1));
+    }
+    return -1;
+}
+
+fn defers() {
+    let atomic<i32> done = 0;
+    defer printf("defer after join %d\n", load(done));
+    spawn_scoped(|| { bump(&done, 1); });
+}
+
+fn tree(@borrowed atomic<i32>* leaves, i32 depth) {
+    if (depth == 0) {
+        fetch_add(leaves, 1);
+        return;
+    }
+    spawn_scoped(|| tree(leaves, depth - 1));
+    spawn_scoped(|| tree(leaves, depth - 1));
+}
+
+fn main() -> Result<(), MemError> {
+    let t = spawn(move || { store(flag, 1); });
+    let fine = finished(t);
+    printf("joined %d\n", load(flag));
+
+    store(flag, 0);
+    spawn(move || { store(flag, 1); }).detach();
+    while (load(flag) == 0) {}
+    printf("detached %d\n", load(flag));
+
+    let atomic<i32> n = 0;
+    {
+        for (var i32 i = 0; i < 4; i++) spawn_scoped(|| bump(&n, 1000));
+    }
+    printf("n %d\n", load(n));
+
+    var i32 a = 1;
+    var i32 b = 2;
+    var i32 c = 3;
+    var i32 d = 4;
+    {
+        spawn_scoped(mut || { a *= 10; });
+        spawn_scoped(mut || { b *= 10; });
+        unsafe { spawn_scoped(mut || { c *= 10; }); }
+        if (fine) spawn_scoped(mut || { d *= 10; });
+    }
+    printf("%d %d %d %d\n", a, b, c, d);
+
+    var i32 phase = 0;
+    { spawn_scoped(mut || { phase += 1; }); }
+    let first = phase;
+    { spawn_scoped(mut || { phase += 1; }); }
+    printf("phases %d %d\n", first, phase);
+
+    printf("early %d\n", early(3));
+    defers();
+
+    let box = alloc<i32>(1)?;
+    *box = 42;
+    { spawn_scoped(move || { printf("boxed %d\n", *box); free(box); }); } // gives it away
+
+    let atomic<i32> leaves = 0;
+    tree(&leaves, 3);
+    printf("nested %d\n", load(leaves));
+
+    mine = 7;
+    unsafe { pair.a = 3; }
+    let atomic<i32> theirs = 0;
+    { spawn_scoped(|| { mine += 1; store(theirs, mine); }); }
+    unsafe { printf("mine %d, theirs %d, pair %d %d\n", mine, load(theirs), pair.a, pair.b); }
+
+    // A panic only ends its own thread. Threads that it started are waited for.
+    store(flag, 0);
+    let p = spawn(move || {
+        {
+            spawn_scoped(|| { bump(&flag, 1); });
+            spawn_scoped(|| panic("first"));
+        }
+        store(flag, 100);
+    });
+    let ok = finished(p);
+    printf("err %s, side %d\n", !ok, load(flag));
+    let q = spawn(move || {
+        var i32 local = 1;
+        spawn_scoped(mut || { for (var i32 i = 0; i < 100000; i++) local = (local + 1) % 1000; });
+        let i32[2] xs = [1, 2];
+        let usize i = 2;
+        assert(xs[i % 2] < 0);
+    });
+    let r = finished(q);
+    printf("inner scope done %s\n", !r);
+    return Ok(());
+}

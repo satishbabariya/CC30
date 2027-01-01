@@ -7,9 +7,10 @@ namespace c30 {
 namespace {
 
 const std::unordered_set<std::string> kKeywords = {
-    // RFC-0002 §5.1 - §5.5
+    // RFC-0002 §5.1 - §5.5. `guard` is only special at the start of a statement,
+    // because RFC-0008 also uses it as a name.
     "if", "else", "switch", "match", "for", "while", "do", "break", "continue", "return", "goto",
-    "defer", "guard", "fn", "struct", "union", "enum", "type", "const", "static", "extern",
+    "defer", "fn", "struct", "union", "enum", "type", "const", "static", "extern",
     "export", "private", "import", "module", "let", "var", "protocol", "impl", "void", "bool", "unsafe",
     "closure", "thread", "spawn", "join", "atomic", "comptime",
     // §5.6, reserved for legacy mode. `sizeof` is also used by RFC-0016.

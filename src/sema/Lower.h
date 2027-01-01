@@ -53,6 +53,7 @@ private:
     std::string why; // name of the binding or field that forbids mutation
     Loc at;
     bool temp = false; // holds an rvalue
+    bool threadLocal = false;
     std::string captured; // variable that a closure may only read
   };
   struct Var {
@@ -61,6 +62,7 @@ private:
   };
   struct Action { // run when a scope is left, in reverse order
     int local = -1;
+    bool unlock = false; // `local` is the guard of a Mutex
     const Stmt *defer = nullptr;
     size_t vars = 0;
     std::vector<std::pair<std::string, std::pair<Value, Type *>>> consts; // visible to `defer`
@@ -70,6 +72,8 @@ private:
   struct Scope {
     std::vector<Action> actions;
     size_t vars, consts;
+    int threads = -1;     // the ThreadScope of a block that starts scoped threads
+    Loc end = {};         // where they are joined
   };
   struct Loop {
     int brk, cont;
@@ -122,6 +126,8 @@ private:
   void pop();
   void cleanup(size_t depth, Exit e, Loc l);
   void runAction(Action a, Exit e, Loc l);
+  void threadScope(const Stmt &block);
+  void joinThreads(const Scope &s);
   void declare(const std::string &name, int local);
   int declareLocal(const std::string &name, Type *t, bool isLet, Loc l);
   int lookupVar(const std::string &n) const;
@@ -186,6 +192,10 @@ private:
   Val matchExpr(const Expr &e, Type *want, bool asStmt);
   Val call(const Expr &e, Type *want);
   Val builtinCall(const std::string &name, const Expr &e, Type *want);
+  Val core(const char *fn, std::vector<Val> args, Loc l); // calls a library function
+  Val atomicCall(const std::string &op, const Expr &e);
+  Val lockCall(const Expr &e, const PlaceV &mutex);
+  Val spawnScoped(const Expr &e);
   Val finishCall(FnRef f, const Expr &e, const PlaceV *self, Type *want);
   Val callPointer(Val fn, const Expr &e);
   Val callPlace(const PlaceV &p, const Expr &e); // calls what is stored there
@@ -226,6 +236,7 @@ private:
   std::vector<Loop> loops_;
   std::map<int, int> flags_; // variable -> "not moved yet" flag, for deferred cleanup
   int unsafe_ = 0;
+  const Expr *letInit_ = nullptr; // initializer of the 'let' being lowered
   bool inDefer_ = false, comptime_ = false;
   bool returned_ = false; // a 'return' with a value was seen
   mir::Overflow overflow_ = mir::Overflow::Trap;

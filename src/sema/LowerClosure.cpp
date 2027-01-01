@@ -116,6 +116,7 @@ bool Lowerer::closureBody(Type *want) {
   }
   B.end = {fn.body->loc.file, fn.body->loc.end - 1, fn.body->loc.end};
   if (!fn.value) {
+    threadScope(*fn.body);
     for (auto &s : fn.body->body)
       stmt(*s);
   } else if (tc.shallow(F.ret)->k == TK::Void) { // the value is not wanted

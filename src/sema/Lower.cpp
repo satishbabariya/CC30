@@ -160,6 +160,7 @@ void Lowerer::push() { scopes_.push_back({{}, vars_.size(), env.consts.size()});
 
 void Lowerer::pop() {
   if (reachable()) {
+    joinThreads(scopes_.back());
     // Reversed copy: running a deferred statement pushes scopes of its own.
     auto acts = scopes_.back().actions;
     for (size_t i = acts.size(); i--;)
@@ -173,13 +174,47 @@ void Lowerer::pop() {
 // Leaves every scope above `depth` without closing them, for early exits.
 void Lowerer::cleanup(size_t depth, Exit e, Loc l) {
   for (size_t s = scopes_.size(); s-- > depth;) {
+    joinThreads(scopes_[s]);
     auto acts = scopes_[s].actions;
     for (size_t i = acts.size(); i--;)
       runAction(acts[i], e, l);
   }
 }
 
+// Gives the scope that was just opened for `block` a place to keep the scoped
+// threads it starts.
+void Lowerer::threadScope(const Stmt &b) {
+  if (!b.spawns || comptime_)
+    return;
+  int t = core("scope_begin", {}, b.loc).op.place.local;
+  scopes_.back().threads = t;
+  scopes_.back().end = {b.loc.file, b.loc.end - 1, b.loc.end};
+}
+
+// This comes before anything else that leaving the scope does, because the
+// threads may be using its variables.
+void Lowerer::joinThreads(const Scope &s) {
+  if (s.threads < 0)
+    return;
+  PlaceV t;
+  t.p.local = s.threads;
+  t.ty = B.locals[s.threads].ty;
+  Loc l = s.end;
+  push();
+  core("scope_join", {refTo(t, true, l), constVal(Value::str(d.str(l)), tc.string)}, l);
+  pop();
+}
+
 void Lowerer::runAction(Action a, Exit e, Loc l) {
+  if (a.unlock) {
+    PlaceV g;
+    g.p.local = a.local;
+    g.ty = B.locals[a.local].ty;
+    push();
+    core("lock_exit", {refTo(g, true, l)}, l);
+    pop();
+    return;
+  }
   if (!a.defer) {
     Inst i{};
     i.k = Inst::Dead;
@@ -296,6 +331,7 @@ void Lowerer::function() {
   B.end = {F.decl->body->loc.file, F.decl->body->loc.end - 1, F.decl->body->loc.end};
   if (F.decl->isUnsafe)
     unsafe_++;
+  threadScope(*F.decl->body);
   // Parameters and the body's own variables are released together.
   for (auto &s : F.decl->body->body)
     stmt(*s);
@@ -483,6 +519,8 @@ void Lowerer::finalize() {
         size_t known = P.instances().size();
         s.callee.inst = P.instance({s.callee.decl, s.callee.mod, s.callee.impl, s.callee.env});
         if (P.instances().size() > known) {
+          s.callee.inst->user = &F;
+          s.callee.inst->usedAt = s.loc;
           s.callee.inst->generation = F.generation + 1;
           if (s.callee.inst->generation > (int)P.opts.recursionLimit) {
             d.error(s.loc, "E0352", "'" + s.callee.decl->name + "' needs an endless series of generic instances")
@@ -500,6 +538,7 @@ void Lowerer::finalize() {
 
 void Lowerer::block(const Stmt &s) {
   push();
+  threadScope(s);
   // In a generic function this may be true of one instance only.
   bool warned = !env.types.empty() || !env.consts.empty();
   for (auto &x : s.body) {
@@ -731,6 +770,7 @@ void Lowerer::let(const Stmt &s) {
   if (s.e->kind == Expr::Path && s.e->path.size() == 1 && s.e->path[0].name == s.name && lookupVar(s.name) < 0)
     d.error(s.e->loc, "E0306", "'" + s.name + "' is used in its own initializer");
   bool open = want && hasUnspec(tc, want);
+  letInit_ = s.e.get();
   Val v = expr(*s.e, open ? nullptr : want);
   if (open) {
     want = adoptOwnership(want, v.ty);

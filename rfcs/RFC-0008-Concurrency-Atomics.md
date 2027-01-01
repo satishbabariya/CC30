@@ -53,22 +53,22 @@ C 2030 ensures:
 ### 3.1 Thread Creation
 
 ```c
-fn spawn(closure() -> void @move) -> @owned Thread;
+fn spawn(closure() -> void @move run) -> Thread;
 ```
 
 * Takes a **move-capture closure** (see RFC-0017) — all captured variables are moved into the closure
-* Returns an `@owned` **handle** representing the thread
+* Returns a **handle** that owns the thread: it must be joined or detached
 * Thread runs independently
 
 Example:
 
 ```c
-@owned Thread t = spawn(move || {
+let t = spawn(move || {
     printf("Hello from thread\n");
 });
 ```
 
-The `move` keyword ensures no `@borrowed` references escape to the new thread (RFC-0004 §7, RFC-0017 §6).
+The `move` keyword ensures no `@borrowed` references escape to the new thread (RFC-0004 §7, RFC-0017 §6). A value that contains no borrows is **sendable**. `@raw` pointers are sendable because using them needs `unsafe` in any case.
 
 ---
 
@@ -79,23 +79,42 @@ t.join(); // waits for completion
 ```
 
 * Ensures thread’s resources are cleaned
-* Returns `Result<(), ThreadError>` if thread panics
+* Returns `Result<(), ThreadError>`: `Err(ThreadError::Panic)` if the thread panicked
+
+```c
+t.detach(); // lets it run on its own
+```
+
+* A detached thread is stopped when `main` returns
 
 ---
 
 ### 3.3 Scoped Threads
 
 ```c
-fn scoped_example(@borrowed int* data) {
-    spawn_scoped(|| {
+fn scoped_example(@mut @borrowed i32* data) {
+    spawn_scoped(mut || {
         *data += 1; // safe, cannot escape scope
     });
-}
+} // joined here
 ```
 
 * Scoped threads enforce **lifetime constraints**
 * Borrowed data cannot escape thread
 * Compiler guarantees memory safety
+
+`spawn_scoped` takes a `@mut closure() -> void`, or a `@move closure` that gives away what it captured. The thread is joined when the **enclosing block** ends, before anything else the end of the block does. The enclosing block is the nearest function or closure body, or `{ ... }` statement. The bodies of `if`, `match`, `unsafe` and loops are not enclosing blocks, so a loop can start threads that run side by side:
+
+```c
+{
+    for (var usize i = 0; i < 4; i++) {
+        spawn_scoped(|| count(&hits));
+    }
+} // all four are joined here
+printf("%d\n", load(hits));
+```
+
+The closure's borrows last until that point. Two threads that change the same variable, or the parent reading it too early, are therefore ordinary borrow errors (RFC-0020). If a scoped thread panics, the block panics after joining the others.
 
 ---
 
@@ -121,8 +140,14 @@ atomic<i32> counter;
 | `atomic<i32>`  | 32-bit signed   |
 | `atomic<u64>`  | 64-bit unsigned |
 | `atomic<bool>` | boolean         |
+| `atomic<@raw T*>` | raw pointer |
 
-* Atomic struct or pointer types are **unsupported** (use locks or `atomic<T*>`)
+Every other integer type works as well.
+
+* Atomic structs, floats, and owned or borrowed pointers are **unsupported** (use locks)
+* An atomic is initialized with a plain value: `atomic<i32> counter = 0;`
+* An atomic cannot be copied, only borrowed or moved
+* Atomic operations work through a shared borrow, and on a `static` without `unsafe`
 
 ---
 
@@ -132,8 +157,12 @@ atomic<i32> counter;
 load(a)           // atomic read
 store(a, val)     // atomic write
 fetch_add(a, val) // atomic addition
+exchange(a, val)  // stores val, returns the old value
+fetch_sub, fetch_and, fetch_or, fetch_xor
 compare_exchange(a, expected, desired) // CAS
 ```
+
+`a` is an atomic variable or a pointer to one. The `fetch_` functions return the old value and wrap on overflow. `compare_exchange` returns `Result<T, T>`: `Ok(old)` if it stored `desired`, `Err(actual)` if it did not.
 
 Optional memory order:
 
@@ -162,6 +191,8 @@ Rules:
 * Safe code defaults to **SequentiallyConsistent**
 * **Acquire**, **Release**, and **AcquireRelease** orderings are allowed in safe code — they provide sufficient guarantees to prevent data races
 * **Relaxed** ordering is allowed only in `unsafe` — it provides no ordering guarantees beyond atomicity, which can lead to subtle correctness bugs
+* A `load` cannot be Release or AcquireRelease, and a `store` cannot be Acquire or AcquireRelease
+* The ordering has to be written out at the call
 * Compiler may reorder non-atomic accesses respecting ownership & lifetime
 
 ---
@@ -172,32 +203,40 @@ Rules:
 
 ```c
 struct Mutex<T> {
-    atomic<bool> locked;
-    T data;
+    private atomic<i32> state;
+    private atomic<bool> poisoned;
+    private T data;
 }
+
+static Mutex<i32> total = Mutex::new(0);
 ```
 
 * Lock is **scoped**:
 
 ```c
-let guard = mutex.lock();
-guard.data += 1;
+let guard = mutex.lock(); // @mut @borrowed T*
+*guard += 1;
 ```
 
-* Unlock occurs when guard goes out of scope (`RAII-style`)
+* Unlock occurs at the end of the block that declares the guard. Borrows of the data cannot be used after that.
+* `lock()` may only be used to initialize a variable, so that it is always visible how long the lock is held
+* `mutex.with(|v| *v += 1)` holds the lock for one call
+* `mutex.into_inner()` consumes the mutex and returns the data
+* `T` cannot contain borrows
+* If a thread panics while it holds the lock, every later `lock()` panics too
 
 ---
 
 ### 6.2 Spinlocks
 
 * Provided for low-level kernel or embedded use
-* Only in `unsafe` code
+* Only in `unsafe` code: `SpinLock::new()`, `acquire()` and `release()`
 
 ---
 
 ### 6.3 Deadlock Prevention
 
-* Safe code prohibits nested lock acquisition
+* Safe code prohibits nested lock acquisition: within one function it is a compile error, and a function that is called while its caller holds a lock panics if it takes another
 * `unsafe` code may acquire multiple locks, responsibility is on programmer
 
 ---
@@ -207,12 +246,14 @@ guard.data += 1;
 Optional lightweight channels:
 
 ```c
-fn channel<T>(capacity: usize) -> (Sender<T>, Receiver<T>);
+fn channel<T>(usize capacity) -> Channel<T>; // has the fields `sender` and `receiver`
 ```
 
-* Sender is `@owned`
-* Receiver is `@owned`
-* Supports **blocking**, **non-blocking**, **try-send** semantics
+* `Sender` and `Receiver` own their end and are released with `drop`
+* `tx.clone()` makes another sender
+* Blocking: `tx.send(v)` returns `Err(v)` once the receiver is gone, `rx.recv()` returns `None` once the channel is empty and every sender is gone
+* Non-blocking: `tx.try_send(v)` and `rx.try_recv()` return an error that tells "full" or "empty" from "closed"
+* Messages cannot contain borrows
 * Messages are **moved**, enforcing ownership rules
 
 ---
@@ -223,8 +264,8 @@ fn channel<T>(capacity: usize) -> (Sender<T>, Receiver<T>);
 
 * Compiler enforces:
 
-  1. Only atomic types may be shared across threads
-  2. Borrowed pointers cannot escape thread boundaries
+  1. Only immutable data, atomics and mutexes may be shared across threads
+  2. Borrowed pointers cannot escape thread boundaries, except into scoped threads
   3. Mutating shared state requires atomic or lock protection
 
 * Unsafe code allows data races but **requires explicit `unsafe` block**
@@ -240,6 +281,8 @@ thread_local u32 counter;
 * Initialized at thread start
 * Not visible to other threads
 * Lifetime bound to thread
+* Starts out as zero if no value is given
+* Numbers, `bool`, enums, functions and raw pointers can be read and written in safe code. Borrowing a thread-local variable, or using one of another type, needs `unsafe`.
 
 ---
 
@@ -254,8 +297,8 @@ Example:
 ```c
 fn process(@owned Buffer* buf) {
     spawn(move || {
-        use(buf); // ownership transferred
-    });
+        consume(buf); // ownership transferred
+    }).detach();
 }
 ```
 
@@ -266,6 +309,7 @@ fn process(@owned Buffer* buf) {
 * Panic inside a thread triggers **defined trap** for that thread
 * Join returns `Err(ThreadError::Panic)`
 * Does **not abort the process** unless main thread panics
+* There is no unwinding: deferred statements do not run and what the thread owned is not released. Its locks are released and marked (§6.1), and its scoped threads are joined.
 
 ---
 

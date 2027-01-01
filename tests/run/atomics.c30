@@ -1,0 +1,63 @@
+//! out: 5 7 7 4 6 2
+//! out: swapped 2, kept 9
+//! out: true false
+//! out: 255 0
+//! out: big 18446744073709551615
+//! out: 400
+//! out: ptr true
+//! out: field 3 elem 2
+// RFC-0008 §4, §5: atomic types, operations and orderings.
+struct Stats { atomic<u64> hits; atomic<bool> on; }
+static Stats stats = Stats { .hits = 0xffffffffffffffff, .on = false };
+static atomic<i32>[3] slots = [0, 1, 2];
+
+fn main() {
+    let atomic<i32> a = 5;
+    let i32 v0 = load(a);
+    store(a, 7);
+    let v1 = load(&a, Acquire);
+    let v2 = fetch_sub(a, 3);
+    let v3 = fetch_or(a, 2, AcquireRelease);
+    let v4 = fetch_and(a, 3, Ordering::Release);
+    printf("%d %d %d %d %d %d\n", v0, v1, v2, v3, v4, load(a));
+
+    let won = compare_exchange(a, 2, 9);
+    let lost = compare_exchange(a, 2, 10, Acquire);
+    match won { Ok(old) => printf("swapped %d, ", old), Err(_) => panic("won") }
+    match lost { Ok(_) => panic("lost"), Err(now) => printf("kept %d\n", now) }
+
+    let atomic<bool> b = false;
+    store(b, true, Release);
+    let was = exchange(b, false);
+    printf("%s %s\n", was, load(b));
+
+    let atomic<u8> small = 255;
+    let u8 top = fetch_add(small, 1); // wraps
+    printf("%u %u\n", top, load(small));
+    printf("big %u\n", load(stats.hits));
+
+    let atomic<i32> n = 0;
+    {
+        for (var i32 i = 0; i < 4; i++) {
+            spawn_scoped(|| {
+                for (var i32 k = 0; k < 100; k++) {
+                    var done = false;
+                    while (!done) {
+                        let old = load(n);
+                        match compare_exchange(n, old, old + 1) { Ok(_) => { done = true; }, Err(_) => {} }
+                    }
+                }
+            });
+        }
+    }
+    unsafe { printf("%d\n", load(n, Relaxed)); }
+
+    var i32 x = 1;
+    unsafe {
+        let atomic<@raw i32*> p = (@raw i32*)&x;
+        let @raw i32* q = load(p);
+        printf("ptr %s\n", q == &x);
+    }
+    store(stats.hits, 3);
+    printf("field %u elem %d\n", load(stats.hits), load(slots[2]));
+}

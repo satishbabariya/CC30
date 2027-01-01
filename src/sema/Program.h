@@ -72,6 +72,7 @@ public:
   const std::vector<FnInst *> &tests() const { return tests_; }
   FnInst *mainFn() const { return main_; }
   Module *prelude() const { return prelude_; }
+  FnInst *panicHook() const { return panicHook_; } // null if no threads are started
 
   // --- queries used while lowering ---
   Decl *lookup(Module *from, const std::string &name, Module *&owner, Loc loc);
@@ -135,7 +136,7 @@ private:
   std::set<Decl *> constActive_;
   std::vector<std::pair<Module *, FnInst *>> inits_;
   std::vector<FnInst *> tests_;
-  FnInst *main_ = nullptr;
+  FnInst *main_ = nullptr, *panicHook_ = nullptr;
   unsigned evalDepth_ = 0;
 };
 
@@ -144,6 +145,9 @@ void lowerFunction(Program &p, FnInst &f);
 void lowerExprBody(Program &p, FnInst &f, const Expr &e, Type *want, const std::set<std::string> *hidden);
 void lowerBlockBody(Program &p, FnInst &f, const Stmt &s, const std::set<std::string> *hidden);
 void lowerStepBody(Program &p, FnInst &f, const std::string &name, Type *t, const Value &v, const Expr &step);
+
+// Library functions such as Mutex::new also work in the value of a static.
+inline bool isConstructor(const Module *m, const Decl &d) { return m->isPrelude && d.name == "new"; }
 
 // Interpreter (Interp.cpp). Reports errors itself.
 bool interpret(Program &p, FnInst &f, Value &out);

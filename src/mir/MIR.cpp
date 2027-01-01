@@ -2,6 +2,8 @@
 #include <cstring>
 
 namespace c30 {
+const char *const mir::kOrderings[5] = {"Relaxed", "Acquire", "Release", "AcquireRelease", "SequentiallyConsistent"};
+
 using namespace mir;
 
 std::string Value::key() const {
@@ -162,7 +164,8 @@ std::string dump(TypeCtx &tc, const FnInst &f) {
              : x.callee.k == Callee::Pointer ? "(" + d.op(x.callee.ptr) + ")"
              : x.callee.k == Callee::Closure ? "closure (" + d.op(x.callee.ptr) + ")"
              : x.callee.k == Callee::Release ? "release (" + d.op(x.callee.ptr) + ")"
-             : x.callee.k == Callee::Printf ? "printf" : x.callee.k == Callee::Panic ? "panic" : "static_assert";
+             : x.callee.k == Callee::Printf ? "printf" : x.callee.k == Callee::Panic ? "panic"
+             : x.callee.k == Callee::Atomic ? "atomic " + x.msg + " " + kOrderings[x.callee.order] : "static_assert";
         s += "(";
         for (auto &a : x.args)
           s += d.op(a) + ", ";
