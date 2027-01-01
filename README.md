@@ -26,6 +26,8 @@ generics, protocols, tagged unions and `match`, `Result` and `?`, `defer`,
 closures, threads, atomics, locks and channels, modules, compile-time
 execution, `unsafe`, and C: headers can be imported and C files built alongside.
 The standard library has vectors, hash maps, strings, files and arenas.
+The one command `c30c` also builds projects incrementally, compiles for other
+machines, formats code and writes its documentation.
 [docs/decisions.md](docs/decisions.md) lists what is missing, and what the
 compiler does where the RFCs disagree.
 
