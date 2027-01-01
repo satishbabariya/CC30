@@ -122,9 +122,11 @@ to the language, so the RFC in question should be amended once it is confirmed.
   its size.
 - In imported headers `size_t` and `uintptr_t` are `usize`, and `ssize_t`,
   `ptrdiff_t` and `intptr_t` are `isize`, whatever C makes them from.
-- On a Mac, `c30c` makes programs for macOS 11 and later, and `x86_64-macos` and
-  `aarch64-macos` are targets there. Other systems cannot link for macOS. Locks
-  and channels wait as on FreeBSD, and a shared library ends in `.dylib`.
+- On a Mac, `x86_64-macos` and `aarch64-macos` are targets too, and programs for
+  them run on macOS 11 and later. Without `--target`, Apple's linker decides:
+  programs need the version of this Mac, or `$MACOSX_DEPLOYMENT_TARGET` if that is
+  set. Other systems cannot link for macOS. Locks and channels wait as on
+  FreeBSD, and a shared library ends in `.dylib`.
 - FreeBSD is compiled for, but programs have only been checked up to their object
   files. Linking needs `--sysroot` with a FreeBSD system. A thread that waits
   there sleeps for 50 microseconds and looks again, where Linux wakes it.

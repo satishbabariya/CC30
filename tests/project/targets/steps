@@ -2,8 +2,8 @@ $ c30c build --target=aarch64-linux && file -b target/aarch64-linux/debug/where 
 ELF 64-bit LSB pie executable, ARM aarch64
 $ c30c run --target=aarch64-linux --runner='qemu-aarch64 -L /usr/aarch64-linux-gnu'
 arm 42
-$ c30c run --target=aarch64-linux --release
-error: programs for 'aarch64-linux' cannot run here; name a program that can with --runner=<command>
+$ c30c run --target=riscv64-linux --release
+error: programs for 'riscv64-linux' cannot run here; name a program that can with --runner=<command>
 ('c30c --help' lists the options)
 $ echo '[build]' >> project.c30.toml && echo 'target = "aarch64-linux"' >> project.c30.toml && c30c run --runner='qemu-aarch64 -L /usr/aarch64-linux-gnu'
 arm 42

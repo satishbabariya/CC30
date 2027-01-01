@@ -6,6 +6,7 @@ tests/run   programs that must compile and behave as described. A directory is
               //! out: <line>     expected stdout, one directive per line; $TEST is
                                   the path of the program
               //! arm: <line>     what comes instead of the line before on 32-bit ARM
+              //! mac: <line>     the same on macOS
               //! exit: <code>    expected exit status (default 0; `trap` = abort)
               //! err: <text>     must appear on stderr
               //! flags: <args>   extra compiler arguments; $DIR is the directory of
@@ -52,6 +53,9 @@ def directives(path, arch=""):
             d[k].append(v)
         elif k == "arm":
             if arch == "arm":
+                d["out"][-1] = v
+        elif k == "mac":
+            if sys.platform == "darwin":
                 d["out"][-1] = v
         elif k == "flags":
             d[k] += v.replace("$DIR", os.path.dirname(path)).split()

@@ -3,6 +3,7 @@
 //! out: 0 1 1 2 3 5 8 13
 //! out: 7 on
 //! out: linux 8
+//! mac: other 8
 //! out: 16
 comptime usize PAGE_SIZE = 4096;
 comptime usize PAGE_MASK = PAGE_SIZE - 1;

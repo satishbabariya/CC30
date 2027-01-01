@@ -9,12 +9,16 @@ on:
 permissions:
   contents: read
 
+concurrency: # only the newest commit of a pull request matters
+  group: downloads-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -65,7 +69,6 @@ jobs:
           - { os: ubuntu-24.04, image: "alpine:latest", setup: apk add gcc musl-dev clang }
           - { os: ubuntu-24.04-arm, image: "ubuntu:22.04", setup: apt-get update && apt-get install -y curl gcc clang }
           - { os: macos-15 }
-          - { os: macos-15-intel }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

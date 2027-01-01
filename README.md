@@ -33,7 +33,7 @@ compiler does where the RFCs disagree.
 
 ## Install
 
-On Linux (x86-64 or 64-bit ARM) and macOS 15 or later:
+On Linux (x86-64 or 64-bit ARM) and Macs with Apple silicon (macOS 15 or later):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/satishbabariya/CC30/rfc/install.sh | sh

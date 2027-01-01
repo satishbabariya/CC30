@@ -40,6 +40,7 @@ main() {
     aarch64 | arm64) arch=aarch64 ;;
     *) fail "there is no download for $arch processors; the README says how to build c30c" ;;
   esac
+  [ "$os-$arch" != macos-x86_64 ] || fail "there is no download for Macs with Intel processors; the README says how to build c30c"
 
   releases=https://github.com/satishbabariya/CC30/releases
   version=${C30_VERSION:-}

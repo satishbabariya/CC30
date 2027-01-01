@@ -133,7 +133,7 @@ struct Target {
   std::string gcc() const { return arch + "-linux-" + abi + (arch == "arm" ? "eabihf" : "") + "-gcc"; }
 };
 
-// Programs run on macOS 11 and later, the first version for both processors.
+// macOS 11 is the first version for both processors. Linking may ask for a later one.
 static std::string macTriple(const std::string &arch) { return (arch == "aarch64" ? "arm64" : arch) + "-apple-macosx11.0.0"; }
 
 static bool parseTarget(const std::string &s, Target &t) {
