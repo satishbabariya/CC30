@@ -288,7 +288,7 @@ bool Lowerer::canRelease(Type *t, int depth) {
   if (t->k == TK::Closure)
     return t->closure() != ClosureKind::Once;
   if (t->isPtrLike())
-    return !tc.needsFree(t->elem) || (t->k == TK::Ptr && canRelease(t->elem, depth + 1));
+    return !tc.strip(t->elem)->decl || !tc.strip(t->elem)->decl->opaque ? !tc.needsFree(t->elem) || (t->k == TK::Ptr && canRelease(t->elem, depth + 1)) : false;
   if (t->k == TK::Array)
     return canRelease(t->elem, depth + 1);
   if (FnRef m; findDrop(t, m))

@@ -51,6 +51,7 @@ struct Signature {
 
 struct Options {
   std::map<std::string, std::string> defines;
+  std::set<std::string> features; // --feature=<name>, for feature("name")
   unsigned recursionLimit = 256;  // RFC-0016 §5.3
   uint64_t iterationLimit = 65536; // RFC-0016 §5.4
   bool freestanding = false;
@@ -129,6 +130,9 @@ public:
 private:
   Module *loadFile(const std::string &path, const std::string &text, const std::string &expectName, Loc from);
   bool visit(Module *m, std::vector<Module *> &stack);
+  void follow(Module *m, const std::vector<ImportDecl> &imports, std::vector<Module *> &stack);
+  void followChosen(Module *m, std::vector<DeclP> &decls, std::vector<Module *> &stack);
+  int choose(Module *m, Decl &d);
   void collect(Module *m, std::vector<DeclP> &decls);
   void resolveComptimeIfs(Module *m, std::vector<DeclP> &decls);
   Module *loadHeader(Module *from, const ImportDecl &i);

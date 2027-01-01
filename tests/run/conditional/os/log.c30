@@ -1,0 +1,2 @@
+module os.log;
+export fn level() -> i32 { return 5; }

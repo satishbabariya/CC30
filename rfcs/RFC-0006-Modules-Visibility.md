@@ -286,6 +286,20 @@ Rationale:
 * Prevents type mismatches
 * Forces explicit dependency declaration
 
+### Types Defined in C
+
+`struct FILE;` declares a struct that C defines and CC30 knows nothing about. It
+can only be used through a pointer, and can be exported like any other type:
+
+```c
+struct FILE;
+extern fn tmpfile() -> @owned FILE*?;
+extern fn fclose(@owned FILE* f) -> i32;
+```
+
+`free` and `drop` do not accept an `@owned FILE*`, because only the C library
+knows how to release it. The compiler still reports one that is never released.
+
 ---
 
 ## Conditional Compilation
@@ -304,13 +318,18 @@ import arch.x86;
 #endif
 ```
 
+The condition of a `comptime if` around an import is evaluated before the
+imports inside of any `comptime if` are known, and so are those of C headers. It
+can use constants and `comptime` functions of its own module and of modules that
+are always imported. An import that is not chosen is not looked for.
+
 ### Built-in Platform Predicates
 
 The following predicates are available in both `#if` and `comptime if`:
 
 * `arch(x86_64)`, `arch(aarch64)`, `arch(riscv64)` — CPU architecture
 * `os(linux)`, `os(none)` — target operating system
-* `feature("name")` — compiler feature check (see RFC-0014)
+* `feature("name")` — true if the program is compiled with `--feature=name` (see RFC-0014 §5)
 
 ---
 

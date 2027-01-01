@@ -33,6 +33,7 @@ options:
   -g                        add debug information (-g0: leave it out, the default)
   --release                 same as -O2, and sets IS_RELEASE
   -D NAME=VALUE             set a 'comptime' constant
+  --feature=<name>          make feature("name") true
   --root=<dir>              where imported modules are looked up
                             (default: directory of the first file)
   -I <dir>                  where C headers are looked up
@@ -151,7 +152,8 @@ int main(int argc, char **argv) {
       std::string d = a.size() > 2 ? a.substr(2) : next();
       size_t eq = d.find('=');
       opt.defines[d.substr(0, eq)] = eq == std::string::npos ? "true" : d.substr(eq + 1);
-    } else if (starts("--root=")) root = val();
+    } else if (starts("--feature=")) opt.features.insert(val());
+    else if (starts("--root=")) root = val();
     else if (starts("--stdlib=")) stdlib = val();
     else if (starts("-I")) opt.includeDirs.push_back(a.size() > 2 ? a.substr(2) : next());
     else if (a == "--freestanding") opt.freestanding = true;

@@ -50,6 +50,11 @@ bool Program::load(const std::vector<std::string> &files, const std::string &roo
   prelude_->isPrelude = true;
   prelude_->name = "core";
   prelude_->state = 2;
+  collect(prelude_, prelude_->ast.decls);
+  resultDecl_ = prelude_->symbols.at("Result");
+  tc.atomicDecl = prelude_->symbols.at("atomic");
+  tc.mutexDecl = prelude_->symbols.at("Mutex");
+  resolveComptimeIfs(prelude_, prelude_->ast.decls);
   std::vector<Module *> roots;
   for (auto &f : files) {
     std::string text;
@@ -70,12 +75,6 @@ bool Program::load(const std::vector<std::string> &files, const std::string &roo
   if (diag.errors())
     return false;
   collectHeaders();
-  for (auto *m : order_)
-    if (!m->isLegacy)
-      collect(m, m->ast.decls);
-  resultDecl_ = prelude_->symbols.at("Result");
-  tc.atomicDecl = prelude_->symbols.at("atomic");
-  tc.mutexDecl = prelude_->symbols.at("Mutex");
   for (auto *m : order_)
     resolveComptimeIfs(m, m->ast.decls);
   return true;
@@ -168,7 +167,42 @@ bool Program::visit(Module *m, std::vector<Module *> &stack) {
     return true;
   m->state = 1;
   stack.push_back(m);
-  for (auto &i : m->ast.imports) {
+  follow(m, m->ast.imports, stack);
+  collect(m, m->ast.decls);
+  followChosen(m, m->ast.decls, stack);
+  stack.pop_back();
+  m->state = 2;
+  order_.push_back(m);
+  return true;
+}
+
+int Program::choose(Module *m, Decl &d) {
+  Value v;
+  if (!d.chosen)
+    d.chosen = eval(*d.value, tc.boolT, m, {}, v) ? (v.i ? 1 : 2) : -1;
+  return d.chosen;
+}
+
+// Imports inside of `comptime if`. Their conditions are evaluated before C
+// headers and the declarations inside of any `comptime if` are known.
+void Program::followChosen(Module *m, std::vector<DeclP> &decls, std::vector<Module *> &stack) {
+  std::function<bool(const std::vector<DeclP> &)> any = [&](const std::vector<DeclP> &ds) {
+    return std::any_of(ds.begin(), ds.end(), [&](const DeclP &d) {
+      return !d->imports.empty() || !d->elseImports.empty() || (d->kind == Decl::ComptimeIf && (any(d->members) || any(d->elseMembers)));
+    });
+  };
+  if (!any(decls))
+    return;
+  for (auto &d : decls)
+    if (d->kind == Decl::ComptimeIf && (!d->imports.empty() || !d->elseImports.empty() || any(d->members) || any(d->elseMembers)))
+      if (int c = choose(m, *d); c > 0) {
+        follow(m, c == 1 ? d->imports : d->elseImports, stack);
+        followChosen(m, c == 1 ? d->members : d->elseMembers, stack);
+      }
+}
+
+void Program::follow(Module *m, const std::vector<ImportDecl> &imports, std::vector<Module *> &stack) {
+  for (auto &i : imports) {
     Module *dep = nullptr;
     if (!i.header.empty()) {
       dep = loadHeader(m, i);
@@ -209,10 +243,6 @@ bool Program::visit(Module *m, std::vector<Module *> &stack) {
     if (std::find(m->imports.begin(), m->imports.end(), dep) == m->imports.end())
       m->imports.push_back(dep);
   }
-  stack.pop_back();
-  m->state = 2;
-  order_.push_back(m);
-  return true;
 }
 
 void Program::collect(Module *m, std::vector<DeclP> &decls) {
@@ -241,10 +271,10 @@ void Program::resolveComptimeIfs(Module *m, std::vector<DeclP> &decls) {
     if (decls[i]->kind != Decl::ComptimeIf)
       continue;
     Decl &d = *decls[i];
-    Value v;
-    if (!eval(*d.value, tc.boolT, m, {}, v))
+    int c = choose(m, d);
+    if (c < 0)
       continue;
-    auto chosen = std::move(v.i ? d.members : d.elseMembers);
+    auto chosen = std::move(c == 1 ? d.members : d.elseMembers);
     collect(m, chosen);
     resolveComptimeIfs(m, chosen);
     for (auto &c : chosen)

@@ -1,0 +1,8 @@
+// Imports inside of `comptime if` (RFC-0006).
+comptime if (arch(z80)) { import nothing.here; } //~ E0343
+comptime if (os()) { import nothing.here; } //~ E0343
+comptime if (feature(linux)) { import nothing.here; } //~ E0343
+comptime if (UNKNOWN == 1) { import nothing.here; } //~ E0319
+comptime if (1) { import nothing.here; } //~ E0304
+comptime if (true) { import nothing.here; } else { import nothing.either; } //~ E0605
+fn main() {}

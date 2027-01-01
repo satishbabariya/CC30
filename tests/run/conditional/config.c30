@@ -1,0 +1,2 @@
+module config;
+export comptime i32 WANTED = 1;

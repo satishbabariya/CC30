@@ -137,6 +137,15 @@ to the language, so the RFC in question should be amended once it is confirmed.
   zero byte behind every string literal. Other strings may not have one.
 - `%s` prints a `@raw u8*` up to its zero byte, in `unsafe` code.
 
+## Opaque structs and conditional imports (RFC-0006 has been amended)
+
+- `struct X;` means that C defines `X`. CC30 modules hide the contents of their
+  own types with private fields instead.
+- RFC-0006 does not say what `feature("name")` checks. RFC-0014 has feature flags
+  that must be enabled explicitly, so it is true for names given with `--feature`.
+- `arch(...)`, `os(...)` and `feature(...)` work in every expression. The `#if`
+  forms do not exist, as there is no preprocessor.
+
 ## Standard library (RFC-0009 has been amended with these)
 
 - Everything is available without an import, like `Vec` and `Result` in the
@@ -215,8 +224,7 @@ to the language, so the RFC in question should be amended once it is confirmed.
 Using any of these reports `E0100` with the RFC that defines it, or an unknown
 name for library parts.
 
-- opaque structs outside of C headers, conditional imports, `.c30i`
-  interface files (RFC-0006, RFC-0010)
+- `.c30i` interface files (RFC-0021 §7.2)
 - `c30.toml`, incremental builds, `fmt`, `doc`, cross compilation, sanitizers
   (RFC-0021)
 

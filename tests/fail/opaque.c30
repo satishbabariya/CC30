@@ -1,0 +1,16 @@
+// Structs that only C knows the contents of (RFC-0006).
+struct Hidden;
+extern fn make() -> @owned Hidden*;
+union U { A(@owned Hidden*), B }
+struct Holds { Hidden h; } //~ E0357
+fn by_value(Hidden h) {} //~ E0357
+fn main() {
+    let p = alloc<Hidden>(1); //~ E0357
+    unsafe {
+        let q = make();
+        free(q); //~ E0415
+        let u = U::A(make());
+        drop(u); //~ E0320
+    }
+    let n = sizeof(Hidden); //~ E0357
+}

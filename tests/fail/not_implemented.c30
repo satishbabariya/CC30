@@ -1,5 +1,0 @@
-// Parts of the RFCs that are still missing say so instead of misbehaving.
-
-protocol Draw { fn draw(@borrowed Self* self); }
-
-struct Hidden; //~ E0100

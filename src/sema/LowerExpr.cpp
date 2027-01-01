@@ -8,7 +8,7 @@ using namespace mir;
 
 static const std::set<std::string> kBuiltins = {"printf",    "panic",     "assert",        "assert_eq", "assert_ne",
                                                 "assert_ok", "assert_err", "static_assert", "bitcast",   "drop",
-                                                "needs_free", "has_borrow", "can_drop", "format"};
+                                                "needs_free", "has_borrow", "can_drop", "format",    "arch",          "os",        "feature"};
 
 void Lowerer::mismatch(Type *want, Type *have, Loc l, const char *what) {
   if (tc.shallow(want)->k == TK::Error || tc.shallow(have)->k == TK::Error)
@@ -1526,6 +1526,10 @@ Lowerer::Val Lowerer::call(const Expr &e, Type *want) {
           d.error(e.loc, "E0415", "what " + tc.str(vt) + " points to may own other values").help("'drop(...)' releases those and the memory");
           return errorVal();
         }
+        if (Type *o = vt->isPtrLike() ? tc.strip(vt->elem) : vt; o->isNominal() && o->decl->opaque) {
+          d.error(e.loc, "E0415", "only C knows how to release " + tc.str(o)).help("call the function of the C library that does");
+          return errorVal();
+        }
         if (vt->isPtrLike() && vt->own != Own::Owned) {
           d.error(e.args[0].value->loc, "E0415", "only @owned pointers may be freed, found " + tc.str(vt));
           return errorVal();
@@ -2135,6 +2139,28 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
   for (auto &a : e.args)
     if (!a.label.empty())
       d.error(a.value->loc, "E0344", "'" + n + "' does not use labels");
+  if (n == "arch" || n == "os" || n == "feature") { // RFC-0006
+    if (!count(1, 1))
+      return errorVal();
+    const Expr &a = *e.args[0].value;
+    if (n == "feature") {
+      if (a.kind != Expr::Str) {
+        d.error(a.loc, "E0343", "'feature' takes the name of a feature as a string");
+        return errorVal();
+      }
+      return constVal(Value::integer(P.opts.features.count(a.str)), tc.boolT);
+    }
+    auto &core = P.prelude()->symbols;
+    Decl *kinds = core.at(n == "arch" ? "Architecture" : "OS");
+    for (size_t k = 0; k < kinds->fields.size(); k++)
+      if (a.kind == Expr::Path && a.path.size() == 1 && kinds->fields[k].name == a.path[0].name)
+        return constVal(Value::integer(P.constant(core.at(n == "arch" ? "ARCH" : "TARGET_OS"), P.prelude()).first.i == (__int128)k), tc.boolT);
+    std::string all;
+    for (auto &f : kinds->fields)
+      all += (all.empty() ? "" : ", ") + f.name;
+    d.error(a.loc, "E0343", "this is not the name of " + std::string(n == "arch" ? "an architecture" : "an operating system")).help("one of " + all);
+    return errorVal();
+  }
   if (n == "format") { // RFC-0009 §5.3
     if (comptime_) {
       d.error(e.loc, "E1601", "cannot call 'format' in comptime context").note("a String lives on the heap");

@@ -1,0 +1,33 @@
+//! flags: --feature=fast -D LEVEL=3
+//! out: known none/linux size 3
+//! out: fast 1 slow 0
+//! out: log 7 hello
+// Imports that depend on the target and on options (RFC-0006).
+import config;
+
+comptime i32 LEVEL = 0;
+
+comptime if (arch(x86_64)) {
+    import arch.known;
+} else if (ARCH == Architecture::aarch64) {
+    import arch.known;
+} else {
+    import arch.missing;      // never looked for
+}
+
+comptime if (feature("fast") && config::WANTED == 1) {
+    import os.log;
+    comptime if (LEVEL > 2) {
+        import legacy "string.h";
+        fn length() -> usize { unsafe { return strlen("hello"); } }
+    }
+    fn write() { printf("log %d hello\n", log::level() + (i32)length() - 3); }
+} else {
+    fn write() { printf("quiet\n"); }
+}
+
+fn main() {
+    printf("known %s size %zu\n", match os(none) { true => "none/linux", false => known::name() }, known::SIZE);
+    printf("fast %d slow %d\n", (i32)feature("fast"), (i32)feature("slow"));
+    write();
+}
