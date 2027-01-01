@@ -51,7 +51,7 @@ build/c30c --help
 
 [Apache License 2.0 with LLVM Exceptions](LICENSE)
 (`Apache-2.0 WITH LLVM-exception`). Programs built with CC30 contain parts of its
-standard library; the exception lets you distribute them without conditions.
+standard library; the exception means you need not include this license or its notices with them.
 
 ## Compiler Repo Structure
 
