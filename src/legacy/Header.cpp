@@ -745,7 +745,7 @@ std::string firstError(const std::string &log, const std::string &tmp) {
 
 } // namespace
 
-Header readHeader(const std::string &name, const std::vector<std::string> &dirs) {
+Header readHeader(const std::string &name, const std::vector<std::string> &dirs, const std::vector<std::string> &flags) {
   Header h;
   TempDir tmp;
   if (tmp.path.empty()) {
@@ -762,6 +762,7 @@ Header readHeader(const std::string &name, const std::vector<std::string> &dirs)
       std::vector<std::string> cmd = {n, "-std=gnu17", "-w", "-fno-color-diagnostics", "-ferror-limit=0"};
       for (auto &d : dirs)
         cmd.push_back("-I" + d);
+      cmd.insert(cmd.end(), flags.begin(), flags.end());
       cmd.insert(cmd.end(), extra.begin(), extra.end());
       cmd.push_back(c);
       if (int st = run(cmd, out, err); st >= 0 && st != 127) {

@@ -51,7 +51,7 @@ endif()
 if(LLVM_LINK_LLVM_DYLIB)
   target_link_libraries(c30c PRIVATE LLVM)
 else()
-  llvm_map_components_to_libnames(LLVM_LIBS core passes native nativecodegen targetparser)
+  llvm_map_components_to_libnames(LLVM_LIBS core passes instrumentation x86 aarch64 targetparser)
   target_link_libraries(c30c PRIVATE ${LLVM_LIBS})
 endif()
 

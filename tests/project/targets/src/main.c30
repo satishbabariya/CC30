@@ -1,0 +1,4 @@
+import answer;
+fn main() {
+    printf("%s %d\n", match ARCH { Architecture::aarch64 => "arm", _ => "intel" }, answer::get());
+}

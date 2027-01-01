@@ -35,6 +35,7 @@ On Ubuntu 24.04:
 
 ```sh
 sudo apt-get install llvm-18-dev clang-18 cmake ninja-build g++ python3
+# optional, for more tests: gdb gcc-aarch64-linux-gnu qemu-user
 cmake -S . -B build -G Ninja && cmake --build build
 ctest --test-dir build --output-on-failure
 
@@ -60,6 +61,8 @@ shapes = { path = "../shapes" }
 
 `c30c build` compiles what changed to `target/debug/hello`. `c30c run`, `test`,
 `check` and `clean` work the same way, and `--release` optimizes.
+`--target=aarch64-linux` compiles for 64-bit ARM, and `--sanitize=address` or
+`thread` helps to find mistakes in `unsafe` and C code.
 
 ## License
 

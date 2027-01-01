@@ -10,6 +10,8 @@ struct CodeGenOptions {
   bool testMain = false; // generate an entry point that runs one @test by index
   bool wantMain = true;
   bool debug = false;    // -g
+  std::string triple;    // empty: this machine
+  enum Sanitize { None, Address, Thread } sanitize = None;
   std::string mainFile;  // for -g
 };
 

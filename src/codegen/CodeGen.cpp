@@ -10,6 +10,8 @@
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/Transforms/Instrumentation/AddressSanitizer.h"
+#include "llvm/Transforms/Instrumentation/ThreadSanitizer.h"
 #include "llvm/TargetParser/Host.h"
 #include <deque>
 
@@ -28,9 +30,15 @@ public:
         pair_(llvm::StructType::get(C, {ptr_, llvm::Type::getInt64Ty(C)})), fat_(llvm::StructType::get(C, {ptr_, ptr_})) {}
 
   bool run(const std::string &out) {
-    llvm::InitializeNativeTarget();
-    llvm::InitializeNativeTargetAsmPrinter();
-    std::string triple = llvm::sys::getDefaultTargetTriple(), err;
+    LLVMInitializeX86TargetInfo();
+    LLVMInitializeX86Target();
+    LLVMInitializeX86TargetMC();
+    LLVMInitializeX86AsmPrinter();
+    LLVMInitializeAArch64TargetInfo();
+    LLVMInitializeAArch64Target();
+    LLVMInitializeAArch64TargetMC();
+    LLVMInitializeAArch64AsmPrinter();
+    std::string triple = O.triple.empty() ? llvm::sys::getDefaultTargetTriple() : O.triple, err;
     auto *target = llvm::TargetRegistry::lookupTarget(triple, err);
     if (!target) {
       fprintf(stderr, "error: %s\n", err.c_str());
@@ -119,6 +127,16 @@ private:
               : O.opt == '3' ? llvm::OptimizationLevel::O3 : llvm::OptimizationLevel::Os;
     auto mpm = O.opt == '0' ? pb.buildO0DefaultPipeline(llvm::OptimizationLevel::O0)
                             : pb.buildPerModuleDefaultPipeline(lv);
+    if (O.sanitize != CodeGenOptions::None)
+      for (auto &f : M)
+        if (!f.isDeclaration())
+          f.addFnAttr(O.sanitize == CodeGenOptions::Address ? llvm::Attribute::SanitizeAddress : llvm::Attribute::SanitizeThread);
+    if (O.sanitize == CodeGenOptions::Address) {
+      mpm.addPass(llvm::AddressSanitizerPass({}));
+    } else if (O.sanitize == CodeGenOptions::Thread) {
+      mpm.addPass(llvm::ModuleThreadSanitizerPass());
+      mpm.addPass(llvm::createModuleToFunctionPassAdaptor(llvm::ThreadSanitizerPass()));
+    }
     mpm.run(M, mam);
   }
 

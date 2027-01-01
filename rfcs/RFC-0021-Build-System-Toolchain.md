@@ -148,6 +148,10 @@ constant, the project comes first, and `-D` before both.
 | `--sanitize=thread` | Enable ThreadSanitizer |
 | `--sanitize=undefined` | Enable UBSanitizer |
 
+The sanitizers look for mistakes in `unsafe` and C code. C files are compiled with
+the same option. `--sanitize=undefined` only applies to them, because CC30 code
+always checks for what it would find.
+
 ### 6.3 Warnings
 
 | Flag | Description |
@@ -188,6 +192,20 @@ Target triples follow the format: `<arch>-<os>[-<abi>]`
 | `arch` | `x86_64`, `aarch64`, `riscv64`, `arm` |
 | `os` | `linux`, `none` (bare-metal), `freebsd` |
 | `abi` | `gnu`, `musl`, `eabi` (optional) |
+
+The compiler knows the calling conventions of `x86_64` and `aarch64` on `linux` and
+`none`; the others need a compiler for them first. `none` implies `--freestanding`.
+
+Linking, C files and C headers need the tools and libraries of the target. `$CC` is
+used if it is set, then `<arch>-linux-<abi>-gcc`, then clang. A program for
+another machine cannot run here by itself, so `run` and `test` need a program that
+runs it:
+
+```
+c30c test --target=aarch64-linux --runner="qemu-aarch64 -L /usr/aarch64-linux-gnu"
+```
+
+The results go to `target/<target>/debug`.
 
 ---
 
