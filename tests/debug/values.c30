@@ -1,0 +1,117 @@
+//! gdb: up
+//! gdb: info locals
+//! out: node = {value = 1, next = 0x
+//! gdb: p *node.next
+//! out: {value = 2, next = 0x0, color = Green}
+//! gdb: p numbers
+//! out: {10, 20, 30}
+//! gdb: p name.data
+//! out: "hello"
+//! gdb: p name.length
+//! out: 5
+//! gdb: p slice.data[2]
+//! out: 30
+//! gdb: p shape.tag
+//! out: Box
+//! gdb: p shape.payload.Box
+//! out: {_0 = 7, _1 = 9}
+//! gdb: p pair.second
+//! out: true
+//! gdb: p meters
+//! out: 2.5
+//! gdb: p big
+//! out: 18446744073709551615
+//! gdb: ptype struct Node
+//! out: struct Node *next;
+//! gdb: continue
+//! gdb: up
+//! gdb: p x
+//! out: 100
+//! gdb: continue
+//! gdb: up
+//! gdb: p x
+//! out: 20
+//! gdb: continue
+//! gdb: up
+//! gdb: p width
+//! out: 7
+//! gdb: p height
+//! out: 9
+//! gdb: continue
+//! gdb: up
+//! gdb: p x + by
+//! out: 6
+//! gdb: backtrace
+//! out: main::closure (by=5) at 
+//! gdb: continue
+//! gdb: up
+//! gdb: p total
+//! out: 41
+//! gdb: p self->value
+//! out: 1
+//! gdb: backtrace
+//! out: Node::sum (self=0x
+//! gdb: continue
+//! gdb: up
+//! gdb: p a
+//! out: 1.5
+//! gdb: continue
+//! gdb: p counter
+//! out: 42
+// What a debugger shows at each `stop()`.
+
+enum Color : u8 { Red, Green = 5 }
+union Shape { Empty, Circle(f64), Box(i32, i64) }
+struct Node { i32 value; @borrowed Node*? next; Color color; }
+struct Pair<A, B> { A first; B second; }
+type Meters = f64;
+union Bits { u32 whole; f32 number; }
+
+static i32 counter = 41;
+
+@noinline fn stop() { }
+
+impl Node {
+    fn sum(@borrowed Self* self, i32 extra) -> i32 {
+        let total = self->value + extra;
+        stop();
+        return total;
+    }
+}
+
+fn largest<T>(T a, T b) -> T {
+    stop();
+    if (a > b) { return a; }
+    return b;
+}
+
+fn main() {
+    let last = Node { .value = 2, .next = null, .color = Color::Green };
+    let node = Node { .value = 1, .next = &last, .color = Color::Red };
+    let pair = Pair<i8, bool> { .first = -3, .second = true };
+    let shape = Shape::Box(7, 9);
+    let meters: Meters = 2.5;
+    let name = "hello";
+    i32[3] numbers = [10, 20, 30];
+    @borrowed array<i32> slice = &numbers;
+    let big = 18446744073709551615_u64;
+    stop();
+    let x = 1;
+    {
+        let x = x + 99;
+        stop();
+    }
+    for (let x in numbers) {
+        if (x == 20) { stop(); }
+    }
+    match shape {
+        Box(width, height) => { stop(); }
+        _ => { }
+    }
+    let adder = |i32 by| { stop(); return x + by; };
+    adder(5);
+    node.sum(40);
+    largest(1.5, 0.5);
+    unsafe { counter += 1; }
+    stop();
+}

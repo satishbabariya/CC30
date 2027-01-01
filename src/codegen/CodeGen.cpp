@@ -1,4 +1,5 @@
 #include "codegen/CodeGen.h"
+#include "codegen/Debug.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
@@ -47,6 +48,8 @@ public:
     M.setTargetTriple(triple);
     M.setDataLayout(tm->createDataLayout());
 
+    if (O.debug)
+      dbg_ = std::make_unique<DebugInfo>(P, M, O.mainFile, O.opt != '0');
     for (auto &f : P.instances())
       if (f->usedAtRuntime && f->decl->body)
         function(f.get());
@@ -58,6 +61,8 @@ public:
       if (queue_.empty() && onPanic_ && onPanic_->empty())
         definePanicHook();
     }
+    if (dbg_)
+      dbg_->finish();
     if (llvm::verifyModule(M, &llvm::errs())) {
       fprintf(stderr, "internal compiler error: generated invalid LLVM IR\n");
       return false;
@@ -661,6 +666,8 @@ private:
                                     ext ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage, init,
                                     n + (n.empty() ? "" : ext ? "_" : ".") + d->name);
     slot->setAlignment(align(c.second));
+    if (dbg_)
+      dbg_->global(d, c.second, slot);
     slot->setThreadLocal(d->threadLocal);
     return slot;
   }
@@ -677,6 +684,7 @@ private:
     trap_->addFnAttr(llvm::Attribute::NoInline);
     llvm::IRBuilder<>::InsertPointGuard g(ir);
     ir.SetInsertPoint(llvm::BasicBlock::Create(C, "", trap_));
+    ir.SetCurrentDebugLocation({});
     if (!P.opts.freestanding) {
       ir.CreateCall(libc("fflush", ir.getInt32Ty(), {ptr_}), {llvm::ConstantPointerNull::get(ptr_)});
       ir.CreateCall(libc("write", ir.getInt64Ty(), {ir.getInt32Ty(), ptr_, ir.getInt64Ty()}),
@@ -702,6 +710,7 @@ private:
   void definePanicHook() {
     llvm::IRBuilder<>::InsertPointGuard g(ir);
     ir.SetInsertPoint(llvm::BasicBlock::Create(C, "", onPanic_));
+    ir.SetCurrentDebugLocation({});
     if (std::any_of(fns_.begin(), fns_.end(), [](auto &x) { return x.first->mod->isPrelude && x.first->decl->name == "start"; }))
       ir.CreateCall(function(P.panicHook()));
     ir.CreateRetVoid();
@@ -731,6 +740,8 @@ private:
     B = &f.body;
     fn_ = function(&f);
     ir.SetInsertPoint(llvm::BasicBlock::Create(C, "entry", fn_));
+    ir.SetCurrentDebugLocation({});
+    visible_ = dbg_ && dbg_->begin(f, fn_);
     slots_.clear();
     unsigned arg = 0;
     Abi how = abi(f.params, f.ret, false, f.captures);
@@ -767,6 +778,8 @@ private:
       else
         ir.CreateAlignedStore(v, slots_[i], align(t));
     }
+    if (visible_)
+      dbg_->variables(f, slots_, ir.GetInsertBlock());
     // Only blocks that can run; the rest may hold half-finished code.
     std::vector<bool> live(B->blocks.size());
     std::vector<int> stack = {0};
@@ -793,8 +806,13 @@ private:
       if (!live[b])
         continue;
       ir.SetInsertPoint(blocks_[b]);
-      for (auto &s : B->blocks[b].stmts)
+      for (auto &s : B->blocks[b].stmts) {
+        if (visible_)
+          ir.SetCurrentDebugLocation(dbg_->at(s.loc));
         inst(s);
+      }
+      if (visible_)
+        ir.SetCurrentDebugLocation(dbg_->at(B->blocks[b].term.loc));
       term(B->blocks[b].term);
     }
   }
@@ -1467,6 +1485,7 @@ private:
   llvm::PointerType *ptr_;
   llvm::StructType *pair_; // string and array<T>: { data, length }
   llvm::StructType *fat_;  // pointer to a @dynamic protocol: { address, functions }
+  std::unique_ptr<DebugInfo> dbg_;
   llvm::Function *trap_ = nullptr, *onPanic_ = nullptr;
   std::map<Type *, StructInfo> structs_;
   std::map<FnInst *, llvm::Function *> fns_;
@@ -1478,6 +1497,7 @@ private:
   FnInst *inst_ = nullptr;
   Body *B = nullptr;
   llvm::Function *fn_ = nullptr;
+  bool visible_ = false; // to debuggers
   std::vector<LV> slots_;
   std::vector<llvm::BasicBlock *> blocks_;
 };

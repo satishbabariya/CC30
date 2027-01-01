@@ -91,6 +91,7 @@ bool Lowerer::closureBody(Type *want) {
   unsigned before = d.errors();
   const Decl &fn = *closure_->fn;
   push();
+  scopeEnd_ = fn.body->loc.end;
   if (want && want->args.size() != fn.params.size())
     d.error(closure_->loc, "E0343", "this closure takes " + std::to_string(fn.params.size()) + " parameter" +
                                         (fn.params.size() == 1 ? "" : "s") + ", but " + tc.str(want) + " is expected");

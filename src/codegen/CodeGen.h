@@ -9,6 +9,8 @@ struct CodeGenOptions {
   char opt = '0'; // 0 1 2 3 s
   bool testMain = false; // generate an entry point that runs one @test by index
   bool wantMain = true;
+  bool debug = false;    // -g
+  std::string mainFile;  // for -g
 };
 
 // Writes `out`; returns false after printing an error.

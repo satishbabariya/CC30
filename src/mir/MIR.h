@@ -158,6 +158,7 @@ struct Local {
   Loc loc;
   bool isParam = false, isLet = false;
   bool isGuard = false; // holds a lock while it exists
+  uint32_t from = 0, to = 0; // named ones: where the source can use it
 };
 
 struct Body {
