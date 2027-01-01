@@ -119,6 +119,7 @@ struct Stmt {
   StmtP init, s1, s2;
   std::vector<StmtP> body;
   bool onErr = false;
+  bool spawns = false; // starts scoped threads, which end with this block
 };
 
 struct Param {
@@ -157,6 +158,7 @@ struct Decl {
   Loc loc, nameLoc;
   std::string name;
   bool exported = false, isExtern = false, isComptime = false, isUnsafe = false, variadic = false;
+  bool threadLocal = false;    // Static
   std::vector<Attr> attrs;
   std::vector<GenericParam> generics;
   std::vector<Param> params;

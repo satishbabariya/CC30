@@ -260,9 +260,21 @@ template <class F> static bool anyPart(TypeCtx &c, Type *t, F f) {
 
 bool TypeCtx::isCopy(Type *t) {
   return !anyPart(*this, t, [&](Type *x) {
-    return (x->isPtrLike() && (x->own == Own::Owned || (x->own == Own::Borrowed && x->mut))) || x->k == TK::Infer ||
+    return (x->isPtrLike() && (x->own == Own::Owned || (x->own == Own::Borrowed && x->mut))) || x->k == TK::Infer || isAtomic(x) ||
            (x->k == TK::Closure && x->closure() != ClosureKind::Shared);
   });
+}
+bool TypeCtx::hasAtomic(Type *t) {
+  return anyPart(*this, t, [&](Type *x) { return isAtomic(x); });
+}
+bool TypeCtx::isShared(Type *t) {
+  t = strip(t);
+  if (t->k == TK::Array)
+    return isShared(t->elem);
+  if (t->k != TK::Struct || isAtomic(t) || t->decl == mutexDecl)
+    return t->k == TK::Struct;
+  complete(t);
+  return !t->fields.empty() && std::all_of(t->fields.begin(), t->fields.end(), [&](FieldT &f) { return isShared(f.type); });
 }
 bool TypeCtx::needsFree(Type *t) {
   return anyPart(*this, t, [](Type *x) { return (x->isPtrLike() || x->k == TK::Closure) && x->own == Own::Owned; });

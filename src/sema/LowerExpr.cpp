@@ -8,7 +8,7 @@ using namespace mir;
 
 static const std::set<std::string> kBuiltins = {"printf",    "panic",     "assert",        "assert_eq", "assert_ne",
                                                 "assert_ok", "assert_err", "static_assert", "bitcast",   "drop",
-                                                "needs_free"};
+                                                "needs_free", "has_borrow"};
 
 void Lowerer::mismatch(Type *want, Type *have, Loc l, const char *what) {
   if (tc.shallow(want)->k == TK::Error || tc.shallow(have)->k == TK::Error)
@@ -34,6 +34,15 @@ Lowerer::Val Lowerer::coerce(Val v, Type *to, Loc l, const char *what) {
     if (from->k == TK::Never)
       v.op = constant({}, to);
     return v;
+  }
+  if (tc.isAtomic(to) && !tc.isAtomic(from) && from->k != TK::Infer) { // its first value
+    v = coerce(v, to->args[0], l, what);
+    if (tc.shallow(v.ty)->k == TK::Error)
+      return v;
+    Rvalue r;
+    r.k = Rvalue::Agg;
+    r.ops = {v.op};
+    return fromRvalue(r, to, l);
   }
   auto convert = [&](CastK k) {
     Rvalue r;
@@ -141,6 +150,8 @@ Lowerer::Val Lowerer::exprTo(const Expr &e, Type *to, const char *what) {
 }
 
 Lowerer::Val Lowerer::expr(const Expr &e, Type *want) {
+  if (want && tc.isAtomic(want)) // usually given its first value
+    want = tc.shallow(want)->args[0];
   Val v = expr1(e, want);
   v.op.ty = v.ty;
   return v;
@@ -381,6 +392,10 @@ Lowerer::Val Lowerer::pathValue(const Expr &e, Type *want) {
     d.error(e.loc, "E0321", "'" + r.name + "' can only be called");
     return errorVal();
   case PathRes::Fn: {
+    if (!r.fn.decl->body && !r.fn.decl->isExtern && r.fn.mod->isPrelude) {
+      d.error(e.loc, "E0321", "'" + r.fn.decl->name + "' can only be called");
+      return errorVal();
+    }
     for (auto &t : r.fn.env.types)
       if (tc.hasInfer(t.second)) {
         d.error(e.loc, "E0301", "a generic function needs explicit type arguments to be used as a value");
@@ -590,12 +605,20 @@ Lowerer::PlaceV Lowerer::place(const Expr &e, bool forWrite) {
       v.ty = tc.shallow(v.ty);
       return v;
     }
-    if (r.k == PathRes::Static)
-      needUnsafe(e.loc, "using a mutable static variable");
+    // Only the value of a variable of this thread can be used safely: a borrow
+    // could overlap with one that another function holds. What is made for
+    // sharing between threads can only be borrowed.
+    bool local = r.k == PathRes::Static && r.decl->threadLocal;
+    Type *st0 = r.type ? tc.strip(r.type) : tc.error;
+    bool scalar = st0->k == TK::Int || st0->k == TK::Float || st0->k == TK::Bool || st0->k == TK::Enum || st0->k == TK::Fn ||
+                  (st0->k == TK::Ptr && st0->own == Own::Raw);
+    bool shared = r.k == PathRes::Static && !local && !inUnsafe() && tc.isShared(r.type);
+    if (r.k == PathRes::Static && !(local && scalar) && !shared)
+      needUnsafe(e.loc, local ? "using a thread-local variable of type " + tc.str(r.type) : "using a mutable static variable");
     if (r.k == PathRes::Static || (r.k == PathRes::Global && r.type->k != TK::Error)) {
       Value g = Value::of(Value::Global);
       g.global = r.decl;
-      bool st = r.k == PathRes::Static;
+      bool st = r.k == PathRes::Static && !shared;
       Val ptr = constVal(g, tc.ptr(r.type, st ? Own::Raw : Own::Borrowed, false, false));
       PlaceV v;
       v.p = toPlace(ptr, e.loc).with(Proj::Deref);
@@ -604,6 +627,7 @@ Lowerer::PlaceV Lowerer::place(const Expr &e, bool forWrite) {
       v.at = r.decl->nameLoc;
       if (!st)
         v.m = Mutability::Shared;
+      v.threadLocal = local;
       return v;
     }
     break;
@@ -743,6 +767,8 @@ Lowerer::Val Lowerer::refTo(const PlaceV &p, bool mut, Loc l) {
   Type *t = tc.shallow(p.ty);
   if (t->k == TK::Error)
     return errorVal();
+  if (p.threadLocal)
+    needUnsafe(l, "borrowing a thread-local variable");
   Rvalue r;
   r.k = Rvalue::Ref;
   r.mut = mut;
@@ -1270,7 +1296,7 @@ Lowerer::Val Lowerer::arrayLit(const Expr &e, Type *want) {
     Val v = expr(x, elem);
     if (!elem)
       elem = tc.shallow(v.ty);
-    if (tc.shallow(v.ty) != elem && !tc.shallow(v.ty)->isPtrLike() && tc.shallow(v.ty)->k != TK::Null &&
+    if (tc.shallow(v.ty) != elem && !tc.isAtomic(elem) && !tc.shallow(v.ty)->isPtrLike() && tc.shallow(v.ty)->k != TK::Null &&
         !tc.unify(v.ty, elem)) {
       d.error(x.loc, "E0339", "conflicting element types " + tc.str(elem) + " and " + tc.str(v.ty));
       return errorVal();
@@ -1397,6 +1423,8 @@ Lowerer::Val Lowerer::call(const Expr &e, Type *want) {
         emit(std::move(i));
         return constVal(Value::of(Value::Unit), tc.voidT);
       }
+      if (r.fn.mod->isPrelude && !r.fn.impl && !r.fn.decl->body && !r.fn.decl->isExtern)
+        return r.fn.decl->name == "spawn_scoped" ? spawnScoped(e) : atomicCall(r.fn.decl->name, e);
       return finishCall(r.fn, e, nullptr, want);
     case PathRes::None:
       return errorVal();
@@ -1441,6 +1469,8 @@ Lowerer::Val Lowerer::call(const Expr &e, Type *want) {
       d.error(f.loc, "E0342", "'" + f.op + "' does not take 'self'").help("call it as '" + tc.str(t) + "::" + f.op + "(...)'");
       return errorVal();
     }
+    if (m.mod->isPrelude && !m.decl->body)
+      return lockCall(e, obj);
     return finishCall(m, e, &obj, want);
   }
   return isPlaceKind(f) ? callPlace(place(f), e) : callPointer(expr(f), e);
@@ -1533,6 +1563,169 @@ Lowerer::Val Lowerer::callPointer(Val fn, const Expr &e) {
   return callArgs(t, e, i.args) ? callResult(std::move(i), t->elem) : errorVal();
 }
 
+Lowerer::Val Lowerer::core(const char *name, std::vector<Val> args, Loc l) {
+  FnRef f = P.genericRef(P.prelude()->symbols.at(name), P.prelude());
+  Signature s = P.signature(f);
+  Inst i{};
+  i.k = Inst::Call;
+  i.loc = l;
+  i.callee.decl = f.decl;
+  i.callee.mod = f.mod;
+  i.callee.env = f.env;
+  for (size_t n = 0; n < args.size(); n++) {
+    Val v = coerce(args[n], s.params[n], l);
+    if (tc.shallow(v.ty)->k == TK::Error)
+      return errorVal();
+    i.args.push_back(v.op);
+  }
+  return callResult(std::move(i), s.ret);
+}
+
+// load, store, exchange, fetch_... and compare_exchange (RFC-0008 §4.2)
+Lowerer::Val Lowerer::atomicCall(const std::string &op, const Expr &e) {
+  if (comptime_) {
+    d.error(e.loc, "E1601", "atomic operations only work at run time");
+    return errorVal();
+  }
+  size_t values = op == "load" ? 0 : op == "compare_exchange" ? 2 : 1;
+  if (e.args.size() < values + 1 || e.args.size() > values + 2) {
+    d.error(e.loc, "E0343", "'" + op + "' takes an atomic" + (values == 0 ? "" : values == 1 ? ", a value" : ", the expected and the new value") +
+                                " and optionally a memory ordering");
+    return errorVal();
+  }
+  int order = 4;
+  if (e.args.size() == values + 2) {
+    const Expr &o = *e.args.back().value;
+    auto *at = std::end(kOrderings);
+    if (o.kind == Expr::Path && (o.path.size() == 1 || (o.path.size() == 2 && o.path[0].name == "Ordering")))
+      at = std::find(std::begin(kOrderings), std::end(kOrderings), o.path.back().name);
+    order = at - kOrderings;
+    if (order == 5) {
+      d.error(o.loc, "E0802", "expected a memory ordering").help("one of Relaxed, Acquire, Release, AcquireRelease and SequentiallyConsistent");
+      return errorVal();
+    }
+    if ((op == "load" && (order == 2 || order == 3)) || (op == "store" && (order == 1 || order == 3))) {
+      d.error(o.loc, "E0802", "a " + op + " cannot have " + kOrderings[order] + " ordering")
+          .help(op == "load" ? "use Acquire" : "use Release");
+      return errorVal();
+    }
+    if (order == 0)
+      needUnsafe(o.loc, "Relaxed ordering");
+  }
+  const Expr &a = *e.args[0].value;
+  Val ptr;
+  if (isPlaceKind(a)) {
+    PlaceV p = place(a);
+    ptr = tc.isAtomic(p.ty) ? refTo(p, false, a.loc) : use(p, a.loc);
+  } else {
+    ptr = expr(a);
+  }
+  Type *pt = tc.shallow(ptr.ty);
+  if (pt->k == TK::Error)
+    return errorVal();
+  if (pt->k != TK::Ptr || !tc.isAtomic(pt->elem)) {
+    d.error(a.loc, "E0304", "'" + op + "' needs an atomic value, found " + tc.str(pt));
+    return errorVal();
+  }
+  Type *at = tc.shallow(pt->elem), *t = tc.shallow(at->args[0]);
+  if (op.rfind("fetch_", 0) == 0) {
+    Type *s = tc.strip(t);
+    bool bits = op == "fetch_and" || op == "fetch_or" || op == "fetch_xor";
+    if (s->k != TK::Int && !(bits && s->k == TK::Bool)) {
+      d.error(e.loc, "E0304", "'" + op + "' does not work on " + tc.str(at));
+      return errorVal();
+    }
+  }
+  if (pt->own == Own::Raw)
+    needUnsafe(a.loc, "using a raw pointer");
+  else
+    ptr = coerce(ptr, tc.ptr(at, Own::Borrowed, false, false), a.loc);
+  Inst i{};
+  i.k = Inst::Call;
+  i.loc = e.loc;
+  i.callee.k = Callee::Atomic;
+  i.callee.order = order;
+  i.msg = op;
+  i.args.push_back(pinned(ptr, a.loc).op);
+  std::vector<Val> vals;
+  for (size_t n = 1; n <= values; n++) {
+    vals.push_back(pinned(exprTo(*e.args[n].value, t, "argument"), e.loc));
+    if (tc.shallow(vals.back().ty)->k == TK::Error)
+      return errorVal();
+    i.args.push_back(vals.back().op);
+  }
+  Val old = callResult(std::move(i), op == "store" ? tc.voidT : t);
+  return op == "compare_exchange" ? core("exchanged", {old, vals[0]}, e.loc) : old;
+}
+
+// `let guard = m.lock();`: the lock is released when the block ends.
+Lowerer::Val Lowerer::lockCall(const Expr &e, const PlaceV &m) {
+  if (&e != letInit_) {
+    d.error(e.loc, "E0804", "the result of 'lock()' must be given a name, which says how long the lock is held")
+        .help("write 'let guard = ...lock();', or use 'with(|value| ...)' to hold it for one expression");
+    return errorVal();
+  }
+  if (!e.args.empty()) {
+    d.error(e.loc, "E0343", "'lock' takes no arguments");
+    return errorVal();
+  }
+  if (!inUnsafe())
+    for (auto &s : scopes_)
+      for (auto &a : s.actions)
+        if (a.unlock) {
+          d.error(e.loc, "E0805", "this function already holds a lock here; taking a second one could deadlock")
+              .note(B.locals[a.local].loc, "locked here")
+              .help("end the block that holds the first lock, or take both in an 'unsafe' block and always in the same order");
+          return errorVal();
+        }
+  Val g = core("lock_begin", {refTo(m, false, e.loc)}, e.loc);
+  // It must outlive the scope of the initializer.
+  auto &outer = scopes_[scopes_.size() - 2].actions;
+  Action a;
+  a.local = g.op.place.local;
+  B.locals[a.local].isGuard = true;
+  auto &inner = scopes_.back().actions;
+  inner.erase(std::find_if(inner.begin(), inner.end(), [&](const Action &x) { return x.local == a.local; }));
+  outer.push_back(a);
+  a.unlock = true;
+  outer.push_back(a);
+  PlaceV p;
+  p.p = g.op.place;
+  p.ty = g.ty;
+  return core("lock_enter", {refTo(p, true, e.loc), constVal(Value::integer(inUnsafe()), tc.boolT),
+                             constVal(Value::str(d.str(e.loc)), tc.string)}, e.loc);
+}
+
+Lowerer::Val Lowerer::spawnScoped(const Expr &e) {
+  Val unit = constVal(Value::of(Value::Unit), tc.voidT);
+  if (e.args.size() != 1) {
+    d.error(e.loc, "E0343", "'spawn_scoped' takes one closure");
+    return unit;
+  }
+  if (comptime_) {
+    d.error(e.loc, "E1601", "threads cannot be started at compile time");
+    return unit;
+  }
+  size_t s = scopes_.size();
+  while (s && scopes_[s - 1].threads < 0)
+    s--;
+  if (!s) {
+    d.error(e.loc, "E0806", "'spawn_scoped' needs a block that the thread ends with").help("write '{ spawn_scoped(...); }'");
+    return unit;
+  }
+  Type *want = tc.closure({}, tc.voidT, ClosureKind::Mut);
+  Val c = expr(*e.args[0].value, want);
+  Type *t = tc.shallow(c.ty);
+  if (!(t->k == TK::Closure && t->closure() == ClosureKind::Once)) // one that gives something away is fine too
+    c = coerce(c, want, e.args[0].value->loc, "argument");
+  if (tc.shallow(c.ty)->k == TK::Error)
+    return unit;
+  PlaceV scope;
+  scope.p.local = scopes_[s - 1].threads;
+  scope.ty = B.locals[scope.p.local].ty;
+  return core("scope_start", {refTo(scope, true, e.loc), c}, e.loc);
+}
+
 Lowerer::Val Lowerer::finishCall(FnRef f, const Expr &e, const PlaceV *self, Type *want) {
   Decl &dc = *f.decl;
   if (dc.isExtern)
@@ -1561,7 +1754,7 @@ Lowerer::Val Lowerer::finishCall(FnRef f, const Expr &e, const PlaceV *self, Typ
       return errorVal();
     return constVal(std::move(v), t);
   }
-  if (comptime_ && !dc.isComptime) {
+  if (comptime_ && !dc.isComptime && !isConstructor(f.mod, dc)) {
     d.error(e.loc, "E1601", "cannot call non-comptime function '" + dc.name + "' in comptime context")
         .note(dc.loc, "declare it 'comptime fn' if it can run during compilation");
     return errorVal();
@@ -1909,9 +2102,11 @@ Lowerer::Val Lowerer::builtinCall(const std::string &n, const Expr &e, Type *wan
     }
     return typeOf(*as[0], PtrDefault::Raw);
   };
-  if (n == "needs_free") {
+  if (n == "needs_free" || n == "has_borrow") {
     Type *t = typeArg();
-    return t->k == TK::Error || !count(0, 0) ? errorVal() : constVal(Value::integer(tc.needsFree(t)), tc.boolT);
+    return t->k == TK::Error || !count(0, 0)
+               ? errorVal()
+               : constVal(Value::integer(n == "needs_free" ? tc.needsFree(t) : tc.hasBorrow(t)), tc.boolT);
   }
   if (n == "bitcast") { // RFC-0003 §14.2
     Type *t = typeArg();

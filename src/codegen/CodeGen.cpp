@@ -49,6 +49,8 @@ public:
       FnInst *f = queue_.front();
       queue_.pop_front();
       define(*f);
+      if (queue_.empty() && onPanic_ && onPanic_->empty())
+        definePanicHook();
     }
     if (llvm::verifyModule(M, &llvm::errs())) {
       fprintf(stderr, "internal compiler error: generated invalid LLVM IR\n");
@@ -327,6 +329,7 @@ private:
                                     ext ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage, init,
                                     n + (n.empty() ? "" : ext ? "_" : ".") + d->name);
     slot->setAlignment(align(c.second));
+    slot->setThreadLocal(d->threadLocal);
     return slot;
   }
 
@@ -350,11 +353,29 @@ private:
     die();
     return trap_;
   }
-  void die() {
+  // Ends the process, or only the current thread if it is not the main one.
+  void stop() {
+    if (P.panicHook()) {
+      if (!onPanic_)
+        onPanic_ = llvm::Function::Create(llvm::FunctionType::get(ir.getVoidTy(), false), llvm::Function::InternalLinkage, "c30.on_panic", M);
+      ir.CreateCall(onPanic_);
+    }
     if (P.opts.freestanding)
       ir.CreateIntrinsic(llvm::Intrinsic::trap, {}, {});
     else
       ir.CreateCall(libc("abort", ir.getVoidTy(), {}));
+  }
+  // It only has work to do if the program can start threads, which is known
+  // once everything else is generated.
+  void definePanicHook() {
+    llvm::IRBuilder<>::InsertPointGuard g(ir);
+    ir.SetInsertPoint(llvm::BasicBlock::Create(C, "", onPanic_));
+    if (std::any_of(fns_.begin(), fns_.end(), [](auto &x) { return x.first->mod->isPrelude && x.first->decl->name == "start"; }))
+      ir.CreateCall(function(P.panicHook()));
+    ir.CreateRetVoid();
+  }
+  void die() {
+    stop();
     ir.CreateUnreachable();
   }
   // Continues only if `ok` holds.
@@ -857,6 +878,35 @@ private:
     ir.CreateCall(libc(callee, ir.getInt32Ty(), fixed, true), args);
   }
 
+  void atomic(const Inst &s) {
+    static const llvm::AtomicOrdering orders[] = {llvm::AtomicOrdering::Monotonic, llvm::AtomicOrdering::Acquire,
+                                                  llvm::AtomicOrdering::Release, llvm::AtomicOrdering::AcquireRelease,
+                                                  llvm::AtomicOrdering::SequentiallyConsistent};
+    auto order = orders[s.callee.order];
+    Type *at = tc.shallow(tc.strip(s.args[0].ty)->elem), *t = at->args[0];
+    Align al(tc.layout(t).size);
+    LV p = value(s.args[0]), r;
+    if (s.msg == "load") {
+      auto *l = ir.CreateAlignedLoad(type(t), p, al);
+      l->setAtomic(order);
+      r = l;
+    } else if (s.msg == "store") {
+      ir.CreateAlignedStore(value(s.args[1]), p, al)->setAtomic(order);
+      return;
+    } else if (s.msg == "compare_exchange") {
+      auto *x = ir.CreateAtomicCmpXchg(p, value(s.args[1]), value(s.args[2]), al, order,
+                                       llvm::AtomicCmpXchgInst::getStrongestFailureOrdering(order));
+      r = ir.CreateExtractValue(x, 0);
+    } else {
+      static const std::map<std::string, llvm::AtomicRMWInst::BinOp> ops = {
+          {"exchange", llvm::AtomicRMWInst::Xchg}, {"fetch_add", llvm::AtomicRMWInst::Add}, {"fetch_sub", llvm::AtomicRMWInst::Sub},
+          {"fetch_and", llvm::AtomicRMWInst::And}, {"fetch_or", llvm::AtomicRMWInst::Or},   {"fetch_xor", llvm::AtomicRMWInst::Xor}};
+      r = ir.CreateAtomicRMW(ops.at(s.msg), p, value(s.args[1]), al, order);
+    }
+    Addr d = addr(s.dest);
+    ir.CreateAlignedStore(r, d.p, d.a);
+  }
+
   void call(const Inst &s) {
     auto &c = s.callee;
     if (c.k == Callee::Printf)
@@ -870,10 +920,12 @@ private:
         for (char ch : where)
           esc += ch == '%' ? std::string("%%") : std::string(1, ch);
         format(s, "panic: ", "\n  at " + esc + "\n", {ir.getInt32(2)}, "dprintf");
-        ir.CreateCall(libc("abort", ir.getVoidTy(), {}));
+        stop();
       }
       return;
     }
+    if (c.k == Callee::Atomic)
+      return atomic(s);
     if (c.k == Callee::StaticAssert)
       return;
     if (c.k == Callee::Release) {
@@ -1029,7 +1081,7 @@ private:
   llvm::IRBuilder<> ir;
   llvm::PointerType *ptr_;
   llvm::StructType *pair_; // string and array<T>: { data, length }
-  llvm::Function *trap_ = nullptr;
+  llvm::Function *trap_ = nullptr, *onPanic_ = nullptr;
   std::map<Type *, StructInfo> structs_;
   std::map<FnInst *, llvm::Function *> fns_;
   std::map<Decl *, llvm::GlobalVariable *> globals_;

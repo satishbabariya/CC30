@@ -298,6 +298,15 @@ private:
           continue;
         std::string n = placeName(tc, B, p), root = rootName(p);
         DiagRecord *e;
+        if (B.locals[p.local].isGuard) { // accessed again only to release the lock
+          if (a == Access::Dead)
+            return;
+          auto &r = P.diag.error(k.loc, "E0807", "a borrow of the locked value is used after the lock is released");
+          r.note(l, "the lock is released at the end of the block that this is in");
+          if (Loc u; laterUse(v, bb, at, u))
+            r.note(u, "borrow later used here");
+          return;
+        }
         const char *kind = k.mut ? "mutable borrow occurs here" : "immutable borrow occurs here";
         switch (a) {
         case Access::BorrowMut:

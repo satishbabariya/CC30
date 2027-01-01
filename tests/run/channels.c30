@@ -1,0 +1,87 @@
+//! out: sum 4950
+//! out: full 3
+//! out: empty
+//! out: closed 9
+//! out: end
+//! out: owned 0 1 2
+//! out: same 60
+// RFC-0008 §7: channels move messages between threads.
+fn produce(Sender<i32> tx, i32 from, i32 to) {
+    for (var i32 i = from; i < to; i++) {
+        match tx.send(i) { Ok(_) => {}, Err(_) => panic("closed") }
+    }
+    drop(tx);
+}
+
+fn main() -> Result<(), MemError> {
+    let Channel<i32> ch = channel(4);
+    let tx = move(ch.sender);
+    let rx = move(ch.receiver);
+    for (var i32 i = 0; i < 10; i++) {
+        let mine = tx.clone();
+        spawn(move || produce(move(mine), i * 10, i * 10 + 10)).detach();
+    }
+    drop(tx);
+    var i32 sum = 0;
+    while let Some(v) = rx.recv() { sum += v; }
+    drop(rx);
+    printf("sum %d\n", sum);
+
+    let Channel<i32> small = channel(2);
+    let s = move(small.sender);
+    let r = move(small.receiver);
+    match s.try_send(1) { Ok(_) => {}, Err(_) => panic("1") }
+    match s.try_send(2) { Ok(_) => {}, Err(_) => panic("2") }
+    match s.try_send(3) { Ok(_) => panic("3"), Err(TrySendError::Full(v)) => printf("full %d\n", v), Err(TrySendError::Closed(_)) => panic("3") }
+    let a = r.recv();
+    let b = r.recv();
+    match r.try_recv() { Ok(_) => panic("4"), Err(TryRecvError::Empty) => printf("empty\n"), Err(TryRecvError::Closed) => panic("4") }
+    drop(r);
+    match s.send(9) { Ok(_) => panic("5"), Err(back) => printf("closed %d\n", back) }
+    drop(s);
+
+    let Channel<@owned i32*> boxes = channel(1);
+    let bs = move(boxes.sender);
+    let br = move(boxes.receiver);
+    let t = spawn(move || {
+        for (var i32 i = 0; i < 3; i++) {
+            match alloc<i32>(1) {
+                Ok(p) => {
+                    *p = i;
+                    match bs.send(move(p)) { Ok(_) => {}, Err(back) => { free(back); } }
+                }
+                Err(_) => {}
+            }
+        }
+        drop(bs);
+    });
+    var i32[3] got = [9, 9, 9];
+    var usize n = 0;
+    while let Some(p) = br.recv() {
+        got[n] = *p;
+        n += 1;
+        free(p);
+    }
+    match br.try_recv() { Ok(p) => { free(p); }, Err(TryRecvError::Closed) => printf("end\n"), Err(TryRecvError::Empty) => {} }
+    drop(br);
+    match t.join() { Ok(_) => {}, Err(_) => {} }
+    printf("owned %d %d %d\n", got[0], got[1], got[2]);
+
+    // One receiver shared by several scoped threads.
+    let Channel<i32> work = channel(3);
+    let wt = move(work.sender);
+    let wr = move(work.receiver);
+    let atomic<i32> seen = 0;
+    {
+        for (var i32 i = 0; i < 3; i++) {
+            spawn_scoped(|| { while let Some(v) = wr.recv() { fetch_add(seen, v); } });
+        }
+        spawn_scoped(move || {
+            for (var i32 i = 0; i < 6; i++) { match wt.send(10) { Ok(_) => {}, Err(_) => {} } }
+            drop(wt);
+        });
+    }
+    drop(wr);
+    printf("same %d\n", load(seen));
+    return Ok(());
+}

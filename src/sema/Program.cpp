@@ -34,7 +34,7 @@ Program::Program(Diag &d, Options o) : diag(d), opts(std::move(o)) {
 Module *Program::loadFile(const std::string &path, const std::string &text, const std::string &expect, Loc from) {
   auto m = std::make_unique<Module>();
   m->path = path;
-  m->ast = parseModule(diag, diag.addFile(path, text));
+  m->ast = parseModule(diag, diag.addFile(path, text), path == "<prelude>");
   m->name = m->ast.name;
   if (!expect.empty() && m->name != expect)
     diag.error(from, "E0603", "expected '" + path + "' to declare 'module " + expect + ";'");
@@ -71,6 +71,8 @@ bool Program::load(const std::vector<std::string> &files, const std::string &roo
   for (auto *m : order_)
     collect(m, m->ast.decls);
   resultDecl_ = prelude_->symbols.at("Result");
+  tc.atomicDecl = prelude_->symbols.at("atomic");
+  tc.mutexDecl = prelude_->symbols.at("Mutex");
   for (auto *m : order_)
     resolveComptimeIfs(m, m->ast.decls);
   return true;
@@ -241,6 +243,11 @@ Type *Program::nominalType(Decl *d, Module *m, const std::vector<TypeExprP> &arg
   static const std::map<Decl::Kind, TK> k = {{Decl::Struct, TK::Struct},     {Decl::Union, TK::Union},
                                              {Decl::RawUnion, TK::RawUnion}, {Decl::Enum, TK::Enum},
                                              {Decl::Alias, TK::Alias}};
+  if (d == tc.atomicDecl)
+    if (Type *e = tc.strip(as[0]); e->k != TK::Int && e->k != TK::Bool && e->k != TK::Infer && !(e->k == TK::Ptr && e->own == Own::Raw)) {
+      diag.error(loc, "E0803", "there is no atomic " + tc.str(as[0])).help("use an integer, bool or @raw pointer, or protect the value with a Mutex");
+      return tc.error;
+    }
   Type *t = tc.nominal(k.at(d->kind), d, m, std::move(as));
   // RFC-0003 §10 makes aliases strong. That only makes sense for scalars:
   // `type CopyFn = fn(...)` and similar names are used interchangeably with
@@ -645,7 +652,9 @@ FnInst *Program::instance(const FnRef &f) {
     inst->linkName = "main.main";
   if (f.decl->exported && !f.mod->isPrelude && !f.decl->isExtern) {
     static const std::set<std::string> kRuntime = {"abort", "atoi", "calloc", "dprintf", "fflush", "free",
-                                                   "memcmp", "memcpy", "memset", "printf", "realloc", "write"};
+                                                   "memcmp", "memcpy", "memset", "printf", "realloc", "write",
+                                                   "pthread_create", "pthread_join", "pthread_detach", "pthread_exit",
+                                                   "sched_yield", "syscall", "usleep"};
     if (kRuntime.count(inst->linkName) && !opts.freestanding)
       diag.error(f.decl->nameLoc, "E0610", "exporting '" + inst->linkName + "' would replace a C function that the compiler relies on")
           .help("give the file a 'module' name");
@@ -653,8 +662,12 @@ FnInst *Program::instance(const FnRef &f) {
     if (!fresh && it->second != f.decl)
       diag.error(f.decl->nameLoc, "E0610", "the symbol '" + inst->linkName + "' is exported twice").note(it->second->nameLoc, "also here");
   }
+  FnInst *made = slot;
   insts_.push_back(std::move(inst));
-  return slot;
+  if (f.mod->isPrelude && f.decl->name == "start" && !panicHook_) { // from now on there are threads
+    panicHook_ = instance({prelude_->symbols.at("thread_panic"), prelude_, nullptr, {}});
+  }
+  return made;
 }
 
 FnInst *Program::closureInst(const FnInst &in, Decl *fn, const GenericEnv &env) {
@@ -745,7 +758,13 @@ bool Program::lower(FnInst *f) {
     unsigned before = diag.errors();
     lowerFunction(*this, *f);
     f->failed = diag.errors() != before;
-  } else if (!f->decl->isExtern) {
+    // What a library function refuses is the fault of the code that uses it.
+    FnInst *at = f;
+    while (at->mod->isPrelude && at->user && at->user->mod->isPrelude)
+      at = at->user;
+    if (f->failed && at->mod->isPrelude && at->user)
+      diag.last().moveTo(at->usedAt, "checked here");
+  } else if (!f->decl->isExtern && !f->mod->isPrelude) { // the compiler implements some library functions
     diag.error(f->decl->loc, "E0703", "function '" + f->decl->name + "' has no body")
         .help("functions defined elsewhere are declared 'extern fn'");
     f->failed = true;
@@ -976,12 +995,15 @@ void Program::checkDecl(Module *m, Decl *d) {
     }
     break;
   case Decl::Const:
-    constant(d, m);
+    if (Type *t = constant(d, m).second; tc.hasAtomic(t))
+      diag.error(d->nameLoc, "E0803", "a constant cannot hold " + tc.str(t) + ", which threads change in place").help("use 'static'");
     break;
   case Decl::Static: {
     Type *t = resolveType(*d->type, {m, nullptr, PtrDefault::Required, false});
     Value v;
-    if (t->k != TK::Error && !d->value)
+    if (d->threadLocal && !d->value && tc.zeroable(t))
+      consts_[d] = {Value(), t}; // all zero
+    else if (t->k != TK::Error && !d->value)
       diag.error(d->nameLoc, "E1607", "'" + d->name + "' needs a value");
     else if (t->k != TK::Error && eval(*d->value, t, m, {}, v))
       consts_[d] = {v, t};

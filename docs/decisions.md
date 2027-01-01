@@ -10,7 +10,7 @@ to the language, so the RFC in question should be amended once it is confirmed.
 |---|---|---|---|
 | 1 | Do moves need `move(x)`? | RFC-0004 §6.1: transfer must be explicit. RFC-0019: `let b = a;` moves. Many examples pass owned values plainly. | Using an owned value where ownership is required moves it. `move(x)` is accepted and means the same. |
 | 2 | Are containers dropped automatically? | RFC-0004: release is explicit. RFC-0009: containers drop on scope exit, yet its example writes `defer drop(v)`. | Never automatic. Forgetting to release is a compile error (`E0422`). |
-| 3 | Do deferred statements run on panic? | RFC-0004 §8.2: yes, during unwinding. RFC-0001 and RFC-0007: there is no unwinding. | No. A panic or trap prints a message and aborts. |
+| 3 | Do deferred statements run on panic? | RFC-0004 §8.2: yes, during unwinding. RFC-0001 and RFC-0007: there is no unwinding. | No. A panic or trap prints a message and ends the process, or only its thread if that was started with `spawn`. |
 | 4 | Is a trailing expression the return value? | RFC-0009, 0010 and 0012 end functions with `Ok(())`. RFC-0019 and others require `return`. | `return` is required. |
 | 5 | How are exported symbols named? | RFC-0006: module prefix only. RFC-0012: a signature hash is appended. | `net_tcp_connect` for `connect` in `net.tcp`, no hash. `@link_name("x")` overrides the name of an `extern` function. |
 | 6 | `@attr` or `#[attr]`? | RFC-0002 has `@packed` and `@aligned(8)`; RFC-0012, 0013 and 0014 use `#[align(8)]`. | Only `@attr`. |
@@ -20,6 +20,7 @@ to the language, so the RFC in question should be amended once it is confirmed.
 | 10 | Does `?` convert errors? | RFC-0019 §10.3 says error types "must convert", but no RFC defines how. | Both error types must be identical. |
 | 11 | Are ranges inclusive? | RFC-0018 patterns include both ends. Slices are not specified. | Patterns include both ends. `a[lo..hi]` excludes `hi`. |
 | 12 | Rust-style syntax in some examples | `let mut`, `static mut` and `[u8; N]` in RFC-0009. | Rejected in favor of the grammar in RFC-0002 and 0015. |
+| 13 | Is a lock released automatically? | RFC-0008: yes, when the guard goes out of scope. RFC-0004: release is explicit. | Yes. `let g = m.lock();` holds it until the block ends. This is the only thing released without being written down. |
 
 ## Gaps
 
@@ -80,18 +81,46 @@ to the language, so the RFC in question should be amended once it is confirmed.
   `@owned closure` (release with `drop`) and `@move closure` (runs once, holds
   no borrows, as `spawn` needs). RFC-0017 has been amended with the rules.
 - A closure without captures is a function pointer.
+- `guard` is an ordinary name except at the start of a statement, because
+  RFC-0008 names its lock guards that way.
 - The `Callable` protocol of RFC-0017 §10 was dropped: closure types already
   hide what was captured.
 - CC30 functions pass structs by address. Passing one by value to or from C is
   rejected for `extern` functions, but C code calling an exported function has
   to know about it.
 
+**Threads** (RFC-0008 has been amended with these)
+- `spawn` returns a `Thread` that must be joined or detached. Nothing in a
+  `@move closure` can be a borrow, so what it captures can always be sent.
+  Raw pointers can be captured too; using them needs `unsafe` anyway.
+- `spawn_scoped` threads are joined at the end of the nearest block that stands
+  on its own or is a function body. Bodies of `if`, loops, `match` arms and
+  `unsafe` do not count, so a loop can start several threads that run together.
+- Two threads can share whatever two borrows can share. Only `atomic<T>` and
+  `Mutex<T>` can change through a shared borrow.
+- Safe code can use a `static` if its type is an `atomic`, a `Mutex`, or an
+  array or struct of only those.
+- A panicking thread releases its locks, which marks them: locking them again
+  panics as well. It joins its scoped threads. What it owned leaks, and a
+  `Sender` it held never closes.
+- A second lock in the same function is a compile error, and one taken by a
+  called function panics. `unsafe` code may hold several.
+- A `Mutex` and a channel cannot contain borrows, and an atomic holds an
+  integer, `bool` or `@raw` pointer.
+- `fetch_add` and the other operations wrap. `compare_exchange` returns
+  `Ok(old)` or `Err(actual)`.
+- `thread_local` numbers, `bool`s, enums, functions and raw pointers can be read
+  and written in safe code. Borrowing one, or using any other type, needs
+  `unsafe`.
+- There are no tuples, so `channel` returns a struct with the fields `sender`
+  and `receiver`.
+- Waiting uses futexes on Linux and short sleeps elsewhere.
+
 ## Not implemented yet
 
 Using any of these reports `E0100` with the RFC that defines it, or an unknown
 name for library parts.
 
-- threads, atomics, channels, `thread_local` (RFC-0008)
 - `@dynamic` protocols (RFC-0015 §5.5)
 - legacy C mode, `import legacy`, opaque structs, conditional imports, `.c30i`
   interface files (RFC-0006, RFC-0010)
@@ -103,5 +132,5 @@ name for library parts.
 
 `E01xx` syntax, `E02xx` tokens, `E03xx` types and names, `E04xx` ownership,
 `E05xx` protocols, `E06xx` modules, `E07xx` functions and `Result`, `E08xx`
-unsafe, `E16xx` compile-time code, `E17xx` closures, `E18xx` patterns, `E20xx` borrows. Warnings
+unsafe code and threads, `E16xx` compile-time code, `E17xx` closures, `E18xx` patterns, `E20xx` borrows. Warnings
 start with `W`.

@@ -90,6 +90,7 @@ public:
 
   // Fills in the fields/variants/base of a nominal type; set by Program.
   std::function<void(Type *)> completer;
+  Decl *atomicDecl = nullptr, *mutexDecl = nullptr; // set by Program
 
   // What @aligned(n) asks for, or 0 when it is not valid.
   static uint64_t alignment(const Attr &a);
@@ -116,6 +117,10 @@ public:
   size_t mark() const { return trail_.size(); }
   void rollback(size_t mark);
 
+  bool isAtomic(Type *t) const { return shallow(t)->k == TK::Struct && shallow(t)->decl == atomicDecl; }
+  // Can threads use a variable of this type at the same time?
+  bool isShared(Type *t);
+  bool hasAtomic(Type *t); // by value
   bool isCopy(Type *t);
   // Does a value of this type hold @owned pointers that must be released?
   bool needsFree(Type *t);

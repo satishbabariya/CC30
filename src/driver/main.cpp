@@ -235,6 +235,8 @@ int main(int argc, char **argv) {
     cmd.insert(cmd.end(), link.begin(), link.end());
     if (opt.freestanding)
       cmd.insert(cmd.end(), {"-nostdlib", "-static"});
+    else
+      cmd.push_back("-pthread");
     rc = spawn(cmd);
     if (rc)
       fprintf(stderr, "error: linking failed\n");

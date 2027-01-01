@@ -247,3 +247,487 @@ export fn replace<T>(@mut @borrowed T* slot, T value) -> T {
 // Gives up a value without releasing it.
 export unsafe fn forget<T>(T value) {
 }
+
+// --- atomics (RFC-0008 §4) ---
+
+// The compiler checks the element type and implements the operations below.
+export struct atomic<T> {
+    private T value;
+}
+
+export fn load<T>(@borrowed atomic<T>* a) -> T;
+export fn store<T>(@borrowed atomic<T>* a, T value);
+export fn exchange<T>(@borrowed atomic<T>* a, T value) -> T;
+export fn fetch_add<T>(@borrowed atomic<T>* a, T value) -> T;
+export fn fetch_sub<T>(@borrowed atomic<T>* a, T value) -> T;
+export fn fetch_and<T>(@borrowed atomic<T>* a, T value) -> T;
+export fn fetch_or<T>(@borrowed atomic<T>* a, T value) -> T;
+export fn fetch_xor<T>(@borrowed atomic<T>* a, T value) -> T;
+export fn compare_exchange<T>(@borrowed atomic<T>* a, T expected, T desired) -> Result<T, T>;
+
+fn exchanged<T>(T old, T expected) -> Result<T, T> {
+    if (old == expected) return Ok(old);
+    return Err(old);
+}
+
+// --- waiting ---
+
+@link_name("syscall") extern fn c_syscall(i64 number, ...) -> i64;
+@link_name("sched_yield") extern fn c_sched_yield() -> i32;
+@link_name("usleep") extern fn c_usleep(u32 microseconds) -> i32;
+
+comptime i64 FUTEX = match ARCH { Architecture::x86_64 => 202, _ => 98 };
+
+// Sleeps while `*a` is `expected`. May also return early.
+fn wait_while(@borrowed atomic<i32>* a, i32 expected) {
+    unsafe {
+        comptime if (TARGET_OS == OS::linux) {
+            c_syscall(FUTEX, (@raw void*)a, 128, expected, (@raw void*)null);
+        } else {
+            comptime if (TARGET_OS != OS::none) {
+                c_sched_yield();
+                if (load(a) == expected) c_usleep(50);
+            }
+        }
+    }
+}
+
+fn wake(@borrowed atomic<i32>* a, i32 count) {
+    comptime if (TARGET_OS == OS::linux) {
+        unsafe { c_syscall(FUTEX, (@raw void*)a, 129, count); }
+    }
+}
+
+// 0: free, 1: held, 2: held and others may be waiting
+fn acquire(@borrowed atomic<i32>* state) {
+    match compare_exchange(state, 0, 1) {
+        Ok(_) => { return; }
+        Err(_) => {}
+    }
+    while (exchange(state, 2) != 0) {
+        wait_while(state, 2);
+    }
+}
+
+fn release(@borrowed atomic<i32>* state) {
+    if (exchange(state, 0) == 2) wake(state, 1);
+}
+
+// --- Mutex (RFC-0008 §6) ---
+
+export struct Mutex<T> {
+    private atomic<i32> state;
+    private atomic<bool> poisoned;
+    private T data;
+}
+
+// The locks a thread holds, so that a panic can mark them.
+struct HeldLock {
+    @raw HeldLock* next;
+    @raw atomic<i32>* state;
+    @raw atomic<bool>* poisoned;
+}
+thread_local @raw HeldLock* held_locks;
+
+struct LockGuard<T> {
+    @borrowed Mutex<T>* mutex;
+    HeldLock held;
+}
+
+// `let guard = m.lock();` runs these three: the first two in this order, and
+// the last one when the block ends.
+fn lock_begin<T>(@borrowed Mutex<T>* m) -> LockGuard<T> {
+    return LockGuard<T> { .mutex = m, .held = HeldLock { .next = null, .state = null, .poisoned = null } };
+}
+
+fn lock_enter<T>(@mut @borrowed LockGuard<T>* g, bool nested, string at) -> @mut @borrowed T* {
+    unsafe {
+        if (!nested && held_locks != null) {
+            panic("this thread already holds a lock; taking a second one could deadlock\n  locking at %s", at);
+        }
+        let m = (@raw Mutex<T>*)g->mutex;
+        acquire(&m->state);
+        if (load(m->poisoned)) {
+            release(&m->state);
+            panic("a thread panicked while it held this lock\n  locking at %s", at);
+        }
+        g->held = HeldLock { .next = held_locks, .state = &m->state, .poisoned = &m->poisoned };
+        held_locks = &g->held;
+        return (@mut @borrowed T*)(@raw T*)&m->data;
+    }
+}
+
+fn lock_exit<T>(@mut @borrowed LockGuard<T>* g) {
+    unsafe {
+        let @raw HeldLock* mine = &g->held;
+        if (held_locks == mine) {
+            held_locks = mine->next;
+        } else {
+            var at = held_locks;
+            while (at->next != mine) at = at->next;
+            at->next = mine->next;
+        }
+        release(&g->mutex->state);
+    }
+}
+
+impl<T> Mutex<T> {
+    export fn new(T value) -> Mutex<T> {
+        comptime {
+            static_assert(!has_borrow<T>(), "a Mutex cannot protect borrowed pointers: another thread could outlive them");
+        }
+        return Mutex<T> { .state = 0, .poisoned = false, .data = move(value) };
+    }
+
+    // Waits for the lock. It is held until the end of the enclosing block.
+    export fn lock(@borrowed Self* self) -> @mut @borrowed T*;
+
+    // Runs `f` while holding the lock.
+    export fn with<R>(@borrowed Self* self, @mut closure(@mut @borrowed T*) -> R f) -> R {
+        comptime {
+            static_assert(!has_borrow<R>(), "'with' cannot return a borrow: the lock is released when it returns");
+        }
+        let guard = self->lock();
+        return f(guard);
+    }
+
+    // No other thread can use the mutex any more, so no lock is needed.
+    export fn into_inner(Self self) -> T {
+        return move(self.data);
+    }
+}
+
+// For code that may not sleep, such as interrupt handlers.
+export struct SpinLock {
+    private atomic<bool> locked;
+}
+
+impl SpinLock {
+    export fn new() -> SpinLock {
+        return SpinLock { .locked = false };
+    }
+
+    export unsafe fn acquire(@borrowed Self* self) {
+        while (exchange(self->locked, true, Acquire)) {
+            while (load(self->locked, Relaxed)) {}
+        }
+    }
+
+    export unsafe fn release(@borrowed Self* self) {
+        store(self->locked, false, Release);
+    }
+}
+
+// --- threads (RFC-0008 §3) ---
+
+@link_name("pthread_create") extern fn c_pthread_create(@raw u64* handle, @raw void* attr, fn(@raw void*) -> @raw void* main, @raw void* arg) -> i32;
+@link_name("pthread_join") extern fn c_pthread_join(u64 handle, @raw void* result) -> i32;
+@link_name("pthread_detach") extern fn c_pthread_detach(u64 handle) -> i32;
+@link_name("pthread_exit") extern fn c_pthread_exit(@raw void* result);
+
+export enum ThreadError : u8 { Panic }
+
+struct Job {
+    @raw Job* next; // scoped threads: the one that was started before
+    u64 handle;
+    atomic<bool> released; // set by the thread when it ends, and by detach()
+    bool detachable;
+    bool panicked;
+}
+struct JobOf<F> {
+    Job job;
+    F run;
+}
+thread_local @raw Job* current_job;  // null in the main thread
+thread_local @raw Job* scoped_jobs;  // started by this thread and not joined yet
+
+fn finish(@raw Job* job) {
+    unsafe {
+        if (job->detachable && exchange(job->released, true)) c_free((@raw void*)job);
+    }
+}
+
+fn thread_main<F>(@raw void* arg) -> @raw void* {
+    unsafe {
+        let job = (@raw JobOf<F>*)arg;
+        current_job = &job->job;
+        let run = move(job->run);
+        run();
+        finish(&job->job);
+        return null;
+    }
+}
+
+// The compiler calls this after printing why a thread stopped. Returns only
+// in the main thread, which then ends the process.
+fn thread_panic() {
+    unsafe {
+        let job = current_job;
+        if (job == null) return;
+        while (held_locks != null) {
+            let lock = held_locks;
+            held_locks = lock->next;
+            store(*lock->poisoned, true);
+            release(&*lock->state);
+        }
+        // They may be using variables of this thread.
+        while (scoped_jobs != null) {
+            let child = scoped_jobs;
+            c_pthread_join(child->handle, null);
+            scoped_jobs = child->next;
+            c_free((@raw void*)child);
+        }
+        job->panicked = true;
+        finish(job);
+        c_pthread_exit(null);
+    }
+}
+
+fn start<F>(F run, bool detachable) -> @raw Job* {
+    unsafe {
+        let p = (@raw JobOf<F>*)c_calloc(1, sizeof(JobOf<F>));
+        if (p == null) panic("out of memory while starting a thread");
+        p->job.detachable = detachable;
+        p->run = move(run);
+        if (c_pthread_create(&p->job.handle, null, thread_main<F>, (@raw void*)p) != 0) {
+            panic("the system cannot start another thread");
+        }
+        return &p->job;
+    }
+}
+
+export struct Thread {
+    private @owned Job* job;
+}
+
+export fn spawn(closure() -> void @move run) -> Thread {
+    unsafe { return Thread { .job = (@owned Job*)start(move(run), true) }; }
+}
+
+impl Thread {
+    // Waits until the thread ends.
+    export fn join(Self self) -> Result<(), ThreadError> {
+        unsafe {
+            c_pthread_join(self.job->handle, null);
+            let panicked = self.job->panicked;
+            free(self.job);
+            if (panicked) return Err(ThreadError::Panic);
+        }
+        return Ok(());
+    }
+
+    // Lets the thread run on its own. It is stopped when the program ends.
+    export fn detach(Self self) {
+        unsafe {
+            let job = (@raw Job*)self.job;
+            c_pthread_detach(job->handle);
+            finish(job);
+        }
+    }
+}
+
+// Stands for the scoped threads of one block. The compiler declares one in
+// each block that starts some, and joins them when the block ends. `borrows`
+// is never set, but tells the borrow checker what the threads may be using.
+struct ThreadScope {
+    @raw Job* outer;
+    Option<@mut closure() -> void> borrows;
+}
+
+// The thread ends, at the latest, with the block that starts it.
+export fn spawn_scoped(@mut closure() -> void run);
+
+fn scope_begin() -> ThreadScope {
+    return ThreadScope { .outer = scoped_jobs, .borrows = None };
+}
+
+fn scope_start<F>(@mut @borrowed ThreadScope* scope, F run) {
+    unsafe {
+        let job = start(move(run), false);
+        job->next = scoped_jobs;
+        scoped_jobs = job;
+    }
+}
+
+fn scope_join(@mut @borrowed ThreadScope* scope, string at) {
+    unsafe {
+        var panicked = false;
+        while (scoped_jobs != scope->outer) {
+            let job = scoped_jobs;
+            c_pthread_join(job->handle, null);
+            scoped_jobs = job->next;
+            if (job->panicked) panicked = true;
+            c_free((@raw void*)job);
+        }
+        if (panicked) panic("a scoped thread panicked\n  in the block that ends at %s", at);
+    }
+}
+
+// --- channels (RFC-0008 §7) ---
+
+export union TrySendError<T> { Full(T), Closed(T) }
+export enum TryRecvError : u8 { Empty, Closed }
+
+struct ChannelState<T> {
+    atomic<i32> lock;
+    atomic<i32> sent; // these two change whenever something does, for waiting
+    atomic<i32> taken;
+    @raw T* slots;
+    usize capacity;
+    usize head;
+    usize count;
+    usize senders;
+    bool receiving;
+}
+
+export struct Sender<T> { private @owned ChannelState<T>* state; }
+export struct Receiver<T> { private @owned ChannelState<T>* state; }
+export struct Channel<T> {
+    Sender<T> sender;
+    Receiver<T> receiver;
+}
+
+// A queue of at most `capacity` messages between threads.
+export fn channel<T>(usize capacity) -> Channel<T> {
+    comptime {
+        static_assert(!has_borrow<T>(), "borrowed pointers cannot be sent to another thread");
+    }
+    assert(capacity > 0, "a channel needs room for at least one message");
+    unsafe {
+        let p = (@raw ChannelState<T>*)c_calloc(1, sizeof(ChannelState<T>));
+        let slots = c_calloc(capacity, if_zero(sizeof(T)));
+        if (p == null || slots == null) panic("out of memory while creating a channel");
+        p->slots = (@raw T*)slots;
+        p->capacity = capacity;
+        p->senders = 1;
+        p->receiving = true;
+        return Channel<T> {
+            .sender = Sender<T> { .state = (@owned ChannelState<T>*)p },
+            .receiver = Receiver<T> { .state = (@owned ChannelState<T>*)p },
+        };
+    }
+}
+
+@wrap
+fn signal(@borrowed atomic<i32>* event) {
+    fetch_add(event, 1);
+    wake(event, 2147483647);
+}
+
+// Called with the lock held, which it releases.
+fn leave<T>(@raw ChannelState<T>* s) {
+    unsafe {
+        let last = s->senders == 0 && !s->receiving;
+        release(&s->lock);
+        if (last) {
+            c_free((@raw void*)s->slots);
+            c_free((@raw void*)s);
+        }
+    }
+}
+
+impl<T> Sender<T> {
+    // Returns the value if the receiver is closed.
+    export fn try_send(@borrowed Self* self, T value) -> Result<(), TrySendError<T>> {
+        unsafe {
+            let s = (@raw ChannelState<T>*)&*self->state;
+            acquire(&s->lock);
+            if (!s->receiving) {
+                release(&s->lock);
+                return Err(TrySendError::Closed(move(value)));
+            }
+            if (s->count == s->capacity) {
+                release(&s->lock);
+                return Err(TrySendError::Full(move(value)));
+            }
+            s->slots[(s->head + s->count) % s->capacity] = move(value);
+            s->count += 1;
+            release(&s->lock);
+            signal(&s->sent);
+        }
+        return Ok(());
+    }
+
+    // Waits while the channel is full. Returns the value if the receiver is closed.
+    export fn send(@borrowed Self* self, T value) -> Result<(), T> {
+        var v = move(value);
+        while (true) {
+            let seen = load(self->state->taken);
+            match self->try_send(move(v)) {
+                Ok(_) => return Ok(()),
+                Err(TrySendError::Closed(back)) => return Err(move(back)),
+                Err(TrySendError::Full(back)) => { v = move(back); }
+            }
+            wait_while(&self->state->taken, seen);
+        }
+    }
+
+    // Another sender for the same channel.
+    export fn clone(@borrowed Self* self) -> Sender<T> {
+        unsafe {
+            let s = (@raw ChannelState<T>*)&*self->state;
+            acquire(&s->lock);
+            s->senders += 1;
+            release(&s->lock);
+            return Sender<T> { .state = (@owned ChannelState<T>*)s };
+        }
+    }
+
+    // The receiver sees the end of the channel once every sender is closed.
+    export fn drop(Self self) {
+        unsafe {
+            let s = (@raw ChannelState<T>*)self.state;
+            acquire(&s->lock);
+            s->senders -= 1;
+            // Signalled before leave(), after which the other side may free it.
+            signal(&s->sent);
+            leave(s);
+        }
+    }
+}
+
+impl<T> Receiver<T> {
+    export fn try_recv(@borrowed Self* self) -> Result<T, TryRecvError> {
+        unsafe {
+            let s = (@raw ChannelState<T>*)&*self->state;
+            acquire(&s->lock);
+            if (s->count == 0) {
+                let open = s->senders > 0;
+                release(&s->lock);
+                if (open) return Err(TryRecvError::Empty);
+                return Err(TryRecvError::Closed);
+            }
+            let value = move(s->slots[s->head]);
+            s->head = (s->head + 1) % s->capacity;
+            s->count -= 1;
+            release(&s->lock);
+            signal(&s->taken);
+            return Ok(move(value));
+        }
+    }
+
+    // Waits for a message. None once the channel is empty and every sender closed.
+    export fn recv(@borrowed Self* self) -> Option<T> {
+        while (true) {
+            let seen = load(self->state->sent);
+            match self->try_recv() {
+                Ok(value) => return Some(move(value)),
+                Err(TryRecvError::Closed) => return None,
+                Err(TryRecvError::Empty) => {}
+            }
+            wait_while(&self->state->sent, seen);
+        }
+    }
+
+    // Messages that own memory must be received first.
+    export fn drop(Self self) {
+        unsafe {
+            let s = (@raw ChannelState<T>*)self.state;
+            acquire(&s->lock);
+            assert(!needs_free<T>() || s->count == 0, "dropping a Receiver whose messages still own memory");
+            s->receiving = false;
+            signal(&s->taken);
+            leave(s);
+        }
+    }
+}

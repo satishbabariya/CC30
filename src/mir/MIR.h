@@ -107,13 +107,17 @@ struct Rvalue {
   bool lend = false;    // Ref of a closure: copies it instead of pointing to it
 };
 
+// Memory orderings (RFC-0008 §5), weakest first.
+extern const char *const kOrderings[5];
+
 struct Callee {
-  enum Kind : uint8_t { Fn, Pointer, Closure, Release /* a closure */, Printf, Panic, StaticAssert } k = Fn;
+  enum Kind : uint8_t { Fn, Pointer, Closure, Release /* a closure */, Printf, Panic, StaticAssert, Atomic /* Inst::msg names it */ } k = Fn;
   Decl *decl = nullptr;
   Module *mod = nullptr;
   Decl *impl = nullptr;
   GenericEnv env;
   FnInst *inst = nullptr; // filled in once the generic arguments are resolved
+  int order = 0; // Atomic: index in kOrderings
   Operand ptr; // Pointer; Closure: a borrow of it, or the closure itself if it runs once; Release
 };
 
@@ -152,6 +156,7 @@ struct Local {
   Type *ty;
   Loc loc;
   bool isParam = false, isLet = false;
+  bool isGuard = false; // holds a lock while it exists
 };
 
 struct Body {
@@ -176,6 +181,8 @@ struct FnInst {
   std::vector<Type *> params; // runtime parameters only
   Type *ret = nullptr;
   mir::Body body;
+  FnInst *user = nullptr; // the first function that calls it, and where
+  Loc usedAt;
   int generation = 0; // length of the chain of generic calls that led here
   bool lowering = false, lowered = false, failed = false, checked = false;
   bool usedAtRuntime = false;

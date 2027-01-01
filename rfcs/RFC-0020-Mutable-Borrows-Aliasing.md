@@ -285,8 +285,8 @@ A `Mutex<T>` provides mutable access through an immutable reference (interior mu
 
 ```c
 let guard = mutex.lock();   // returns @mut @borrowed T* (exclusive access)
-guard.data += 1;            // mutation through the lock
-// guard dropped → lock released
+*guard += 1;                // mutation through the lock
+// block ends → lock released
 ```
 
 The mutex ensures the aliasing rule holds at runtime (only one lock holder at a time).

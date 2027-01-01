@@ -18,7 +18,7 @@ const std::unordered_set<std::string> kPrimNames = {"i8",  "i16", "i32",   "i64"
 
 class Parser {
 public:
-  Parser(Diag &d, uint32_t file) : d_(d), t_(lex(d, file)) {}
+  Parser(Diag &d, uint32_t file, bool prelude) : d_(d), t_(lex(d, file)), prelude_(prelude) {}
 
   ModuleAST run() {
     ModuleAST m;
@@ -322,7 +322,12 @@ private:
       fail(cur().loc, "'" + cur().text + "' is only allowed inside functions",
            "use 'const', 'comptime' or 'static' at module level");
     } else if (atIdent("thread_local")) {
-      unsupported(cur().loc, "thread-local variables", "RFC-0008 §9");
+      p_++;
+      accept("static");
+      d->kind = Decl::Static;
+      d->threadLocal = true;
+      d->type = type();
+      globalTail(*d);
     } else {
       std::string h;
       attempt([&] {
@@ -381,7 +386,7 @@ private:
   void nameAndGenerics(Decl &d) {
     d.nameLoc = cur().loc;
     // `alloc` and friends are ordinary names; `join`/`spawn` stay reserved.
-    d.name = ident("a name");
+    d.name = prelude_ && (at("atomic") || at("spawn") || at("join")) ? t_[p_++].text : ident("a name");
     if (at("<"))
       generics(d);
   }
@@ -424,7 +429,7 @@ private:
       d.type = type();
     d.loc = d.loc.to(prevLoc());
     if (at("{"))
-      d.body = block();
+      d.body = scopeBlock();
     else
       expect(";", " or a function body");
   }
@@ -597,11 +602,15 @@ private:
       t->path = {"bool"};
     } else if (accept("type")) {
       t->path = {"type"};
-    } else if (at("atomic")) {
-      unsupported(cur().loc, "atomic types", "RFC-0008 §4");
     } else {
-      accept("struct");
-      t->path.push_back(ident("a type"));
+      if (!accept("atomic")) {
+        accept("struct");
+        t->path.push_back(ident("a type"));
+      } else {
+        t->path.push_back("atomic");
+        if (!at("<"))
+          fail(cur().loc, "'atomic' needs the type of its value", "write 'atomic<i32>'");
+      }
       while (at("::")) {
         p_++;
         t->path.push_back(ident("a type"));
@@ -636,6 +645,15 @@ private:
     s->loc = s->loc.to(prevLoc());
     return s;
   }
+  // A block that scoped threads started inside it end with.
+  StmtP scopeBlock() {
+    bool outer = spawns_;
+    spawns_ = false;
+    auto s = block();
+    s->spawns = spawns_;
+    spawns_ = outer;
+    return s;
+  }
   // The body of if/while/for: a block, or a single statement.
   StmtP body() {
     if (at("{"))
@@ -654,7 +672,7 @@ private:
       return s;
     };
     if (at("{"))
-      return block();
+      return scopeBlock();
     if (accept("unsafe")) {
       auto s = mk(Stmt::Unsafe, l);
       s->s1 = block();
@@ -712,8 +730,14 @@ private:
       s->s1 = stmt();
       return done(std::move(s));
     }
-    if (accept("guard"))
-      return guardStmt(l);
+    if (atIdent("guard")) {
+      const Token &n = cur(1);
+      static const std::set<std::string> name = {"=", ".", "->", "[", "++", "--", ";", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="};
+      if (n.kind != Tok::Punct || !name.count(n.text)) {
+        p_++;
+        return guardStmt(l);
+      }
+    }
     if (at("switch") || at("goto"))
       fail(l, "'" + cur().text + "' is only available in legacy mode, which is not implemented yet",
            at("switch") ? "use 'match'" : "");
@@ -1116,7 +1140,7 @@ private:
     }
     f->loc = e->loc.to(prevLoc());
     if (at("{")) {
-      f->body = withStruct([&] { return block(); });
+      f->body = withStruct([&] { return scopeBlock(); });
     } else {
       f->value = expr();
       f->body = mk(Stmt::Block, f->value->loc);
@@ -1375,16 +1399,22 @@ private:
       e->loc = l.to(prevLoc());
       return e;
     }
-    if (at("spawn"))
-      unsupported(l, "threads", "RFC-0008");
+    if (at("spawn")) {
+      e = mke(Expr::Path, l);
+      e->path.push_back({"spawn", {}});
+      p_++;
+      return e;
+    }
     if (at("type") || at("void") || at("bool")) {
       e = mke(Expr::Path, l); // a type used as a comptime value
       e->path.push_back({t.text, {}});
       p_++;
       return e;
     }
-    if (t.kind == Tok::Ident)
+    if (t.kind == Tok::Ident) {
+      spawns_ |= t.text == "spawn_scoped";
       return pathExpr();
+    }
     if (at("if"))
       fail(l, "'if' is a statement, not an expression", "use 'match cond { true => a, false => b }'");
     fail(l, "expected an expression, found " + describe(t));
@@ -1404,7 +1434,8 @@ private:
             as.push_back(type());
           while (accept(","));
           expectGt();
-          if (!at("(") && !at("::") && !(at("{") && (cur(1).is(".") || (cur(1).is("}") && isTypeish(s.name)))))
+          // After '>' these cannot continue a comparison.
+          if (!at("(") && !at("::") && !at(",") && !at(")") && !at(";") && !(at("{") && (cur(1).is(".") || (cur(1).is("}") && isTypeish(s.name)))))
             return false;
           s.args = std::move(as);
           return true;
@@ -1433,12 +1464,14 @@ private:
   std::vector<Token> t_;
   size_t p_ = 0;
   std::vector<std::pair<size_t, Token>> splits_;
+  bool prelude_;        // may declare names that are keywords
+  bool spawns_ = false; // saw 'spawn_scoped' since the enclosing block began
   std::set<size_t> notCast_; // '(' tokens already known not to start a cast
   int depth_ = 0;
 };
 
 } // namespace
 
-ModuleAST parseModule(Diag &diag, uint32_t file) { return Parser(diag, file).run(); }
+ModuleAST parseModule(Diag &diag, uint32_t file, bool prelude) { return Parser(diag, file, prelude).run(); }
 
 } // namespace c30

@@ -3,8 +3,4 @@
 @dynamic //~ E0100
 protocol Draw { fn draw(@borrowed Self* self); }
 
-thread_local i32 per_thread = 0; //~ E0100
-
-struct Shared { atomic<i32> count; } //~ E0100
-
 import legacy "stdio.h"; //~ E0100

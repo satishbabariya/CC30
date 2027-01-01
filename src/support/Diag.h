@@ -40,6 +40,12 @@ struct DiagRecord {
     notes.push_back({"note", std::move(t), {}, false});
     return *this;
   }
+  // Reports the problem at `l` instead, with a note at the old place.
+  void moveTo(Loc l, std::string why) {
+    note(loc, std::move(why));
+    label.clear();
+    loc = l;
+  }
   DiagRecord &help(std::string t) {
     notes.push_back({"help", std::move(t), {}, false});
     return *this;

@@ -1,0 +1,117 @@
+//! out: total 4000
+//! out: items 40
+//! out: with 41
+//! out: early 1 2
+//! out: loop 6
+//! out: both 3
+//! out: inner 5
+//! out: spin 200
+//! out: nested panics true
+//! out: poisoned panics true
+//! err: this thread already holds a lock
+//! err: a thread panicked while it held this lock
+// RFC-0008 §6: a lock is held until the end of the block that names it.
+static Mutex<i32> total = Mutex::new(0);
+static Mutex<i32> other = Mutex::new(0);
+
+fn take_or(@borrowed Mutex<i32>* m, bool now) -> i32 {
+    let guard = m->lock();
+    *guard += 1;
+    if (now) return *guard;
+    *guard += 1;
+    return *guard - 1;
+}
+
+fn fails(closure() -> void @move f) -> bool {
+    match spawn(move(f)).join() { Ok(_) => { return false; }, Err(_) => { return true; } }
+}
+
+fn add_other() {
+    let g = other.lock();
+    *g += 1;
+}
+
+fn main() {
+    {
+        for (var i32 i = 0; i < 4; i++) {
+            spawn_scoped(move || {
+                for (var i32 k = 0; k < 1000; k++) {
+                    let guard = total.lock();
+                    *guard += 1;
+                }
+            });
+        }
+    }
+    printf("total %d\n", total.with(|t| *t));
+
+    let Mutex<Vec<i32>> items = Mutex::new(Vec::new());
+    {
+        for (var i32 i = 0; i < 4; i++) {
+            spawn_scoped(|| {
+                for (var i32 k = 0; k < 10; k++) {
+                    let guard = items.lock();
+                    match guard->push(k) { Ok(_) => {}, Err(_) => panic("memory") }
+                }
+            });
+        }
+    }
+    {
+        let guard = items.lock();
+        printf("items %u\n", guard->len());
+    }
+    items.with(|v| { match v->push(1) { Ok(_) => {}, Err(_) => {} } });
+    let v = items.into_inner();
+    printf("with %u\n", v.len());
+    drop(v);
+
+    let m = Mutex::new(0);
+    let one = take_or(&m, true);
+    let two = take_or(&m, false);
+    printf("early %d %d\n", one, two);
+    for (var i32 i = 0; i < 6; i++) {
+        let guard = m.lock();
+        if (i == 1) continue;
+        if (i == 5) break;
+        *guard += i % 2 + 0;
+    }
+    printf("loop %d\n", m.with(|x| *x) + 2);
+
+    {
+        let g = total.lock();
+        *g = 1;
+        unsafe {
+            let h = other.lock(); // in a fixed order
+            *h = 2;
+            printf("both %d\n", *g + *h);
+        }
+    }
+
+    let Mutex<i32> held = Mutex::new(5);
+    printf("inner %d\n", held.into_inner());
+
+    let spin = SpinLock::new();
+    var i32 n = 0;
+    unsafe {
+        let p = (@raw i32*)&n;
+        {
+            for (var i32 i = 0; i < 2; i++) {
+                spawn_scoped(|| {
+                    for (var i32 k = 0; k < 100; k++) {
+                        spin.acquire();
+                        *p += 1;
+                        spin.release();
+                    }
+                });
+            }
+        }
+    }
+    printf("spin %d\n", n);
+
+    let nested = fails(move || {
+        let g = total.lock();
+        add_other();
+    });
+    printf("nested panics %s\n", nested);
+    let poisoned = fails(move || { let g = total.lock(); });
+    printf("poisoned panics %s\n", poisoned);
+}
