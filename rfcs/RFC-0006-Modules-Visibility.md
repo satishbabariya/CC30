@@ -105,6 +105,34 @@ Rules:
 
 ---
 
+### Private Struct Fields
+
+A field marked `private` can be reached only inside the module that declares the struct:
+
+```c
+module collections.buffer;
+
+export struct Buffer {
+    private @owned u8*? data;
+    private usize capacity;
+    usize length;               // visible wherever Buffer is
+}
+```
+
+Rules:
+
+* Fields are visible by default, so that plain data structs keep working as in C
+* Outside the module, a private field cannot be read, written, borrowed or matched
+* A struct with a private field cannot be built with a literal outside its module. The module exports a function for that
+* A pattern outside the module does not have to mention private fields
+* `private` does not change the layout of the struct
+
+Rationale: `unsafe` code often depends on an invariant, such as `length <= capacity`. Without private fields, safe code in any other module could break it.
+
+Zeroed memory is the one exception: `alloc<T>` can create a `T` whose fields are all zero, so a struct that is valid when zeroed must treat that as a meaningful state.
+
+---
+
 ## Importing Modules
 
 ```c

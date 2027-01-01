@@ -626,8 +626,10 @@ Lowerer::PlaceV Lowerer::place(const Expr &e, bool forWrite) {
       tc.complete(t);
       for (size_t i = 0; i < t->fields.size(); i++)
         if (t->fields[i].name == e.op) {
-          if (!fieldsVisible(t, e.loc))
+          if (isHidden(t, i)) {
+            privateField(t, i, e.loc);
             return {b.p, tc.error};
+          }
           if (t->k == TK::RawUnion)
             needUnsafe(e.loc, "accessing a raw union field");
           PlaceV v = b;
@@ -1191,9 +1193,12 @@ Lowerer::Val Lowerer::structLit(const Expr &e, Type *want) {
                                                  : tc.str(t) + " is not a struct");
     return errorVal();
   }
-  if (!fieldsVisible(s, e.loc))
-    return errorVal();
   tc.complete(s);
+  for (size_t i = 0; i < s->fields.size(); i++)
+    if (isHidden(s, i)) {
+      privateField(s, i, e.loc);
+      return errorVal();
+    }
   std::vector<std::optional<Operand>> ops(s->fields.size());
   bool bad = false;
   for (size_t n = 0; n < e.fields.size(); n++) {

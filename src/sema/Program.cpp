@@ -463,7 +463,7 @@ void Program::completeType(Type *t) {
       if (t->k == TK::RawUnion && ft->k != TK::Error && tc.needsFree(ft))
         diag.error(f.loc, "E0412", "raw union fields cannot be @owned")
             .help("use a tagged union, so that the compiler knows which field is live");
-      t->fields.push_back({f.name, ft, f.isConst});
+      t->fields.push_back({f.name, ft, f.isConst, f.isPrivate});
     }
   }
   std::set<Type *> seen;

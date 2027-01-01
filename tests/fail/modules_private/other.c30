@@ -6,3 +6,8 @@ impl S {
     fn secret() -> i32 { return 1; }
     export fn open() -> i32 { return 2; }
 }
+export struct Counter { private i32 n; i32 step; }
+impl Counter {
+    export fn new(i32 step) -> Counter { return Counter { .n = 0, .step = step }; }
+    export fn value(@borrowed Self* self) -> i32 { return self->n; }
+}

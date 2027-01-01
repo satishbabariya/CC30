@@ -122,6 +122,7 @@ const
 static
 extern
 export
+private
 import
 module
 let

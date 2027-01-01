@@ -65,10 +65,8 @@ to the language, so the RFC in question should be amended once it is confirmed.
 **Functions and modules**
 - `impl Type { ... }` without a protocol defines methods. Those not marked
   `export` are private to the module.
-- The RFCs have no private struct fields. The fields of the prelude's own
-  structs (`Vec`) are private anyway, because safe code could otherwise set a
-  length past the end of the buffer. For your own structs any module that can
-  name the type can change its fields, so `unsafe` code must not rely on them.
+- Struct fields are visible wherever the struct is, unless they are marked
+  `private`. RFC-0006 had no such marker; it has now been added there.
 - `(name)(x)` is a cast. Call a function held in a variable as `name(x)`.
 - Members of a module are reached with `::`, as in `config::port()`.
 - The body of a generic function is checked for each instance, so mistakes in

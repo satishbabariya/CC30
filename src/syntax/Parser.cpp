@@ -460,6 +460,7 @@ private:
     while (!accept("}")) {
       Field f;
       f.loc = cur().loc;
+      f.isPrivate = accept("private");
       f.isConst = accept("const");
       if (!f.isConst)
         accept("var");
