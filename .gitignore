@@ -1,0 +1,4 @@
+build/
+.c30cache/
+target/
+*.c30o

@@ -1,0 +1,51 @@
+//! out: 3 4 25
+//! out: 10 4
+//! out: 24 12
+//! out: 7 8 9
+//! out: 1.5 0
+struct Point {
+    i32 x;
+    i32 y;
+}
+
+struct Rect {
+    Point origin;
+    Point size;
+}
+
+struct Mixed {
+    u8 tag;
+    f64 value;
+    u16 extra;
+}
+
+@packed
+struct Wire {
+    u8 tag;
+    f64 value;
+    u16 extra;
+    u8 pad;
+}
+
+fn norm2(Point p) -> i32 { return p.x * p.x + p.y * p.y; }
+
+fn shift(@mut @borrowed Point* p, i32 dx) {
+    p->x += dx;
+}
+
+fn make(i32 a) -> Rect {
+    return Rect { .origin = Point { .x = a, .y = a + 1 }, .size = Point { .x = a + 2, .y = 0 } };
+}
+
+fn main() {
+    var p = Point { .x = 3, .y = 4 };
+    printf("%d %d %d\n", p.x, p.y, norm2(p));
+    shift(&mut p, 7);
+    printf("%d %d\n", p.x, p.y);
+    printf("%zu %zu\n", sizeof(Mixed), sizeof(Wire));
+    let r = make(7);
+    printf("%d %d %d\n", r.origin.x, r.origin.y, r.size.x);
+    var w = Wire { .tag = 1, .value = 1.5, .extra = 9, .pad = 0 };
+    w.extra = 0;
+    printf("%.1f %u\n", w.value, w.extra);
+}

@@ -1,0 +1,60 @@
+union Shape { Circle(f64), Rect(f64, f64), Empty }
+enum Dir : u8 { N, S, E, W }
+
+fn missing_variant(Shape s) -> f64 {
+    return match s { //~ E1801
+        Shape::Circle(r) => r,
+        Shape::Rect(w, _) => w,
+    };
+}
+
+fn missing_enum(Dir d) -> i32 {
+    return match d { //~ E1801
+        Dir::N | Dir::S => 1,
+        Dir::E => 2,
+    };
+}
+
+fn missing_int(i32 x) -> i32 {
+    return match x { //~ E1801
+        0..10 => 1,
+        11 => 2,
+    };
+}
+
+fn guard_does_not_count(bool b, i32 x) -> i32 {
+    return match b { //~ E1801
+        true => 1,
+        false if (x > 0) => 2,
+    };
+}
+
+fn unreachable_arm(i32 x) -> i32 {
+    return match x {
+        _ => 1,
+        3 => 2, //~ W1802
+    };
+}
+
+fn wrong_arity(Shape s) -> f64 {
+    return match s {
+        Shape::Circle(r) => r,
+        Shape::Rect(w) => w, //~ E1805
+        Shape::Empty => 0.0,
+    };
+}
+
+fn arm_types(bool b) -> i32 {
+    return match b {
+        true => 1,
+        false => "no", //~ E0304
+    };
+}
+
+fn nested(Option<Option<bool>> o) -> i32 {
+    return match o { //~ E1801
+        None => 0,
+        Some(None) => 1,
+        Some(Some(true)) => 2,
+    };
+}

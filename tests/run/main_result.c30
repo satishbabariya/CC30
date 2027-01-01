@@ -1,0 +1,15 @@
+//! exit: 1
+//! out: before
+enum Fault : u8 { Broken }
+
+fn step(bool ok) -> Result<i32, Fault> {
+    if (ok) return Ok(3);
+    return Err(Fault::Broken);
+}
+
+fn main() -> Result<(), Fault> {
+    printf("before\n");
+    let n = step(false)?;
+    printf("after %d\n", n);
+    return Ok(());
+}

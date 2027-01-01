@@ -1,0 +1,44 @@
+//! out: 9 2.5 zz
+//! out: 3 30
+//! out: 7 hi
+//! out: 4 9
+struct Pair<A, B> {
+    A first;
+    B second;
+}
+
+fn max<T: Comparable>(T a, T b) -> T {
+    if (a.compare(&b) > 0) return a;
+    return b;
+}
+
+fn swap<A, B>(Pair<A, B> p) -> Pair<B, A> {
+    return Pair<B, A> { .first = p.second, .second = p.first };
+}
+
+fn sum<T: Numeric>(@borrowed array<T> xs) -> T {
+    var T total = 0;
+    for (var usize i = 0; i < xs.length; i++) {
+        total += xs[i];
+    }
+    return total;
+}
+
+// The length is a compile-time parameter, so each one gets its own instance.
+fn squares(comptime usize N) -> i32[N] {
+    var i32[N] out;
+    for (var usize i = 0; i < N; i++) {
+        out[i] = (i32)(i * i);
+    }
+    return out;
+}
+
+fn main() {
+    printf("%d %.1f %s\n", max(4, 9), max(2.5, 1.0), max("aa", "zz"));
+    let i32[3] xs = [5, 10, 15];
+    printf("%zu %d\n", xs.length, sum(&xs));
+    let p = swap(Pair<string, i32> { .first = "hi", .second = 7 });
+    printf("%d %s\n", p.first, p.second);
+    let q = squares(4);
+    printf("%zu %d\n", q.length, q[3]);
+}

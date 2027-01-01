@@ -1,0 +1,4 @@
+module main;
+import nowhere; //~ E0605
+
+fn main() {}

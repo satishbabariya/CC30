@@ -1,0 +1,995 @@
+#include "sema/Program.h"
+#include "analysis/Analysis.h"
+#include <cerrno>
+#include "syntax/Parser.h"
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <sstream>
+
+namespace c30 {
+
+namespace fs = std::filesystem;
+
+// Generated from lib/prelude.c30 at build time.
+extern const char kPreludeSource[];
+
+static bool readFile(const std::string &p, std::string &out) {
+  std::ifstream f(p, std::ios::binary);
+  if (!f)
+    return false;
+  std::stringstream s;
+  s << f.rdbuf();
+  out = s.str();
+  return true;
+}
+
+Program::Program(Diag &d, Options o) : diag(d), opts(std::move(o)) {
+  tc.completer = [this](Type *t) { completeType(t); };
+}
+
+// --- modules (RFC-0006, RFC-0021 §7) ---
+
+Module *Program::loadFile(const std::string &path, const std::string &text, const std::string &expect, Loc from) {
+  auto m = std::make_unique<Module>();
+  m->path = path;
+  m->ast = parseModule(diag, diag.addFile(path, text));
+  m->name = m->ast.name;
+  if (!expect.empty() && m->name != expect)
+    diag.error(from, "E0603", "expected '" + path + "' to declare 'module " + expect + ";'");
+  modules_.push_back(std::move(m));
+  return modules_.back().get();
+}
+
+bool Program::load(const std::vector<std::string> &files, const std::string &root, const std::string &stdlib) {
+  root_ = root;
+  stdlib_ = stdlib;
+  prelude_ = loadFile("<prelude>", kPreludeSource, "", {});
+  prelude_->isPrelude = true;
+  prelude_->name = "core";
+  prelude_->state = 2;
+  std::vector<Module *> roots;
+  for (auto &f : files) {
+    std::string text;
+    if (!readFile(f, text)) {
+      fprintf(stderr, "error: cannot read '%s'\n", f.c_str());
+      return false;
+    }
+    Module *m = loadFile(f, text, "", {});
+    for (auto *o : roots)
+      if (!m->name.empty() && o->name == m->name)
+        diag.error(m->ast.nameLoc, "E0604", "module '" + m->name + "' is already defined in '" + o->path + "'");
+    roots.push_back(m);
+  }
+  order_.push_back(prelude_);
+  std::vector<Module *> stack;
+  for (auto *m : roots)
+    visit(m, stack);
+  if (diag.errors())
+    return false;
+  for (auto *m : order_)
+    collect(m, m->ast.decls);
+  resultDecl_ = prelude_->symbols.at("Result");
+  for (auto *m : order_)
+    resolveComptimeIfs(m, m->ast.decls);
+  return true;
+}
+
+// Depth-first over imports, producing a topological order.
+bool Program::visit(Module *m, std::vector<Module *> &stack) {
+  if (m->state == 2)
+    return true;
+  m->state = 1;
+  stack.push_back(m);
+  for (auto &i : m->ast.imports) {
+    Module *dep = nullptr;
+    for (auto &o : modules_)
+      if (o->name == i.name && !o->isPrelude)
+        dep = o.get();
+    if (!dep) {
+      std::string rel = i.name;
+      std::replace(rel.begin(), rel.end(), '.', '/');
+      std::string tried;
+      for (auto &base : {root_, stdlib_})
+        for (auto &suffix : {std::string(".c30"), std::string("/mod.c30")}) {
+          if (dep || base.empty())
+            continue;
+          std::string p = (fs::path(base) / (rel + suffix)).lexically_normal().string(), text;
+          if (readFile(p, text))
+            dep = loadFile(p, text, i.name, i.loc);
+          else
+            tried += (tried.empty() ? "" : ", ") + p;
+        }
+      if (!dep) {
+        diag.error(i.loc, "E0605", "cannot find module '" + i.name + "'").note("looked for " + tried);
+        continue;
+      }
+    }
+    if (dep->state == 1) {
+      std::string path;
+      for (auto it = std::find(stack.begin(), stack.end(), dep); it != stack.end(); ++it)
+        path += (*it)->name + " -> ";
+      diag.error(i.loc, "E0606", "cyclic import of module '" + i.name + "'").note(path + dep->name);
+      continue;
+    }
+    visit(dep, stack);
+    if (std::find(m->imports.begin(), m->imports.end(), dep) == m->imports.end())
+      m->imports.push_back(dep);
+  }
+  stack.pop_back();
+  m->state = 2;
+  order_.push_back(m);
+  return true;
+}
+
+void Program::collect(Module *m, std::vector<DeclP> &decls) {
+  for (auto &d : decls) {
+    owner_[d.get()] = m;
+    for (auto &x : d->members)
+      owner_[x.get()] = m;
+    if (d->kind == Decl::Impl)
+      impls_.push_back({m, d.get()});
+    if (d->name.empty())
+      continue;
+    auto [it, fresh] = m->symbols.insert({d->name, d.get()});
+    if (!fresh) {
+      if (d->kind == Decl::Init)
+        diag.error(d->nameLoc, "E0607", "a module may have only one 'init' block");
+      else
+        diag.error(d->nameLoc, "E0608", "'" + d->name + "' is already defined in this module")
+            .note(it->second->nameLoc, "first defined here");
+    }
+  }
+}
+
+// RFC-0016 §10: `comptime if` selects which declarations exist.
+void Program::resolveComptimeIfs(Module *m, std::vector<DeclP> &decls) {
+  for (size_t i = 0; i < decls.size(); i++) {
+    if (decls[i]->kind != Decl::ComptimeIf)
+      continue;
+    Decl &d = *decls[i];
+    Value v;
+    if (!eval(*d.value, tc.boolT, m, {}, v))
+      continue;
+    auto chosen = std::move(v.i ? d.members : d.elseMembers);
+    collect(m, chosen);
+    resolveComptimeIfs(m, chosen);
+    for (auto &c : chosen)
+      m->ast.decls.push_back(std::move(c)); // `decls` may alias this vector
+  }
+}
+
+Decl *Program::lookupIn(Module *m, Module *from, const std::string &name, Loc loc) {
+  auto it = m->symbols.find(name);
+  if (it == m->symbols.end())
+    return nullptr;
+  if (m != from && !it->second->exported) {
+    diag.error(loc, "E0602", "'" + name + "' is private to module '" + m->name + "'")
+        .help("mark it 'export' to use it from other modules");
+  }
+  return it->second;
+}
+
+Decl *Program::lookup(Module *from, const std::string &name, Module *&owner, Loc loc) {
+  auto it = from->symbols.find(name);
+  if (it != from->symbols.end()) {
+    owner = from;
+    return it->second;
+  }
+  Decl *found = nullptr;
+  for (auto *m : from->imports) {
+    auto j = m->symbols.find(name);
+    if (j == m->symbols.end() || !j->second->exported)
+      continue;
+    if (found) {
+      diag.error(loc, "E0609", "'" + name + "' is exported by both '" + owner->name + "' and '" + m->name + "'")
+          .help("write '" + owner->name.substr(owner->name.rfind('.') + 1) + "::" + name + "' to choose one");
+      return found;
+    }
+    found = j->second;
+    owner = m;
+  }
+  if (found)
+    return found;
+  auto p = prelude_->symbols.find(name);
+  if (p != prelude_->symbols.end() && (from == prelude_ || p->second->exported)) {
+    owner = prelude_;
+    return p->second;
+  }
+  for (auto *m : from->imports)
+    if (m->symbols.count(name)) { // private: lookupIn explains
+      owner = m;
+      return lookupIn(m, from, name, loc);
+    }
+  return nullptr;
+}
+
+// Matches a leading module qualifier: `net::ipv4::send` or `ipv4::send`.
+Module *Program::findImport(Module *from, const std::vector<PathSeg> &path, size_t &used) {
+  for (size_t n = path.size() - 1; n >= 1; n--) {
+    std::string dotted;
+    for (size_t i = 0; i < n; i++)
+      dotted += (i ? "." : "") + path[i].name;
+    for (auto *m : from->imports)
+      if (m->name == dotted || (n == 1 && m->name.size() > dotted.size() &&
+                                m->name.compare(m->name.size() - dotted.size() - 1, std::string::npos, "." + dotted) == 0)) {
+        used = n;
+        return m;
+      }
+  }
+  return nullptr;
+}
+
+// --- types ---
+
+Type *Program::nominalType(Decl *d, Module *m, const std::vector<TypeExprP> &args, const TypeScope &s, Loc loc) {
+  std::vector<Type *> as;
+  for (auto &a : args)
+    as.push_back(resolveType(*a, s));
+  size_t want = d->generics.size();
+  if (as.empty() && want && s.inferArgs)
+    while (as.size() < want)
+      as.push_back(tc.infer());
+  if (as.size() != want) {
+    diag.error(loc, "E0310", "'" + d->name + "' takes " + std::to_string(want) + " generic argument" +
+                                 (want == 1 ? "" : "s") + ", but " + std::to_string(as.size()) + " given");
+    return tc.error;
+  }
+  if (std::any_of(as.begin(), as.end(), [](Type *t) { return t->k == TK::Error; }))
+    return tc.error;
+  static const std::map<Decl::Kind, TK> k = {{Decl::Struct, TK::Struct},     {Decl::Union, TK::Union},
+                                             {Decl::RawUnion, TK::RawUnion}, {Decl::Enum, TK::Enum},
+                                             {Decl::Alias, TK::Alias}};
+  Type *t = tc.nominal(k.at(d->kind), d, m, std::move(as));
+  // RFC-0003 §10 makes aliases strong. That only makes sense for scalars:
+  // `type CopyFn = fn(...)` and similar names are used interchangeably with
+  // their definition throughout the RFCs.
+  if (t->k == TK::Alias) {
+    Type *b = tc.complete(t)->base;
+    if (!b) { // still being resolved
+      diag.error(loc, "E0351", "type '" + d->name + "' is defined in terms of itself").help("use a struct");
+      return tc.error;
+    }
+    if (b->k != TK::Int && b->k != TK::Float && b->k != TK::Bool)
+      return b;
+  }
+  return t;
+}
+
+Type *Program::resolveType(const TypeExpr &t, const TypeScope &s) {
+  auto own = [&](Type *p) {
+    const Quals &q = t.quals;
+    Own o = Own::Raw;
+    bool mut = q.mut;
+    if (q.owned)
+      o = Own::Owned;
+    else if (q.borrowed)
+      o = Own::Borrowed;
+    else if (q.raw)
+      o = Own::Raw;
+    else
+      switch (s.def) {
+      case PtrDefault::Raw: o = Own::Raw; break;
+      case PtrDefault::Borrowed: o = Own::Borrowed; break;
+      case PtrDefault::Owned: o = Own::Owned; break;
+      case PtrDefault::Local: o = Own::Unspec; break;
+      case PtrDefault::Required:
+        diag.error(t.loc, "E0410", "this pointer must declare its ownership")
+            .help("add @owned, @borrowed or @raw");
+        return tc.error;
+      }
+    if (p->k == TK::Slice)
+      return tc.slice(p->elem, o, mut);
+    return tc.ptr(p->elem, o, mut, q.nullable);
+  };
+  switch (t.kind) {
+  case TypeExpr::Unit: return tc.voidT;
+  case TypeExpr::Ptr: {
+    Type *e = resolveType(*t.elem, s);
+    return e->k == TK::Error ? e : own(tc.ptr(e, Own::Raw, false, true));
+  }
+  case TypeExpr::Slice: {
+    Type *e = resolveType(*t.elem, s);
+    return e->k == TK::Error ? e : own(tc.slice(e, Own::Raw, false));
+  }
+  case TypeExpr::Array: {
+    Type *e = resolveType(*t.elem, s);
+    Value v;
+    if (!eval(*t.expr, tc.usize, s.mod, s.env ? *s.env : GenericEnv(), v))
+      return tc.error;
+    if (e->k == TK::Void) {
+      diag.error(t.loc, "E0311", "array elements cannot have type void");
+      return tc.error;
+    }
+    return e->k == TK::Error ? e : tc.array(e, (uint64_t)v.i);
+  }
+  case TypeExpr::Fn: {
+    TypeScope ps = s, rs = s;
+    ps.def = PtrDefault::Borrowed;
+    rs.def = PtrDefault::Owned;
+    std::vector<Type *> ps2;
+    for (auto &a : t.args)
+      ps2.push_back(resolveType(*a, ps));
+    return tc.fn(std::move(ps2), t.elem ? resolveType(*t.elem, rs) : tc.voidT);
+  }
+  case TypeExpr::Closure:
+    diag.error(t.loc, "E0100", "closures are not implemented yet (RFC-0017)");
+    return tc.error;
+  case TypeExpr::Computed: {
+    Value v;
+    if (!eval(*t.expr, tc.meta, s.mod, s.env ? *s.env : GenericEnv(), v))
+      return tc.error;
+    return v.type;
+  }
+  case TypeExpr::Path: break;
+  }
+
+  const std::string &n = t.path[0];
+  Type *r = nullptr;
+  if (t.path.size() == 1) {
+    if (n == "array" && t.args.size() == 1) {
+      Type *e = resolveType(*t.args[0], s);
+      return e->k == TK::Error ? e : own(tc.slice(e, Own::Raw, false));
+    }
+    if (s.env)
+      r = n == "Self" && s.env->self ? s.env->self : s.env->findType(n);
+    if (!r)
+      r = tc.prim(n);
+    if (r && !t.args.empty()) {
+      diag.error(t.loc, "E0310", "'" + n + "' does not take generic arguments");
+      return tc.error;
+    }
+  }
+  if (!r) {
+    Module *m = nullptr;
+    Decl *d = nullptr;
+    if (t.path.size() == 1) {
+      d = lookup(s.mod, n, m, t.loc);
+    } else {
+      std::vector<PathSeg> segs;
+      for (auto &p : t.path)
+        segs.push_back({p, {}});
+      size_t used = 0;
+      m = findImport(s.mod, segs, used);
+      if (m && used == segs.size() - 1)
+        d = lookupIn(m, s.mod, t.path.back(), t.loc);
+    }
+    std::string full;
+    for (auto &p : t.path)
+      full += (full.empty() ? "" : "::") + p;
+    if (!d) {
+      diag.error(t.loc, "E0312", "unknown type '" + full + "'");
+      return tc.error;
+    }
+    if (d->kind != Decl::Struct && d->kind != Decl::Union && d->kind != Decl::RawUnion && d->kind != Decl::Enum &&
+        d->kind != Decl::Alias) {
+      diag.error(t.loc, "E0313", "'" + full + "' is not a type");
+      return tc.error;
+    }
+    r = nominalType(d, m, t.args, s, t.loc);
+  }
+  if (r->isPtrLike() && t.quals.any())
+    return own(r);
+  // `@owned File f`: a value already owns its contents, so @owned adds nothing.
+  if ((t.quals.borrowed || t.quals.raw || t.quals.nullable) && r->k != TK::Error && r->k != TK::String) {
+    diag.error(t.loc, "E0411", "this qualifier needs a pointer type, but '" + tc.str(r) + "' is a value");
+    return tc.error;
+  }
+  return r;
+}
+
+bool Program::containsByValue(Type *in, Type *what, std::set<Type *> &seen) {
+  in = tc.shallow(in);
+  while (in->k == TK::Array)
+    in = tc.shallow(in->elem);
+  if (in == what)
+    return true;
+  if (!in->isNominal() || !seen.insert(in).second)
+    return false;
+  if (!in->completing)
+    tc.complete(in);
+  for (auto &f : in->fields)
+    if (containsByValue(f.type, what, seen))
+      return true;
+  for (auto &v : in->variants)
+    for (auto *p : v.payload)
+      if (containsByValue(p, what, seen))
+        return true;
+  return false;
+}
+
+void Program::completeType(Type *t) {
+  Decl *d = t->decl;
+  struct Depth {
+    int &n;
+    ~Depth() { n--; }
+  } depth{++completing_};
+  if (completing_ > 64) {
+    diag.error(d->nameLoc, "E0317", "'" + d->name + "' contains an endless series of larger types");
+    t->base = tc.error; // for aliases
+    return;
+  }
+  GenericEnv env;
+  for (size_t i = 0; i < d->generics.size(); i++)
+    env.types.push_back({d->generics[i].name, t->args[i]});
+  env.self = t;
+  TypeScope s{t->mod, &env, PtrDefault::Required, false};
+  std::set<std::string> names;
+  for (auto &f : d->fields)
+    if (!names.insert(f.name).second)
+      diag.error(f.loc, "E0608", "'" + f.name + "' is defined twice in '" + d->name + "'");
+  switch (t->k) {
+  case TK::Alias:
+    s.def = PtrDefault::Raw;
+    t->base = resolveType(*d->type, s);
+    return;
+  case TK::Enum: {
+    if (d->type) {
+      t->base = resolveType(*d->type, s);
+      if (t->base->k != TK::Int) {
+        diag.error(d->type->loc, "E0314", "an enum must be based on an integer type");
+        t->base = tc.i32;
+      }
+    } else {
+      t->base = tc.i32;
+    }
+    __int128 next = 0, max = ((__int128)1 << (t->base->bits - t->base->isSigned)) - 1;
+    std::map<std::string, std::string> used;
+    for (auto &f : d->fields) {
+      Value v;
+      if (f.value && eval(*f.value, t->base, t->mod, env, v))
+        next = v.i;
+      if (next > max)
+        diag.error(f.loc, "E0315", "value of '" + f.name + "' does not fit in " + tc.str(t->base));
+      auto [it, fresh] = used.insert({Value::integer(next).key(), f.name});
+      if (!fresh)
+        diag.error(f.loc, "E0316", "'" + f.name + "' has the same value as '" + it->second + "'");
+      t->variants.push_back({f.name, {}, next++});
+    }
+    return;
+  }
+  case TK::Union:
+    for (auto &f : d->fields) {
+      VariantT v{f.name, {}, (__int128)t->variants.size()};
+      for (auto &p : f.payload)
+        v.payload.push_back(resolveType(*p, s));
+      t->variants.push_back(std::move(v));
+    }
+    break;
+  default:
+    for (auto &f : d->fields) {
+      Type *ft = resolveType(*f.type, s);
+      if (t->k == TK::RawUnion && ft->k != TK::Error && tc.needsFree(ft))
+        diag.error(f.loc, "E0412", "raw union fields cannot be @owned")
+            .help("use a tagged union, so that the compiler knows which field is live");
+      t->fields.push_back({f.name, ft, f.isConst});
+    }
+  }
+  std::set<Type *> seen;
+  bool rec = false;
+  for (auto &f : t->fields)
+    rec = rec || containsByValue(f.type, t, seen);
+  for (auto &v : t->variants)
+    for (auto *p : v.payload)
+      rec = rec || containsByValue(p, t, seen);
+  if (rec) {
+    diag.error(d->nameLoc, "E0317", "'" + d->name + "' contains itself by value")
+        .help("store a pointer, such as '@owned " + d->name + "*?'");
+    t->fields.clear();
+    t->variants.clear();
+  }
+}
+
+// --- functions ---
+
+Signature Program::signature(const FnRef &f) {
+  Signature s;
+  for (auto &p : f.decl->params) {
+    TypeScope ts{f.mod, &f.env, PtrDefault::Borrowed, false};
+    s.params.push_back(resolveType(*p.type, ts));
+  }
+  TypeScope ts{f.mod, &f.env, PtrDefault::Owned, false};
+  s.ret = f.decl->type ? resolveType(*f.decl->type, ts) : tc.voidT;
+  return s;
+}
+
+FnRef Program::genericRef(Decl *d, Module *m) {
+  FnRef r;
+  r.decl = d;
+  r.mod = m;
+  for (auto &g : d->generics)
+    r.env.types.push_back({g.name, tc.infer()});
+  return r;
+}
+
+bool Program::findMethod(Type *recv, const std::string &name, FnRef &out) {
+  recv = tc.shallow(recv);
+  for (auto &[m, impl] : impls_) {
+    Decl *fn = nullptr;
+    for (auto &x : impl->members)
+      if (x->name == name)
+        fn = x.get();
+    if (!fn)
+      continue;
+    GenericEnv env;
+    for (auto &g : impl->generics)
+      env.types.push_back({g.name, tc.infer()});
+    Type *target = resolveType(*impl->type, {m, &env, PtrDefault::Raw, false});
+    size_t mark = tc.mark();
+    if (target->k == TK::Error || !tc.unify(target, recv))
+      continue;
+    bool ok = true;
+    for (auto &g : impl->generics)
+      for (auto &b : g.bounds)
+        ok = ok && (tc.hasInfer(env.findType(g.name)) || implements(env.findType(g.name), b, m));
+    if (!ok) {
+      tc.rollback(mark);
+      continue;
+    }
+    env.self = recv;
+    out = {fn, m, impl, std::move(env)};
+    for (auto &g : fn->generics)
+      out.env.types.push_back({g.name, tc.infer()});
+    return true;
+  }
+  return false;
+}
+
+bool Program::implements(Type *t, const std::string &protocol, Module *from) {
+  t = tc.shallow(t);
+  if (t->k == TK::Error)
+    return true;
+  if (protocol == "Numeric")
+    return tc.strip(t)->k == TK::Int || tc.strip(t)->k == TK::Float;
+  if (protocol == "Copy")
+    return tc.isCopy(t);
+  Module *pm = nullptr, *im = nullptr;
+  Decl *p = lookup(from, protocol, pm, {});
+  for (auto &[m, impl] : impls_) {
+    if (impl->protocol.empty() || lookup(m, impl->protocol, im, impl->loc) != p)
+      continue;
+    GenericEnv env;
+    for (auto &g : impl->generics)
+      env.types.push_back({g.name, tc.infer()});
+    Type *target = resolveType(*impl->type, {m, &env, PtrDefault::Raw, false});
+    size_t mark = tc.mark();
+    bool ok = target->k != TK::Error && tc.unify(target, t);
+    for (auto &g : impl->generics)
+      for (auto &b : g.bounds)
+        ok = ok && (tc.hasInfer(env.findType(g.name)) || implements(env.findType(g.name), b, m));
+    tc.rollback(mark);
+    if (ok)
+      return true;
+  }
+  return false;
+}
+
+bool Program::checkBounds(const std::vector<GenericParam> &gs, const GenericEnv &env, Module *m, Loc loc) {
+  bool ok = true;
+  for (auto &g : gs)
+    for (auto &b : g.bounds) {
+      Type *t = env.findType(g.name);
+      if (t && !implements(t, b, m)) {
+        ok = false;
+        diag.error(loc, "E0502", "type '" + tc.str(t) + "' does not implement protocol '" + b + "'")
+            .note(g.loc, "required by this bound");
+      }
+    }
+  return ok;
+}
+
+FnInst *Program::instance(const FnRef &f) {
+  std::string key = std::to_string((uintptr_t)f.decl);
+  for (auto &t : f.env.types)
+    key += "," + std::to_string((uintptr_t)t.second);
+  for (auto &c : f.env.consts)
+    key += "," + c.second.first.key();
+  if (f.env.self)
+    key += "@" + std::to_string((uintptr_t)f.env.self);
+  auto &slot = instMap_[key];
+  if (slot)
+    return slot;
+  auto inst = std::make_unique<FnInst>();
+  slot = inst.get();
+  inst->decl = f.decl;
+  inst->mod = f.mod;
+  inst->impl = f.impl;
+  inst->env = f.env;
+  Signature sig = signature(f);
+  for (size_t i = 0; i < sig.params.size(); i++)
+    if (!f.decl->params[i].isComptime)
+      inst->params.push_back(sig.params[i]);
+  inst->ret = sig.ret;
+
+  std::string generic, link;
+  size_t implN = f.impl ? f.impl->generics.size() : 0;
+  for (size_t i = implN; i < f.env.types.size(); i++) {
+    generic += (generic.empty() ? "" : ", ") + tc.str(f.env.types[i].second);
+    link += "_" + tc.mangle(f.env.types[i].second);
+  }
+  for (auto &c : f.env.consts) {
+    generic += (generic.empty() ? "" : ", ") + c.second.first.key();
+    for (char ch : "_" + c.second.first.key())
+      if (ch)
+        link += isalnum((unsigned char)ch) ? ch : '_';
+  }
+  std::string mod = f.mod->isPrelude ? "" : f.mod->name;
+  std::string self = f.env.self ? tc.str(f.env.self) + "::" : "";
+  inst->name = (mod.empty() ? "" : mod + "::") + self + f.decl->name + (generic.empty() ? "" : "<" + generic + ">");
+  if (f.decl->isExtern) {
+    inst->linkName = f.decl->name;
+    if (auto *a = f.decl->attr("link_name"))
+      if (!a->args.empty() && a->args[0].value->kind == Expr::Str)
+        inst->linkName = a->args[0].value->str;
+  } else {
+    // RFC-0006: exported symbols are `<module>_<name>`. Internal ones use dots,
+    // which cannot collide with C symbols.
+    std::string sep = f.decl->exported && !f.mod->isPrelude ? "_" : ".";
+    std::string m = f.mod->isPrelude ? "core" : f.mod->name;
+    std::replace(m.begin(), m.end(), '.', sep[0]);
+    if (m.empty() && sep == ".")
+      m = "main";
+    inst->linkName = (m.empty() ? "" : m + sep) + (f.env.self ? tc.mangle(f.env.self) + sep : "") + f.decl->name + link;
+  }
+  if (inst->linkName == "main") // the name of the generated entry point
+    inst->linkName = "main.main";
+  if (f.decl->exported && !f.mod->isPrelude && !f.decl->isExtern) {
+    static const std::set<std::string> kRuntime = {"abort", "atoi", "calloc", "dprintf", "fflush", "free",
+                                                   "memcmp", "memcpy", "memset", "printf", "realloc", "write"};
+    if (kRuntime.count(inst->linkName) && !opts.freestanding)
+      diag.error(f.decl->nameLoc, "E0610", "exporting '" + inst->linkName + "' would replace a C function that the compiler relies on")
+          .help("give the file a 'module' name");
+    auto [it, fresh] = exports_.insert({inst->linkName, f.decl});
+    if (!fresh && it->second != f.decl)
+      diag.error(f.decl->nameLoc, "E0610", "the symbol '" + inst->linkName + "' is exported twice").note(it->second->nameLoc, "also here");
+  }
+  insts_.push_back(std::move(inst));
+  return slot;
+}
+
+bool Program::analyze(FnInst &f) {
+  if (!f.checked && !f.failed && f.decl->body) {
+    f.checked = true;
+    unsigned before = diag.errors();
+    checkOwnership(*this, f);
+    checkBorrows(*this, f);
+    f.failed = diag.errors() != before;
+  }
+  return !f.failed;
+}
+
+bool Program::lower(FnInst *f) {
+  if (f->lowered || f->lowering)
+    return !f->failed;
+  f->lowering = true;
+  if (f->decl->body) {
+    unsigned before = diag.errors();
+    lowerFunction(*this, *f);
+    f->failed = diag.errors() != before;
+  } else if (!f->decl->isExtern) {
+    diag.error(f->decl->loc, "E0703", "function '" + f->decl->name + "' has no body")
+        .help("functions defined elsewhere are declared 'extern fn'");
+    f->failed = true;
+  }
+  f->lowering = false;
+  f->lowered = true;
+  return !f->failed;
+}
+
+// --- constants and compile-time evaluation ---
+
+std::pair<Value, Type *> Program::constant(Decl *d, Module *m) {
+  auto it = consts_.find(d);
+  if (it != consts_.end())
+    return it->second;
+  std::pair<Value, Type *> r{{}, tc.error};
+  if (!constActive_.insert(d).second) {
+    diag.error(d->nameLoc, "E1605", "'" + d->name + "' is defined in terms of itself");
+    return r;
+  }
+  Type *t = resolveType(*d->type, {m, nullptr, PtrDefault::Borrowed, false});
+  auto def = opts.defines.find(d->name);
+  if (t->k == TK::Error) {
+  } else if (d->isComptime && def != opts.defines.end()) { // -D NAME=value
+    const std::string &s = def->second;
+    Type *b = tc.strip(t);
+    bool ok = true;
+    if (b->k == TK::Bool && (s == "true" || s == "false")) {
+      r.first = Value::integer(s == "true");
+    } else if (b->k == TK::Int) {
+      char *end = nullptr;
+      errno = 0;
+      bool neg = s[0] == '-';
+      unsigned long long v = strtoull(s.c_str() + neg, &end, 0);
+      r.first = Value::integer(neg ? -(__int128)v : (__int128)v);
+      __int128 hi = ((__int128)1 << (b->bits - b->isSigned)) - 1, lo = b->isSigned ? -hi - 1 : 0;
+      ok = isdigit((unsigned char)s[neg]) && *end == 0 && errno != ERANGE && r.first.i >= lo && r.first.i <= hi;
+    } else if (b->k == TK::String) {
+      r.first = Value::str(s);
+    } else if (b->k == TK::Enum) {
+      ok = false;
+      for (auto &v : tc.complete(b)->variants)
+        if (v.name == s)
+          r.first = Value::integer(v.value), ok = true;
+    } else {
+      ok = false;
+    }
+    if (!ok)
+      diag.error(d->nameLoc, "E1606", "cannot set '" + d->name + "' of type " + tc.str(t) + " to '" + s + "'");
+    r.second = ok ? t : tc.error;
+  } else if (!d->value) {
+    diag.error(d->nameLoc, "E1607", "'" + d->name + "' needs a value");
+  } else if (eval(*d->value, t, m, {}, r.first)) {
+    r.second = t;
+  }
+  constActive_.erase(d);
+  return consts_[d] = r;
+}
+
+std::unique_ptr<FnInst> Program::synthetic(Module *m, const GenericEnv &env, Type *ret) {
+  static Decl anon = [] {
+    Decl d;
+    d.kind = Decl::Fn;
+    d.name = "comptime";
+    d.isComptime = true;
+    return d;
+  }();
+  auto f = std::make_unique<FnInst>();
+  f->decl = &anon;
+  f->mod = m;
+  f->env = env;
+  f->name = "comptime";
+  f->ret = ret;
+  return f;
+}
+
+bool Program::runSynthetic(FnInst &f, Value &out) {
+  unsigned before = diag.errors();
+  checkOwnership(*this, f);
+  checkBorrows(*this, f);
+  return diag.errors() == before && interpret(*this, f, out);
+}
+
+bool Program::eval(const Expr &e, Type *want, Module *m, const GenericEnv &env, Value &out, Type **ty,
+                   const std::set<std::string> *hidden) {
+  if (e.kind == Expr::Int && want && tc.strip(want)->k == TK::Int && e.op.empty() && !ty) { // common case
+    if (tc.strip(want)->bits == 64 && !tc.strip(want)->isSigned) {
+      out = Value::integer(e.ival);
+      return true;
+    }
+  }
+  if (evalDepth_ > 200) {
+    diag.error(e.loc, "E1605", "this constant is defined in terms of itself");
+    return false;
+  }
+  evalDepth_++;
+  unsigned before = diag.errors();
+  auto f = synthetic(m, env, want ? want : tc.infer());
+  lowerExprBody(*this, *f, e, want, hidden);
+  bool ok = diag.errors() == before && runSynthetic(*f, out);
+  if (ty)
+    *ty = tc.resolve(f->ret);
+  evalDepth_--;
+  std::function<bool(const Value &)> escapes = [&](const Value &v) {
+    return v.k == Value::Ref || std::any_of(v.elems.begin(), v.elems.end(), escapes);
+  };
+  if (ok && escapes(out)) {
+    diag.error(e.loc, "E1608", "a compile-time value cannot point to compile-time storage");
+    ok = false;
+  }
+  return ok;
+}
+
+bool Program::evalBlock(const Stmt &s, Module *m, const GenericEnv &env, const std::set<std::string> *hidden) {
+  unsigned before = diag.errors();
+  auto f = synthetic(m, env, tc.voidT);
+  lowerBlockBody(*this, *f, s, hidden);
+  Value v;
+  return diag.errors() == before && runSynthetic(*f, v);
+}
+
+bool Program::evalStep(const std::string &name, Type *t, Value &v, const Expr &step, Module *m,
+                       const GenericEnv &env) {
+  unsigned before = diag.errors();
+  auto f = synthetic(m, env, t);
+  lowerStepBody(*this, *f, name, t, v, step);
+  return diag.errors() == before && runSynthetic(*f, v);
+}
+
+// --- whole-program checks ---
+
+void Program::checkImpl(Module *m, Decl *d) {
+  GenericEnv env;
+  for (auto &g : d->generics)
+    env.types.push_back({g.name, tc.infer()});
+  Type *self = resolveType(*d->type, {m, &env, PtrDefault::Raw, false});
+  if (self->k == TK::Error)
+    return;
+  env.self = self;
+  if (d->protocol.empty()) {
+    if (self->decl && self->mod != m)
+      diag.error(d->type->loc, "E0503", "methods for '" + tc.str(self) + "' must be defined in its own module");
+    return;
+  }
+  Module *pm = nullptr;
+  Decl *p = lookup(m, d->protocol, pm, d->loc);
+  if (!p || p->kind != Decl::Protocol) {
+    diag.error(d->loc, "E0504", "'" + d->protocol + "' is not a protocol");
+    return;
+  }
+  for (auto &[om, other] : impls_) {
+    if (other == d)
+      break;
+    Module *im = nullptr;
+    if (other->protocol.empty() || lookup(om, other->protocol, im, other->loc) != p)
+      continue;
+    GenericEnv oe;
+    for (auto &g : other->generics)
+      oe.types.push_back({g.name, tc.infer()});
+    Type *t = resolveType(*other->type, {om, &oe, PtrDefault::Raw, false});
+    size_t mark = tc.mark();
+    bool same = tc.unify(t, self);
+    tc.rollback(mark);
+    if (same)
+      diag.error(d->loc, "E0507", "'" + p->name + "' is already implemented for '" + tc.str(self) + "'")
+          .note(other->loc, "other implementation");
+  }
+  auto find = [](Decl *in, const std::string &n) -> Decl * {
+    for (auto &x : in->members)
+      if (x->name == n)
+        return x.get();
+    return nullptr;
+  };
+  for (auto &want : p->members) {
+    Decl *have = find(d, want->name);
+    if (!have) {
+      diag.error(d->loc, "E0501", "type '" + tc.str(self) + "' does not fully implement protocol '" + p->name + "'")
+          .note(want->loc, "missing implementation of this function");
+      continue;
+    }
+    // Compare signatures with method generics identified by position.
+    FnRef a{want.get(), pm, nullptr, env}, b{have, m, d, env};
+    bool same = want->generics.size() == have->generics.size() && want->params.size() == have->params.size();
+    for (size_t i = 0; same && i < want->generics.size(); i++) {
+      Type *v = tc.infer();
+      a.env.types.push_back({want->generics[i].name, v});
+      b.env.types.push_back({have->generics[i].name, v});
+    }
+    if (same) {
+      Signature sa = signature(a), sb = signature(b);
+      same = sa.params == sb.params && sa.ret == sb.ret;
+      for (size_t i = 0; same && i < want->params.size(); i++)
+        same = want->params[i].label == have->params[i].label && want->params[i].isComptime == have->params[i].isComptime;
+    }
+    if (!same)
+      diag.error(have->loc, "E0505", "'" + have->name + "' does not match its declaration in protocol '" + p->name + "'")
+          .note(want->loc, "declared here");
+  }
+  for (auto &x : d->members)
+    if (!find(p, x->name))
+      diag.error(x->loc, "E0506", "protocol '" + p->name + "' has no function '" + x->name + "'");
+}
+
+void Program::checkDecl(Module *m, Decl *d) {
+  static const std::set<std::string> known = {"packed", "aligned",   "deprecated", "test",   "wrap",
+                                              "saturate", "link_name", "dynamic",    "inline", "noinline"};
+  for (auto &a : d->attrs)
+    if (!known.count(a.name))
+      diag.warn(a.loc, "W0102", "unknown attribute '@" + a.name + "' has no effect");
+  for (auto &g : d->generics)
+    for (auto &b : g.bounds) {
+      Module *o;
+      Decl *p = b == "Numeric" || b == "Copy" ? d : lookup(m, b, o, g.loc);
+      if (!p || (p != d && p->kind != Decl::Protocol))
+        diag.error(g.loc, "E0504", "'" + b + "' is not a protocol");
+    }
+  switch (d->kind) {
+  case Decl::Struct: case Decl::Union: case Decl::RawUnion: case Decl::Enum: case Decl::Alias:
+    if (d->kind == Decl::Enum && !d->type)
+      diag.warn(d->nameLoc, "W0301", "enum '" + d->name + "' does not specify its underlying type; using i32")
+          .help("RFC-0003 §8 requires one: 'enum " + d->name + " : u8 { ... }'");
+    if (auto *a = d->attr("aligned"); a && !TypeCtx::alignment(*a))
+      diag.error(a->loc, "E0356", "@aligned needs a power of two, at most 65536");
+    if (d->generics.empty()) {
+      Type *t = nominalType(d, m, {}, {m, nullptr, PtrDefault::Raw, false}, d->loc);
+      if (t->isNominal())
+        tc.complete(t);
+    }
+    break;
+  case Decl::Const:
+    constant(d, m);
+    break;
+  case Decl::Static: {
+    Type *t = resolveType(*d->type, {m, nullptr, PtrDefault::Required, false});
+    Value v;
+    if (t->k != TK::Error && !d->value)
+      diag.error(d->nameLoc, "E1607", "'" + d->name + "' needs a value");
+    else if (t->k != TK::Error && eval(*d->value, t, m, {}, v))
+      consts_[d] = {v, t};
+    break;
+  }
+  case Decl::ComptimeBlock:
+    evalBlock(*d->body, m, {});
+    break;
+  case Decl::Init: {
+    FnInst *f = instance({d, m, nullptr, {}});
+    lower(f);
+    f->usedAtRuntime = true;
+    inits_.push_back({m, f});
+    break;
+  }
+  case Decl::Fn: {
+    if (d->isExtern && d->body)
+      diag.error(d->loc, "E0704", "extern functions cannot have a body");
+    if (d->variadic && !d->isExtern)
+      diag.error(d->loc, "E0705", "only extern functions can take '...'");
+    bool generic = !d->generics.empty();
+    for (auto &p : d->params)
+      generic |= p.isComptime;
+    if (generic)
+      break;
+    FnInst *f = instance({d, m, nullptr, {}});
+    if (d->isExtern) { // these are passed by address, unlike in the C ABI
+      std::vector<Type *> all = f->params;
+      all.push_back(f->ret);
+      for (auto *t : all)
+        if (auto k = tc.strip(t)->k; k == TK::Struct || k == TK::Union || k == TK::RawUnion || k == TK::Array)
+          diag.error(d->loc, "E0100", "passing " + tc.str(t) + " by value to a foreign function is not implemented yet (RFC-0012)")
+              .help("pass a pointer");
+    }
+    lower(f);
+    f->usedAtRuntime = !d->isComptime && !m->isPrelude;
+    if (d->name == "main" && !m->isPrelude) {
+      Type *r = f->ret;
+      bool okRet = r->k == TK::Void || r == tc.i32 ||
+                   (r->k == TK::Union && r->decl == resultDecl_ && tc.shallow(r->args[0])->k == TK::Void);
+      if (!d->params.empty() || !okRet)
+        diag.error(d->loc, "E0706", "'main' must be 'fn main()', 'fn main() -> i32' or 'fn main() -> Result<(), E>'");
+      if (main_)
+        diag.error(d->loc, "E0608", "'main' is defined in more than one module").note(main_->decl->loc, "also here");
+      main_ = f;
+    }
+    if (d->attr("test")) {
+      if (!d->params.empty() || f->ret->k != TK::Void)
+        diag.error(d->loc, "E0707", "test functions take no parameters and return nothing");
+      tests_.push_back(f);
+    }
+    break;
+  }
+  case Decl::Impl: {
+    checkImpl(m, d);
+    if (!d->generics.empty())
+      break;
+    Type *self = resolveType(*d->type, {m, nullptr, PtrDefault::Raw, false});
+    if (self->k == TK::Error)
+      break;
+    for (auto &x : d->members) {
+      bool generic = !x->generics.empty();
+      for (auto &p : x->params)
+        generic |= p.isComptime;
+      if (generic)
+        continue;
+      FnRef r{x.get(), m, d, {}};
+      r.env.self = self;
+      FnInst *f = instance(r);
+      lower(f);
+      f->usedAtRuntime = !x->isComptime && !m->isPrelude;
+    }
+    break;
+  }
+  case Decl::Protocol: case Decl::ComptimeIf:
+    break;
+  }
+}
+
+void Program::check() {
+  for (auto *m : order_)
+    for (size_t i = 0; i < m->ast.decls.size(); i++)
+      checkDecl(m, m->ast.decls[i].get());
+  // Generic instances are created on demand; lowering one can request more.
+  for (size_t i = 0; i < insts_.size(); i++)
+    lower(insts_[i].get());
+}
+
+} // namespace c30

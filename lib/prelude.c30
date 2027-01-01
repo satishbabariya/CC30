@@ -1,0 +1,249 @@
+// Declarations available in every module without an import. The compiler
+// embeds this file.
+
+// --- results and errors (RFC-0007) ---
+
+export union Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+
+export union Option<T> {
+    Some(T),
+    None,
+}
+
+export enum MemError : u8 { OutOfMemory, InvalidFree }
+export enum IOError : u8 { NotFound, PermissionDenied, Unknown }
+export enum ParseError : u8 { Invalid }
+export enum ValueError : u8 { OutOfRange }
+export enum SystemError : u8 { Unknown }
+
+// --- target description (RFC-0016 §10.1), set by the compiler ---
+
+export enum Architecture : u8 { x86_64, aarch64, riscv64 }
+export enum OS : u8 { linux, macos, freebsd, none }
+export enum Endian : u8 { little, big }
+
+export comptime Architecture ARCH = Architecture::x86_64;
+export comptime OS TARGET_OS = OS::linux;
+export comptime bool IS_DEBUG = true;
+export comptime bool IS_RELEASE = false;
+export comptime usize POINTER_SIZE = 8;
+export comptime Endian BYTE_ORDER = Endian::little;
+
+// --- protocols ---
+
+export protocol Comparable {
+    fn compare(@borrowed Self* self, @borrowed Self* other) -> i32;
+}
+
+export protocol Hashable {
+    fn hash(@borrowed Self* self) -> u64;
+}
+
+fn order<T>(T a, T b) -> i32 {
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return 0;
+}
+
+@wrap
+fn mix(u64 x) -> u64 {
+    var u64 h = x;
+    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9;
+    h = (h ^ (h >> 27)) * 0x94d049bb133111eb;
+    return h ^ (h >> 31);
+}
+
+impl Comparable for i8 { fn compare(@borrowed i8* self, @borrowed i8* other) -> i32 { return order(*self, *other); } }
+impl Comparable for i16 { fn compare(@borrowed i16* self, @borrowed i16* other) -> i32 { return order(*self, *other); } }
+impl Comparable for i32 { fn compare(@borrowed i32* self, @borrowed i32* other) -> i32 { return order(*self, *other); } }
+impl Comparable for i64 { fn compare(@borrowed i64* self, @borrowed i64* other) -> i32 { return order(*self, *other); } }
+impl Comparable for u8 { fn compare(@borrowed u8* self, @borrowed u8* other) -> i32 { return order(*self, *other); } }
+impl Comparable for u16 { fn compare(@borrowed u16* self, @borrowed u16* other) -> i32 { return order(*self, *other); } }
+impl Comparable for u32 { fn compare(@borrowed u32* self, @borrowed u32* other) -> i32 { return order(*self, *other); } }
+impl Comparable for u64 { fn compare(@borrowed u64* self, @borrowed u64* other) -> i32 { return order(*self, *other); } }
+impl Comparable for usize { fn compare(@borrowed usize* self, @borrowed usize* other) -> i32 { return order(*self, *other); } }
+impl Comparable for f32 { fn compare(@borrowed f32* self, @borrowed f32* other) -> i32 { return order(*self, *other); } }
+impl Comparable for f64 { fn compare(@borrowed f64* self, @borrowed f64* other) -> i32 { return order(*self, *other); } }
+
+impl Comparable for string {
+    fn compare(@borrowed string* self, @borrowed string* other) -> i32 {
+        let a = *self;
+        let b = *other;
+        var usize i = 0;
+        while (i < a.length && i < b.length) {
+            if (a[i] != b[i]) return order(a[i], b[i]);
+            i += 1;
+        }
+        return order(a.length, b.length);
+    }
+}
+
+impl Hashable for i32 { fn hash(@borrowed i32* self) -> u64 { return mix((u64)*self); } }
+impl Hashable for i64 { fn hash(@borrowed i64* self) -> u64 { return mix((u64)*self); } }
+impl Hashable for u32 { fn hash(@borrowed u32* self) -> u64 { return mix((u64)*self); } }
+impl Hashable for u64 { fn hash(@borrowed u64* self) -> u64 { return mix(*self); } }
+impl Hashable for usize { fn hash(@borrowed usize* self) -> u64 { return mix((u64)*self); } }
+
+impl Hashable for string {
+    @wrap
+    fn hash(@borrowed string* self) -> u64 {
+        let s = *self;
+        var u64 h = 0xcbf29ce484222325; // FNV-1a
+        for (var usize i = 0; i < s.length; i++) {
+            h = (h ^ (u64)s[i]) * 0x100000001b3;
+        }
+        return h;
+    }
+}
+
+// --- memory (RFC-0009 §4) ---
+
+@link_name("calloc") extern fn c_calloc(usize count, usize size) -> @raw void*;
+@link_name("realloc") extern fn c_realloc(@raw void* p, usize size) -> @raw void*;
+@link_name("free") extern fn c_free(@raw void* p);
+
+// Room for `count` values. The memory is zeroed, so reading it is always
+// well defined.
+export fn alloc<T>(count: usize) -> Result<@owned T*, MemError> {
+    unsafe {
+        let size = if_zero(sizeof(T));
+        let p = c_calloc(if_zero(count), size);
+        if (p == null) return Err(MemError::OutOfMemory);
+        return Ok((@owned T*)p);
+    }
+}
+
+fn if_zero(usize n) -> usize {
+    if (n == 0) return 1;
+    return n;
+}
+
+// Also accepts @owned array<T>, and does nothing for null.
+export fn free<T>(@owned T*? ptr) {
+    unsafe { c_free((@raw void*)ptr); }
+}
+
+export fn dealloc<T>(@owned T*? ptr, usize count) {
+    unsafe { c_free((@raw void*)ptr); }
+}
+
+// An owned array of `count` copies of `fill`, with its length attached.
+export fn alloc_array<T: Copy>(usize count, T fill) -> Result<@owned array<T>, MemError> {
+    unsafe {
+        let p = (@raw T*)c_calloc(if_zero(count), if_zero(sizeof(T)));
+        if (p == null) return Err(MemError::OutOfMemory);
+        for (var usize i = 0; i < count; i++) {
+            p[i] = fill;
+        }
+        return Ok((@owned array<T>)array<T> { .data = p, .length = count });
+    }
+}
+
+export fn free_array<T>(@owned array<T> items) {
+    unsafe {
+        let p = items.data;
+        let raw = (@raw array<T>)items;
+        c_free((@raw void*)p);
+    }
+}
+
+// --- Vec (RFC-0009 §5.1) ---
+
+export struct Vec<T> {
+    @owned T*? ptr;
+    usize length;
+    usize capacity;
+}
+
+impl<T> Vec<T> {
+    export fn new() -> Vec<T> {
+        return Vec<T> { .ptr = null, .length = 0, .capacity = 0 };
+    }
+
+    export fn len(@borrowed Self* self) -> usize {
+        return self->length;
+    }
+
+    export fn is_empty(@borrowed Self* self) -> bool {
+        return self->length == 0;
+    }
+
+    export fn push(@mut @borrowed Self* self, T value) -> Result<(), MemError> {
+        unsafe {
+            if (self->length == self->capacity) {
+                let usize grown = match self->capacity == 0 { true => 4, false => self->capacity * 2 };
+                let p = c_realloc((@raw void*)self->ptr, grown * if_zero(sizeof(T)));
+                if (p == null) {
+                    forget(move(value));
+                    return Err(MemError::OutOfMemory);
+                }
+                self->ptr = (@owned T*)p;
+                self->capacity = grown;
+            }
+            let base = (@raw T*)&*self->ptr;
+            base[self->length] = move(value);
+            self->length += 1;
+        }
+        return Ok(());
+    }
+
+    export fn pop(@mut @borrowed Self* self) -> Option<T> {
+        if (self->length == 0) return None;
+        self->length -= 1;
+        unsafe {
+            let base = (@raw T*)&*self->ptr;
+            return Some(move(base[self->length]));
+        }
+    }
+
+    // Null when `index` is out of range.
+    export fn get(@borrowed Self* self, usize index) -> @borrowed T*? {
+        if (index >= self->length) return null;
+        return &(*self)[index];
+    }
+
+    export fn as_slice(@borrowed Self* self) -> @borrowed array<T> {
+        unsafe {
+            let base = (@raw T*)&*self->ptr;
+            return (@borrowed array<T>)array<T> { .data = base, .length = self->length };
+        }
+    }
+
+    export fn as_mut_slice(@mut @borrowed Self* self) -> @mut @borrowed array<T> {
+        unsafe {
+            let base = (@raw T*)&*self->ptr;
+            return (@mut @borrowed array<T>)array<T> { .data = base, .length = self->length };
+        }
+    }
+
+    export fn clear(@mut @borrowed Self* self) {
+        comptime {
+            static_assert(!needs_free<T>(), "clear() would leak: the elements own memory, so pop and free them");
+        }
+        self->length = 0;
+    }
+
+    // Releases the buffer. Elements that own memory must be popped first.
+    export fn drop(Self self) {
+        assert(!needs_free<T>() || self.length == 0, "dropping a Vec whose elements still own memory");
+        unsafe { free(self.ptr); } // checked above: there is nothing left inside
+    }
+}
+
+// Stores `value` in `*slot` and returns what was there. This is how an owned
+// value is taken out of something borrowed.
+export fn replace<T>(@mut @borrowed T* slot, T value) -> T {
+    unsafe {
+        let p = (@raw T*)slot;
+        let old = move(*p);
+        *p = move(value);
+        return old;
+    }
+}
+
+// Gives up a value without releasing it.
+export unsafe fn forget<T>(T value) {
+}

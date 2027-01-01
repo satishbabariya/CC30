@@ -1,0 +1,53 @@
+//! flags: -D LIMIT=7
+//! out: 4096 4095 120
+//! out: 0 1 1 2 3 5 8 13
+//! out: 7 on
+//! out: linux 8
+//! out: 16
+comptime usize PAGE_SIZE = 4096;
+comptime usize PAGE_MASK = PAGE_SIZE - 1;
+comptime usize LIMIT = 3;
+
+comptime fn factorial(u32 n) -> u32 {
+    if (n == 0) return 1;
+    return n * factorial(n - 1);
+}
+
+comptime u32 FACT5 = factorial(5);
+
+comptime fn fib_table() -> i32[8] {
+    var i32[8] t;
+    t[1] = 1;
+    for (var usize i = 2; i < 8; i++) {
+        t[i] = t[i - 1] + t[i - 2];
+    }
+    return t;
+}
+
+comptime i32[8] FIB = fib_table();
+
+comptime {
+    static_assert(FACT5 == 120, "factorial is broken");
+    static_assert(sizeof(u64) == 8);
+}
+
+struct Header { u8[LIMIT + 9] bytes; }
+
+fn main() {
+    printf("%zu %zu %u\n", PAGE_SIZE, PAGE_MASK, FACT5);
+    for (var usize i = 0; i < FIB.length; i++) {
+        printf("%d", FIB[i]);
+        if (i == 7) printf("\n"); else printf(" ");
+    }
+    comptime if (LIMIT > 5) {
+        printf("%zu on\n", LIMIT);
+    } else {
+        this_is_never_checked();
+    }
+    comptime if (TARGET_OS == OS::linux) {
+        printf("linux %zu\n", POINTER_SIZE);
+    } else {
+        printf("other %zu\n", POINTER_SIZE);
+    }
+    printf("%zu\n", sizeof(Header));
+}

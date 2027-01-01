@@ -1,0 +1,87 @@
+//! out: zero digit teen other other
+//! out: neg origin x=5 y=6 7,8
+//! out: hi bye ?
+//! out: two one zero
+//! out: big 50 small 5
+//! out: vowel consonant
+//! out: 3 2 1
+struct Point { i32 x; i32 y; }
+struct Flags { bool a; bool b; }
+
+fn kind(i32 n) -> string {
+    return match n {
+        0 => "zero",
+        1..9 => "digit",
+        13 | 14 | 15 | 16 | 17 | 18 | 19 => "teen",
+        _ => "other",
+    };
+}
+
+fn point(Point p) {
+    match p {
+        Point { x: 0, y: 0 } => printf(" origin"),
+        Point { x, y: 0 } => printf(" x=%d", x),
+        Point { x: 0, y } => printf(" y=%d", y),
+        Point { x, y } => printf(" %d,%d", x, y),
+    }
+}
+
+fn word(string s) -> string {
+    return match s {
+        "hello" => "hi",
+        "goodbye" => "bye",
+        _ => "?",
+    };
+}
+
+fn both(bool a, bool b) -> string {
+    return match (Flags { .a = a, .b = b }) {
+        Flags { a: true, b: true } => "two",
+        Flags { a: false, b: false } => "zero",
+        _ => "one",
+    };
+}
+
+fn size(Option<i32> o) {
+    match o {
+        Some(n) if (n > 10) => printf("big %d", n),
+        Some(n) => printf(" small %d", n),
+        None => printf(" none"),
+    }
+}
+
+fn pop(@mut @borrowed i32* n) -> Option<i32> {
+    if (*n == 0) return None;
+    let v = *n;
+    *n -= 1;
+    return Some(v);
+}
+
+fn main() {
+    printf("%s %s %s %s %s\n", kind(0), kind(9), kind(13), kind(10), kind(-1));
+    printf("neg");
+    point(Point { .x = 0, .y = 0 });
+    point(Point { .x = 5, .y = 0 });
+    point(Point { .x = 0, .y = 6 });
+    point(Point { .x = 7, .y = 8 });
+    printf("\n%s %s %s\n", word("hello"), word("goodbye"), word("x"));
+    printf("%s %s %s\n", both(true, true), both(true, false), both(false, false));
+    size(Some(50));
+    size(Some(5));
+    printf("\n");
+    printf("%s ", letter('e'));
+    printf("%s\n", letter('z'));
+    var i32 left = 3;
+    while let Some(v) = pop(&mut left) {
+        printf("%d", v);
+        if (v == 1) printf("\n"); else printf(" ");
+    }
+}
+
+fn letter(char c) -> string {
+    return match c {
+        'a' | 'e' | 'i' | 'o' | 'u' => "vowel",
+        'a'..'z' => "consonant",
+        _ => "neither",
+    };
+}

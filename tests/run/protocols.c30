@@ -1,0 +1,74 @@
+//! out: circle 3.14 square 4.00
+//! out: total 7.14
+//! out: 9
+//! out: hello from cat
+//! out: true
+//! out: same
+protocol Shape {
+    fn area(@borrowed Self* self) -> f64;
+    fn name(@borrowed Self* self) -> string;
+}
+
+struct Circle { f64 r; }
+struct Square { f64 side; }
+
+impl Shape for Circle {
+    fn area(@borrowed Circle* self) -> f64 { return 3.14 * self->r * self->r; }
+    fn name(@borrowed Circle* self) -> string { return "circle"; }
+}
+
+impl Shape for Square {
+    fn area(@borrowed Self* self) -> f64 { return self->side * self->side; }
+    fn name(@borrowed Self* self) -> string { return "square"; }
+}
+
+fn total<A: Shape, B: Shape>(@borrowed A* a, @borrowed B* b) -> f64 {
+    printf("%s %.2f %s %.2f\n", a->name(), a->area(), b->name(), b->area());
+    return a->area() + b->area();
+}
+
+struct Counter { i32 n; }
+
+impl Counter {
+    fn new(i32 start) -> Counter { return Counter { .n = start }; }
+    fn bump(@mut @borrowed Self* self, i32 by) { self->n += by; }
+    fn get(@borrowed Self* self) -> i32 { return self->n; }
+}
+
+protocol Greeter {
+    fn who(@borrowed Self* self) -> string;
+    fn greet(@borrowed Self* self);
+}
+
+impl Greeter for Counter {
+    fn who(@borrowed Self* self) -> string { return "cat"; }
+    fn greet(@borrowed Self* self) { printf("hello from %s\n", self->who()); }
+}
+
+struct Id { u32 value; }
+
+impl Comparable for Id {
+    fn compare(@borrowed Id* self, @borrowed Id* other) -> i32 {
+        return self->value.compare(&other->value);
+    }
+}
+
+fn less<T: Comparable>(@borrowed T* a, @borrowed T* b) -> bool {
+    return a->compare(b) < 0;
+}
+
+fn same_hash<T: Hashable>(T a, T b) -> bool { return a.hash() == b.hash(); }
+
+fn main() {
+    let c = Circle { .r = 1.0 };
+    let s = Square { .side = 2.0 };
+    printf("total %.2f\n", total(&c, &s));
+    var n = Counter::new(4);
+    n.bump(5);
+    printf("%d\n", n.get());
+    n.greet();
+    let a = Id { .value = 1 };
+    let b = Id { .value = 2 };
+    printf("%s\n", less(&a, &b));
+    if (same_hash("abc", "abc") && !same_hash(1, 2)) printf("same\n");
+}

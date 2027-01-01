@@ -1,0 +1,31 @@
+//! out: 111 6 81 5
+//! out: 1 4
+//! out: 243 1
+//! out: 10 7
+//! out: hi
+//! out:  i0 i1 i2 i3
+comptime fn collatz(u64 n) -> u32 { var u64 x = n; var u32 c = 0; while (x != 1) { if (x % 2 == 0) x /= 2; else x = 3 * x + 1; c += 1; } return c; }
+comptime u32 STEPS = collatz(27);
+struct Table { u32[16] v; usize n; }
+comptime fn build() -> Table { var Table t = Table { .v = [0], .n = 0 }; for (var u32 i = 0; i < 16; i++) { if (i % 3 == 0) { t.v[t.n] = i * i; t.n += 1; } } return t; }
+comptime Table T = build();
+comptime fn len(string s) -> usize { return s.length; }
+comptime usize L = len("hello");
+fn zeros<T: Numeric>(comptime usize N) -> T[N] { var T[N] a; a[0] = 1; return a; }
+fn pow(comptime u32 N, i64 b) -> i64 { comptime if (N == 0) { return 1; } else { return b * pow(N - 1, b); } }
+comptime fn opt(i32 n) -> Option<i32> { if (n > 3) return Some(n * 2); return None; }
+comptime i32 M = match opt(5) { Some(x) => x, None => 0 };
+enum Level : u8 { Lo = 1, Hi = 3 }
+comptime Level LV = (Level)(u8)3;
+comptime u8 CRC0 = crc(1);
+comptime fn crc(u8 v) -> u8 { var u8 c = v; for (var i32 i = 0; i < 8; i++) { if ((c & 0x80) != 0) c = (c << 1) ^ 0x07; else c <<= 1; } return c; }
+fn main() {
+    printf("%u %zu %u %zu\n", STEPS, T.n, T.v[3], L);
+    let a = zeros<i64>(4);
+    printf("%lld %zu\n", a[0], a.length);
+    printf("%lld %lld\n", pow(5, 3), pow(0, 9));
+    printf("%d %u\n", M, CRC0);
+    if (LV == Level::Hi) printf("hi\n");
+    comptime for (var usize i = 0; i < 4; i++) { printf(" i%zu", i); }
+    printf("\n");
+}

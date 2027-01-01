@@ -1,0 +1,49 @@
+//! out: 0 1 2 4 5
+//! out: 10 9 8
+//! out: do 3
+//! out: small
+//! out: 6 pairs
+//! out: fizz 3
+//! out: buzz 5
+//! out: fizz 6
+fn classify(i32 n) -> string {
+    if (n < 10) {
+        return "small";
+    } else if (n < 100) {
+        return "medium";
+    }
+    return "large";
+}
+
+fn main() {
+    for (var i32 i = 0; i < 100; i++) {
+        if (i == 3) continue;
+        if (i == 6) break;
+        if (i > 0) printf(" ");
+        printf("%d", i);
+    }
+    printf("\n");
+    var i32 n = 10;
+    while (n > 7) {
+        printf("%d", n);
+        if (n > 8) printf(" "); else printf("\n");
+        n--;
+    }
+    var i32 k = 0;
+    do {
+        k += 1;
+    } while (k < 3);
+    printf("do %d\n", k);
+    printf("%s\n", classify(k));
+    var i32 pairs = 0;
+    for (var i32 a = 0; a < 4; a++) {
+        for (var i32 b = a + 1; b < 4; b++) {
+            pairs += 1;
+        }
+    }
+    printf("%d pairs\n", pairs);
+    for (var i32 i = 1; i < 7; i++) {
+        if (i % 3 == 0) printf("fizz %d\n", i);
+        if (i % 5 == 0) printf("buzz %d\n", i);
+    }
+}

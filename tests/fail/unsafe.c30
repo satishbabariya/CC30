@@ -1,0 +1,16 @@
+extern fn abs(i32 v) -> i32;
+static i32 counter = 0;
+
+fn call_extern() -> i32 { return abs(-1); } //~ E0801
+
+fn read_static() -> i32 { return counter; } //~ E0801
+
+fn deref_raw(@raw i32* p) -> i32 { return *p; } //~ E0801
+
+fn cast(@borrowed i32* p) -> @borrowed u8* { return (@borrowed u8*)p; } //~ E0801
+
+fn fine() -> i32 { unsafe { return abs(counter); } }
+
+unsafe fn risky() -> i32 { return 1; }
+
+fn calls_risky() -> i32 { return risky(); } //~ E0801

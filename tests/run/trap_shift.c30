@@ -1,0 +1,16 @@
+//! exit: trap
+//! err: trap: shift amount out of range
+//! out: before
+enum Color : u8 { Red, Green }
+
+fn id(i32 v) -> i32 { return v; }
+
+fn fails(i32 v) -> Result<i32, Color> {
+    if (v == 1) return Err(Color::Green);
+    return Ok(v);
+}
+
+fn main() {
+    printf("before\n");
+    printf("%d\n", 1 << id(32));
+}

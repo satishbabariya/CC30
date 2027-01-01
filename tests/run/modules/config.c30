@@ -1,0 +1,12 @@
+module config;
+
+static u16 current = 0;
+
+init {
+    unsafe { current = 8080; }
+    printf("init config\n");
+}
+
+export fn port() -> u16 {
+    unsafe { return current; }
+}

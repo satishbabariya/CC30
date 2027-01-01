@@ -1,0 +1,57 @@
+//! out: circle 12.56
+//! out: rect 6.00
+//! out: empty
+//! out: 7
+//! out: -1
+//! out: add 5
+//! out: 42 none
+union Shape {
+    Circle(f64),
+    Rect(f64, f64),
+    Empty,
+}
+
+fn describe(Shape s) {
+    match s {
+        Shape::Circle(r) => printf("circle %.2f\n", 3.14 * r * r),
+        Shape::Rect(w, h) => printf("rect %.2f\n", w * h),
+        Shape::Empty => printf("empty\n"),
+    }
+}
+
+fn find(i32 key) -> Option<i32> {
+    if (key == 1) return Some(7);
+    return None;
+}
+
+enum Op : u8 { Add = 1, Sub = 2, Mul = 4 }
+
+fn apply(Op op, i32 a, i32 b) -> i32 {
+    return match op {
+        Op::Add => a + b,
+        Op::Sub => a - b,
+        Op::Mul => a * b,
+    };
+}
+
+fn main() {
+    describe(Shape::Circle(2.0));
+    describe(Shape::Rect(2.0, 3.0));
+    describe(Shape::Empty);
+    for (var i32 i = 1; i < 3; i++) {
+        let v = match find(i) {
+            Some(x) => x,
+            None => -1,
+        };
+        printf("%d\n", v);
+    }
+    printf("add %d\n", apply(Op::Add, 2, 3));
+    if let Some(x) = find(1) {
+        printf("%d ", x * 6);
+    }
+    if let Some(x) = find(9) {
+        printf("%d\n", x);
+    } else {
+        printf("none\n");
+    }
+}

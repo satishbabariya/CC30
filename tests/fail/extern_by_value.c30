@@ -1,0 +1,3 @@
+struct Big { i64 a; i64 b; i64 c; }
+extern fn take(Big b); //~ E0100
+extern fn give() -> Big; //~ E0100

@@ -1,0 +1,121 @@
+//! out: apple 3 pear 0
+//! out: 50 1225
+//! out: gone
+//! out: words 4
+// A generic open-addressing hash table on top of Vec.
+struct Slot<K, V> {
+    K key;
+    V value;
+    bool used;
+}
+
+struct Table<K, V> {
+    Vec<Slot<K, V>> slots;
+    usize count;
+}
+
+fn same<K: Comparable>(@borrowed K* a, @borrowed K* b) -> bool {
+    return a->compare(b) == 0;
+}
+
+impl<K: Hashable + Comparable + Copy, V: Copy> Table<K, V> {
+    fn new() -> Table<K, V> {
+        return Table<K, V> { .slots = Vec::new(), .count = 0 };
+    }
+
+    fn find(@borrowed array<Slot<K, V>> slots, @borrowed K* key) -> usize {
+        var i = (usize)(key->hash() % (u64)slots.length);
+        while (slots[i].used && !same(&slots[i].key, key)) {
+            i = (i + 1) % slots.length;
+        }
+        return i;
+    }
+
+    fn put(@mut @borrowed Self* self, K key, V value) -> Result<(), MemError> {
+        if (self->count * 2 >= self->slots.len()) self->grow(key, value)?;
+        let slots = self->slots.as_mut_slice();
+        let i = Self::find(slots, &key);
+        let added = !slots[i].used;
+        slots[i] = Slot<K, V> { .key = key, .value = value, .used = true };
+        if (added) self->count += 1;
+        return Ok(());
+    }
+
+    // `key` and `value` only fill the empty slots.
+    fn grow(@mut @borrowed Self* self, K key, V value) -> Result<(), MemError> {
+        var bigger = Vec<Slot<K, V>>::new();
+        defer_on_err drop(bigger);
+        let n = self->slots.len() * 2 + 8;
+        for (var usize i = 0; i < n; i++) {
+            bigger.push(Slot<K, V> { .key = key, .value = value, .used = false })?;
+        }
+        let to = bigger.as_mut_slice();
+        let from = self->slots.as_slice();
+        for (var usize i = 0; i < from.length; i++) {
+            if (from[i].used) {
+                to[Self::find(to, &from[i].key)] = from[i];
+            }
+        }
+        drop(replace(&mut self->slots, bigger));
+        return Ok(());
+    }
+
+    fn get(@borrowed Self* self, K key) -> Option<V> {
+        if (self->slots.is_empty()) return None;
+        let slots = self->slots.as_slice();
+        let i = Self::find(slots, &key);
+        if (slots[i].used) return Some(slots[i].value);
+        return None;
+    }
+
+    fn destroy(Self self) {
+        drop(self.slots);
+    }
+}
+
+fn get_or<K: Hashable + Comparable + Copy>(@borrowed Table<K, i32>* t, K key, i32 other) -> i32 {
+    return match t->get(key) { Some(v) => v, None => other };
+}
+
+fn run() -> Result<(), MemError> {
+    var fruit = Table<string, i32>::new();
+    defer fruit.destroy();
+    fruit.put("apple", 1)?;
+    fruit.put("plum", 2)?;
+    fruit.put("apple", 3)?;
+    printf("apple %d pear %d\n", get_or(&fruit, "apple", 0), get_or(&fruit, "pear", 0));
+
+    var squares = Table<u32, i32>::new();
+    defer squares.destroy();
+    for (var u32 i = 0; i < 50; i++) {
+        squares.put(i, (i32)i)?;
+    }
+    var i32 sum = 0;
+    for (var u32 i = 0; i < 50; i++) {
+        sum += get_or(&squares, i, -1000);
+    }
+    printf("%zu %d\n", squares.count, sum);
+    if let None = squares.get(50) {
+        printf("gone\n");
+    }
+
+    var words = Table<string, i32>::new();
+    defer words.destroy();
+    let text = "the cat and the dog and the end cat";
+    var usize start = 0;
+    var i32 distinct = 0;
+    for (var usize i = 0; i <= text.length; i++) {
+        if (i == text.length || text[i] == ' ') {
+            let w = text[start..i];
+            if (get_or(&words, w, 0) == 0 && w != "end") distinct += 1;
+            words.put(w, get_or(&words, w, 0) + 1)?;
+            start = i + 1;
+        }
+    }
+    printf("words %d\n", distinct);
+    return Ok(());
+}
+
+fn main() -> Result<(), MemError> {
+    return run();
+}

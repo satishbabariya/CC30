@@ -1,0 +1,83 @@
+struct P { i32 x; i32 y; }
+
+fn two_mut() {
+    var i32 v = 1;
+    let a = &mut v;
+    let b = &mut v; //~ E2001
+    *a = 2;
+    *b = 3;
+}
+
+fn shared_and_mut() {
+    var i32 v = 1;
+    let r = &v;
+    let m = &mut v; //~ E2001
+    *m = 2;
+    printf("%d\n", *r);
+}
+
+fn write_while_borrowed() {
+    var i32 v = 1;
+    let r = &v;
+    v = 2; //~ E2002
+    printf("%d\n", *r);
+}
+
+fn ok_nll() {
+    var i32 v = 1;
+    let r = &v;
+    printf("%d\n", *r);
+    v = 2;
+    let m = &mut v;
+    *m = 3;
+    printf("%d\n", v);
+}
+
+fn mut_of_let() {
+    let i32 v = 1;
+    let m = &mut v; //~ E2003
+    *m = 2;
+}
+
+fn write_through_shared(@borrowed i32* p) {
+    *p = 1; //~ E2004
+}
+
+fn dangling() -> @borrowed i32* {
+    var i32 v = 1;
+    return &v; //~ E0406
+}
+
+fn escapes() {
+    var @borrowed i32*? r = null;
+    {
+        var i32 v = 1;
+        r = &v; //~ E0406
+    }
+    if (r != null) printf("%d\n", *r);
+}
+
+fn both(@mut @borrowed i32* a, @borrowed i32* b) { *a = *b; }
+
+fn alias_args() {
+    var i32 v = 1;
+    both(&mut v, &v); //~ E2001
+}
+
+fn free_while_borrowed() -> Result<(), MemError> {
+    let p = alloc<i32>(1)?;
+    let @borrowed i32* r = p;
+    free(p); //~ E2006
+    printf("%d\n", *r);
+    return Ok(());
+}
+
+fn vec_invalidated() -> Result<(), MemError> {
+    var v = Vec<i32>::new();
+    defer drop(v);
+    v.push(1)?;
+    let s = v.as_slice();
+    v.push(2)?; //~ E2001
+    printf("%d\n", s[0]);
+    return Ok(());
+}

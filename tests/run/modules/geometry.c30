@@ -1,0 +1,5 @@
+module geometry;
+
+export struct Point { i32 x; i32 y; }
+
+export fn square(i32 v) -> i32 { return v * v; }

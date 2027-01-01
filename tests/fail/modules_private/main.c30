@@ -1,0 +1,12 @@
+module main;
+import other;
+
+fn main() {
+    other::hidden(); //~ E0602
+    other::visible();
+    printf("%d\n", other::absent); //~ E0319
+}
+
+fn methods() -> i32 {
+    return other::S::secret() + other::S::open(); //~ E0602
+}

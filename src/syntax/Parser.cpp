@@ -1,0 +1,1377 @@
+#include "syntax/Parser.h"
+#include <cstring>
+#include <functional>
+#include <map>
+#include <type_traits>
+#include <unordered_set>
+
+namespace c30 {
+namespace {
+
+struct ParseError {
+  Loc loc;
+  std::string msg, code, help;
+};
+
+const std::unordered_set<std::string> kPrimNames = {"i8",  "i16", "i32",   "i64",   "u8",     "u16", "u32", "u64",
+                                                    "f32", "f64", "usize", "isize", "string", "int", "char"};
+
+class Parser {
+public:
+  Parser(Diag &d, uint32_t file) : d_(d), t_(lex(d, file)) {}
+
+  ModuleAST run() {
+    ModuleAST m;
+    while (cur().kind != Tok::End) {
+      size_t start = p_;
+      try {
+        topLevel(m);
+      } catch (ParseError &e) {
+        report(e);
+        noStruct_ = inArm_ = false;
+        recover(start);
+      }
+    }
+    return m;
+  }
+
+private:
+  // --- token helpers ---
+  const Token &cur(size_t o = 0) const { return t_[std::min(p_ + o, t_.size() - 1)]; }
+  bool at(const char *s) const { return cur().is(s); }
+  bool atIdent(const char *s) const { return cur().isIdent(s); }
+  Loc prevLoc() const { return t_[p_ ? p_ - 1 : 0].loc; }
+  bool accept(const char *s) {
+    if (!at(s))
+      return false;
+    p_++;
+    return true;
+  }
+  static std::string describe(const Token &t) {
+    switch (t.kind) {
+    case Tok::End: return "end of file";
+    case Tok::Str: return "string literal";
+    case Tok::Char: return "character literal";
+    case Tok::Int: case Tok::Float: return "number";
+    default: return "'" + t.text + "'";
+    }
+  }
+  [[noreturn]] void fail(Loc l, std::string m, std::string help = "", std::string code = "E0101") {
+    throw ParseError{l, std::move(m), std::move(code), std::move(help)};
+  }
+  [[noreturn]] void unsupported(Loc l, std::string what, std::string rfc) {
+    fail(l, what + " are not implemented yet (" + rfc + ")", "", "E0100");
+  }
+  void expect(const char *s, const char *where = "") {
+    if (accept(s))
+      return;
+    fail(cur().loc, std::string("expected '") + s + "'" + where + ", found " + describe(cur()));
+  }
+  // Closes a generic argument list, splitting '>>' when lists nest.
+  void expectGt() {
+    if (at(">>")) {
+      splits_.push_back({p_, t_[p_]});
+      t_[p_].text = ">";
+      t_[p_].loc.begin++;
+      return;
+    }
+    expect(">");
+  }
+  std::string ident(const char *what) {
+    if (cur().kind != Tok::Ident)
+      fail(cur().loc, std::string("expected ") + what + ", found " + describe(cur()));
+    return t_[p_++].text;
+  }
+  // Bounds the recursion of the parser and of everything that walks its trees.
+  struct Nest {
+    Parser &p;
+    Nest(Parser &q) : p(q) {
+      if (p.depth_ >= 256)
+        p.fail(p.cur().loc, "this is nested too deeply");
+      p.depth_++;
+    }
+    ~Nest() { p.depth_--; }
+  };
+
+  // Runs f; on a syntax error rewinds and returns false.
+  bool attempt(const std::function<bool()> &f) {
+    size_t save = p_;
+    size_t splits = splits_.size(); // '>>' tokens may be split while guessing
+    bool ok = false, ns = noStruct_, arm = inArm_;
+    try {
+      ok = f();
+    } catch (ParseError &) {
+    }
+    if (!ok) {
+      noStruct_ = ns;
+      inArm_ = arm;
+      p_ = save;
+      for (; splits_.size() > splits; splits_.pop_back())
+        t_[splits_.back().first] = splits_.back().second;
+    }
+    return ok;
+  }
+  void report(ParseError &e) {
+    auto &r = d_.error(e.loc, e.code, e.msg);
+    if (!e.help.empty())
+      r.help(e.help);
+  }
+  // Skips to the next plausible top-level declaration.
+  void recover(size_t start) {
+    int depth = 0;
+    for (size_t i = start; i < p_; i++) {
+      if (t_[i].is("{")) depth++;
+      if (t_[i].is("}")) depth--;
+    }
+    if (p_ == start)
+      p_++;
+    while (cur().kind != Tok::End) {
+      if (at("{")) depth++;
+      if (at("}")) depth--;
+      bool end = depth <= 0 && (at("}") || at(";"));
+      p_++;
+      if (end)
+        return;
+    }
+  }
+
+  // --- declarations ---
+  std::string dottedName() {
+    std::string n = ident("module name");
+    while (accept("."))
+      n += "." + ident("module name");
+    return n;
+  }
+
+  void topLevel(ModuleAST &m) {
+    Loc l = cur().loc;
+    if (accept("module")) {
+      if (!m.name.empty() || !m.decls.empty() || !m.imports.empty())
+        d_.error(l, "E0601", "'module' must be the first declaration in the file");
+      m.nameLoc = cur().loc;
+      m.name = dottedName();
+      expect(";");
+      return;
+    }
+    if (atIdent("version") && (cur(1).kind == Tok::Float || cur(1).kind == Tok::Int)) {
+      while (!at(";") && cur().kind != Tok::End) // RFC-0014 §3; recorded once separate compilation exists
+        p_++;
+      expect(";");
+      return;
+    }
+    if (accept("import")) {
+      if (atIdent("legacy"))
+        unsupported(cur().loc, "legacy header imports", "RFC-0006");
+      ImportDecl i;
+      i.loc = cur().loc;
+      i.name = dottedName();
+      i.loc = i.loc.to(prevLoc());
+      expect(";");
+      m.imports.push_back(std::move(i));
+      return;
+    }
+    m.decls.push_back(decl());
+  }
+
+  std::vector<Attr> attributes() {
+    std::vector<Attr> as;
+    while (at("@") && !atQualifier()) {
+      Attr a;
+      a.loc = cur().loc;
+      p_++;
+      if (cur().kind != Tok::Ident && cur().kind != Tok::Keyword)
+        fail(cur().loc, "expected attribute name");
+      a.name = t_[p_++].text;
+      if (at("("))
+        a.args = callArgs();
+      a.loc = a.loc.to(prevLoc());
+      as.push_back(std::move(a));
+    }
+    if (at("#"))
+      fail(cur().loc, "'#' is not valid here", "attributes are written '@name', and compile-time logic uses 'comptime'");
+    return as;
+  }
+
+  DeclP decl() {
+    auto d = std::make_unique<Decl>();
+    d->attrs = attributes();
+    d->loc = cur().loc;
+    for (;;) {
+      if (accept("export")) d->exported = true;
+      else if (at("unsafe") && cur(1).is("fn")) p_++, d->isUnsafe = true;
+      else break;
+    }
+    if (accept("extern")) {
+      d->isExtern = true;
+      if (cur().kind == Tok::Str) {
+        if (cur().text != "C")
+          fail(cur().loc, "unknown ABI \"" + cur().text + "\"", "only extern \"C\" is supported");
+        p_++;
+      }
+    }
+    if (at("comptime")) {
+      Loc l = cur().loc;
+      p_++;
+      if (at("if")) {
+        comptimeIf(*d);
+        return d;
+      }
+      if (at("{")) {
+        d->kind = Decl::ComptimeBlock;
+        d->body = block();
+        return d;
+      }
+      d->isComptime = true;
+      if (!at("fn")) {
+        d->kind = Decl::Const;
+        d->type = type();
+        globalTail(*d);
+        return d;
+      }
+      d->loc = l;
+    }
+    if (at("fn")) {
+      fnDecl(*d);
+    } else if (accept("struct")) {
+      d->kind = Decl::Struct;
+      nameAndGenerics(*d);
+      fieldList(*d);
+      accept(";");
+    } else if (accept("union")) {
+      d->kind = Decl::Union;
+      nameAndGenerics(*d);
+      // `Name,` / `Name(...)` starts a tagged union, `Type name;` a raw one.
+      if (cur(1).kind == Tok::Ident && (cur(2).is("(") || cur(2).is(",") || cur(2).is("}")))
+        variantList(*d);
+      else {
+        d->kind = Decl::RawUnion;
+        fieldList(*d);
+      }
+      accept(";");
+    } else if (accept("enum")) {
+      d->kind = Decl::Enum;
+      nameAndGenerics(*d);
+      if (accept(":"))
+        d->type = type();
+      variantList(*d);
+      accept(";");
+    } else if (accept("type")) {
+      d->kind = Decl::Alias;
+      nameAndGenerics(*d);
+      expect("=");
+      Loc l = cur().loc;
+      if (cur().kind == Tok::Ident && cur(1).is("(")) {
+        d->type = std::make_unique<TypeExpr>();
+        d->type->kind = TypeExpr::Computed;
+        d->type->loc = l;
+        d->type->expr = expr();
+      } else {
+        d->type = type();
+      }
+      expect(";");
+    } else if (accept("protocol")) {
+      d->kind = Decl::Protocol;
+      if (d->attr("dynamic"))
+        unsupported(d->attr("dynamic")->loc, "@dynamic protocols", "RFC-0015 §5.5");
+      nameAndGenerics(*d);
+      expect("{");
+      while (!accept("}")) {
+        auto f = std::make_unique<Decl>();
+        f->loc = cur().loc;
+        fnDecl(*f);
+        d->members.push_back(std::move(f));
+      }
+    } else if (accept("impl")) {
+      d->kind = Decl::Impl;
+      if (at("<"))
+        generics(*d);
+      d->type = type();
+      if (accept("for")) {
+        if (d->type->kind != TypeExpr::Path || d->type->path.size() != 1 || !d->type->args.empty())
+          fail(d->type->loc, "expected a protocol name");
+        d->protocol = d->type->path[0];
+        d->type = type();
+      }
+      expect("{");
+      while (!accept("}")) {
+        auto as = attributes();
+        auto f = std::make_unique<Decl>();
+        f->attrs = std::move(as);
+        f->loc = cur().loc;
+        f->exported = accept("export");
+        f->isUnsafe = accept("unsafe");
+        f->isComptime = accept("comptime");
+        fnDecl(*f);
+        d->members.push_back(std::move(f));
+      }
+    } else if (accept("const")) {
+      d->kind = Decl::Const;
+      d->type = type();
+      globalTail(*d);
+    } else if (accept("static")) {
+      d->kind = Decl::Static;
+      d->type = type();
+      globalTail(*d);
+    } else if (atIdent("init") && cur(1).is("{")) {
+      d->kind = Decl::Init;
+      d->name = "init";
+      d->nameLoc = cur().loc;
+      p_++;
+      d->body = block();
+    } else if (at("let") || at("var")) {
+      fail(cur().loc, "'" + cur().text + "' is only allowed inside functions",
+           "use 'const', 'comptime' or 'static' at module level");
+    } else if (atIdent("thread_local")) {
+      unsupported(cur().loc, "thread-local variables", "RFC-0008 §9");
+    } else {
+      std::string h;
+      attempt([&] {
+        type();
+        if (cur().kind == Tok::Ident) {
+          p_++;
+          if (at("("))
+            h = "functions are declared with 'fn name(...) -> Type'";
+          else if (at("=") || at(";"))
+            h = "module-level variables are declared with 'const', 'comptime' or 'static'";
+        }
+        return false;
+      });
+      fail(cur().loc, "expected a declaration, found " + describe(cur()), h);
+    }
+    d->loc = d->loc.to(prevLoc());
+    return d;
+  }
+
+  void comptimeIf(Decl &d) {
+    d.kind = Decl::ComptimeIf;
+    expect("if");
+    expect("(");
+    d.value = expr();
+    expect(")");
+    auto body = [&](std::vector<DeclP> &out) {
+      expect("{");
+      while (!accept("}")) {
+        if (at("import"))
+          unsupported(cur().loc, "conditional imports", "RFC-0006");
+        out.push_back(decl());
+      }
+    };
+    body(d.members);
+    if (accept("else")) {
+      if (at("if")) {
+        auto e = std::make_unique<Decl>();
+        e->loc = cur().loc;
+        comptimeIf(*e);
+        d.elseMembers.push_back(std::move(e));
+      } else {
+        body(d.elseMembers);
+      }
+    }
+  }
+
+  void globalTail(Decl &d) {
+    d.nameLoc = cur().loc;
+    d.name = ident("a name");
+    if (accept("="))
+      d.value = expr();
+    expect(";");
+    d.loc = d.loc.to(prevLoc());
+  }
+
+  void nameAndGenerics(Decl &d) {
+    d.nameLoc = cur().loc;
+    // `alloc` and friends are ordinary names; `join`/`spawn` stay reserved.
+    d.name = ident("a name");
+    if (at("<"))
+      generics(d);
+  }
+
+  void generics(Decl &d) {
+    expect("<");
+    do {
+      GenericParam g;
+      g.loc = cur().loc;
+      g.name = ident("a type parameter");
+      if (accept(":"))
+        do
+          g.bounds.push_back(ident("a protocol name"));
+        while (accept("+"));
+      d.generics.push_back(std::move(g));
+    } while (accept(","));
+    expectGt();
+  }
+
+  void fnDecl(Decl &d) {
+    d.kind = Decl::Fn;
+    expect("fn");
+    nameAndGenerics(d);
+    expect("(");
+    while (!accept(")")) {
+      if (accept("...")) {
+        d.variadic = true;
+        expect(")");
+        break;
+      }
+      Param p = param();
+      for (auto &q : d.params)
+        if (q.name == p.name && p.name != "_")
+          d_.error(p.loc, "E0608", "parameter '" + p.name + "' is declared twice");
+      d.params.push_back(std::move(p));
+      if (!at(")"))
+        expect(",");
+    }
+    if (accept("->"))
+      d.type = type();
+    d.loc = d.loc.to(prevLoc());
+    if (at("{"))
+      d.body = block();
+    else
+      expect(";", " or a function body");
+  }
+
+  Param param() {
+    Param p;
+    p.loc = cur().loc;
+    p.isComptime = accept("comptime");
+    bool word = cur().kind == Tok::Ident;
+    if (word && cur(1).is(":")) { // name: Type
+      p.name = p.label = ident("a parameter");
+      expect(":");
+      p.type = type();
+    } else if (word && cur(1).kind == Tok::Ident && cur(2).is(":")) { // label name: Type
+      p.label = ident("a label");
+      p.name = ident("a parameter");
+      if (p.label == "_")
+        p.label.clear();
+      expect(":");
+      p.type = type();
+    } else { // Type name
+      p.type = type();
+      p.name = ident("a parameter name");
+    }
+    p.loc = p.loc.to(prevLoc());
+    return p;
+  }
+
+  void fieldList(Decl &d) {
+    if (at(";"))
+      unsupported(d.nameLoc, "opaque struct declarations", "RFC-0006");
+    expect("{");
+    while (!accept("}")) {
+      Field f;
+      f.loc = cur().loc;
+      f.isConst = accept("const");
+      if (!f.isConst)
+        accept("var");
+      f.type = type();
+      f.loc = cur().loc;
+      f.name = ident("a field name");
+      expect(";", " after the field");
+      d.fields.push_back(std::move(f));
+    }
+  }
+
+  void variantList(Decl &d) {
+    expect("{");
+    while (!accept("}")) {
+      Field f;
+      f.loc = cur().loc;
+      f.name = ident("a variant name");
+      if (accept("(")) {
+        if (d.kind == Decl::Enum)
+          fail(f.loc, "enum variants cannot carry data", "use a tagged 'union' instead");
+        while (!accept(")")) {
+          f.payload.push_back(type());
+          if (!at(")"))
+            expect(",");
+        }
+      }
+      if (accept("=")) {
+        if (d.kind != Decl::Enum)
+          fail(prevLoc(), "union variants cannot have explicit values");
+        f.value = expr();
+      }
+      d.fields.push_back(std::move(f));
+      if (!at("}"))
+        expect(",");
+    }
+  }
+
+  // --- types ---
+  bool atQualifier() const {
+    if (!at("@"))
+      return false;
+    auto &n = cur(1).text;
+    return n == "owned" || n == "borrowed" || n == "mut" || n == "nullable" || n == "raw";
+  }
+
+  TypeExprP type() {
+    Nest n(*this);
+    Loc l = cur().loc;
+    Quals q;
+    bool constPointee = false;
+    for (;;) {
+      if (atQualifier()) {
+        auto &n = cur(1).text;
+        (n == "owned" ? q.owned : n == "borrowed" ? q.borrowed : n == "mut" ? q.mut : n == "nullable" ? q.nullable : q.raw) = true;
+        p_ += 2;
+      } else if (at("const")) { // const T*: the default for borrows already
+        p_++;
+        constPointee = true;
+      } else {
+        break;
+      }
+    }
+    if (q.owned + q.borrowed + q.raw > 1 || (q.mut && (q.owned || q.raw)))
+      fail(l.to(prevLoc()), "conflicting ownership qualifiers");
+    if (constPointee && q.mut)
+      fail(l.to(prevLoc()), "'const' conflicts with '@mut'");
+    if (q.mut)
+      q.borrowed = true;
+    auto t = baseType();
+    for (;;) {
+      auto wrap = [&](TypeExpr::Kind k) {
+        auto n = std::make_unique<TypeExpr>();
+        n->kind = k;
+        n->elem = std::move(t);
+        n->loc = l;
+        t = std::move(n);
+      };
+      if (accept("*")) {
+        wrap(TypeExpr::Ptr);
+        if (accept("?"))
+          t->quals.nullable = true;
+      } else if (at("[")) {
+        p_++;
+        if (accept("]")) {
+          wrap(TypeExpr::Slice);
+        } else {
+          auto n = expr();
+          expect("]");
+          wrap(TypeExpr::Array);
+          t->expr = std::move(n);
+        }
+      } else {
+        break;
+      }
+    }
+    // Qualifiers describe the outermost pointer, looking through arrays.
+    TypeExpr *target = t.get();
+    while (target->kind == TypeExpr::Array)
+      target = target->elem.get();
+    q.nullable |= target->quals.nullable;
+    if (q.any())
+      target->quals = q;
+    t->loc = l.to(prevLoc());
+    return t;
+  }
+
+  TypeExprP baseType() {
+    auto t = std::make_unique<TypeExpr>();
+    t->loc = cur().loc;
+    if (at("fn") || at("closure")) {
+      t->kind = at("fn") ? TypeExpr::Fn : TypeExpr::Closure;
+      p_++;
+      expect("(");
+      while (!accept(")")) {
+        t->args.push_back(type());
+        if (!at(")"))
+          expect(",");
+      }
+      if (accept("->"))
+        t->elem = type();
+    } else if (accept("(")) {
+      expect(")", " in unit type");
+      t->kind = TypeExpr::Unit;
+    } else if (accept("void")) {
+      t->kind = TypeExpr::Unit;
+    } else if (accept("bool")) {
+      t->path = {"bool"};
+    } else if (accept("type")) {
+      t->path = {"type"};
+    } else if (at("atomic")) {
+      unsupported(cur().loc, "atomic types", "RFC-0008 §4");
+    } else {
+      accept("struct");
+      t->path.push_back(ident("a type"));
+      while (at("::")) {
+        p_++;
+        t->path.push_back(ident("a type"));
+      }
+      if (accept("<")) {
+        do
+          t->args.push_back(type());
+        while (accept(","));
+        expectGt();
+      }
+    }
+    t->loc = t->loc.to(prevLoc());
+    return t;
+  }
+
+  // --- statements ---
+  StmtP mk(Stmt::Kind k, Loc l) {
+    auto s = std::make_unique<Stmt>();
+    s->kind = k;
+    s->loc = l;
+    return s;
+  }
+
+  StmtP block() {
+    auto s = mk(Stmt::Block, cur().loc);
+    expect("{");
+    while (!accept("}")) {
+      if (cur().kind == Tok::End)
+        fail(s->loc, "this '{' is never closed");
+      s->body.push_back(stmt());
+    }
+    s->loc = s->loc.to(prevLoc());
+    return s;
+  }
+  // The body of if/while/for: a block, or a single statement.
+  StmtP body() {
+    if (at("{"))
+      return block();
+    auto s = mk(Stmt::Block, cur().loc);
+    s->body.push_back(stmt());
+    s->loc = s->loc.to(prevLoc());
+    return s;
+  }
+
+  StmtP stmt() {
+    Nest n(*this);
+    Loc l = cur().loc;
+    auto done = [&](StmtP s) {
+      s->loc = l.to(prevLoc());
+      return s;
+    };
+    if (at("{"))
+      return block();
+    if (accept("unsafe")) {
+      auto s = mk(Stmt::Unsafe, l);
+      s->s1 = block();
+      return done(std::move(s));
+    }
+    if (at("comptime"))
+      return comptimeStmt();
+    if (at("if"))
+      return ifStmt();
+    if (accept("while")) {
+      if (accept("let")) {
+        auto s = mk(Stmt::WhileLet, l);
+        s->pat = pattern();
+        expect("=");
+        s->e = noStruct([&] { return expr(); });
+        s->s1 = block();
+        return done(std::move(s));
+      }
+      auto s = mk(Stmt::While, l);
+      expect("(");
+      s->e = expr();
+      expect(")");
+      s->s1 = body();
+      return done(std::move(s));
+    }
+    if (accept("do")) {
+      auto s = mk(Stmt::DoWhile, l);
+      s->s1 = body();
+      expect("while");
+      expect("(");
+      s->e = expr();
+      expect(")");
+      expect(";");
+      return done(std::move(s));
+    }
+    if (accept("for"))
+      return forStmt(l);
+    if (accept("return")) {
+      auto s = mk(Stmt::Return, l);
+      if (!at(";"))
+        s->e = expr();
+      stmtEnd();
+      return done(std::move(s));
+    }
+    if (at("break") || at("continue")) {
+      auto s = mk(at("break") ? Stmt::Break : Stmt::Continue, l);
+      p_++;
+      stmtEnd();
+      return s;
+    }
+    if (at("defer") || at("defer_on_err")) {
+      auto s = mk(Stmt::Defer, l);
+      s->onErr = at("defer_on_err");
+      p_++;
+      s->s1 = stmt();
+      return done(std::move(s));
+    }
+    if (accept("guard"))
+      return guardStmt(l);
+    if (at("switch") || at("goto"))
+      fail(l, "'" + cur().text + "' is only available in legacy mode, which is not implemented yet",
+           at("switch") ? "use 'match'" : "");
+    if (at("let") || at("var") || at("const"))
+      return letStmt();
+    if (at("static"))
+      fail(l, "function-local 'static' variables are not supported", "declare it at module level");
+    // C-style `Type name = init;`
+    StmtP bare;
+    if (attempt([&] {
+          bare = mk(Stmt::Let, l);
+          bare->type = type();
+          if (cur().kind != Tok::Ident || !(cur(1).is("=") || cur(1).is(";")))
+            return false;
+          bare->nameLoc = cur().loc;
+          bare->name = ident("a name");
+          return true;
+        })) {
+      if (accept("="))
+        bare->e = expr();
+      stmtEnd();
+      return done(std::move(bare));
+    }
+    auto s = mk(Stmt::ExprS, l);
+    s->e = expr();
+    if (s->e->kind == Expr::Match)
+      accept(";");
+    else
+      stmtEnd();
+    return done(std::move(s));
+  }
+
+  // The arm `pat => return x,` ends at the comma instead of a semicolon.
+  bool inArm_ = false;
+  void stmtEnd() {
+    if (inArm_ && (at(",") || at("}")))
+      return;
+    if (at("}"))
+      fail(cur().loc, "expected ';'", "a block has no implicit value; write 'return ...;'");
+    expect(";");
+  }
+
+  StmtP letStmt() {
+    auto s = mk(Stmt::Let, cur().loc);
+    s->mut = at("let") ? Stmt::LetM : at("var") ? Stmt::VarM : Stmt::ConstM;
+    p_++;
+    if (cur().kind == Tok::Ident && (cur(1).is("=") || cur(1).is(";") || cur(1).is(":"))) {
+      s->nameLoc = cur().loc;
+      s->name = ident("a name");
+      if (accept(":"))
+        s->type = type();
+    } else {
+      s->type = type();
+      s->nameLoc = cur().loc;
+      if (s->mut == Stmt::LetM && at("("))
+        fail(cur().loc, "'let' cannot destructure", "use 'guard let ... else { ... }' or 'if let'");
+      s->name = ident("a variable name");
+    }
+    if (accept("="))
+      s->e = expr();
+    stmtEnd();
+    s->loc = s->loc.to(prevLoc());
+    return s;
+  }
+
+  StmtP ifStmt() {
+    Nest n(*this);
+    Loc l = cur().loc;
+    expect("if");
+    StmtP s;
+    if (accept("let")) {
+      s = mk(Stmt::IfLet, l);
+      s->pat = pattern();
+      expect("=");
+      s->e = noStruct([&] { return expr(); });
+      s->s1 = block();
+    } else {
+      s = mk(Stmt::If, l);
+      expect("(", " after 'if'");
+      s->e = expr();
+      expect(")");
+      s->s1 = body();
+    }
+    if (accept("else"))
+      s->s2 = at("if") ? ifStmt() : body();
+    s->loc = l.to(prevLoc());
+    return s;
+  }
+
+  StmtP forStmt(Loc l) {
+    expect("(");
+    if ((at("let") || at("var")) && cur(1).kind == Tok::Ident && cur(2).isIdent("in")) {
+      auto s = mk(Stmt::ForIn, l);
+      s->mut = at("let") ? Stmt::LetM : Stmt::VarM;
+      p_++;
+      s->nameLoc = cur().loc;
+      s->name = ident("a name");
+      p_++;
+      s->e = expr();
+      expect(")");
+      s->s1 = body();
+      s->loc = l.to(prevLoc());
+      return s;
+    }
+    auto s = mk(Stmt::For, l);
+    if (!accept(";"))
+      s->init = stmt();
+    if (!at(";"))
+      s->e = expr();
+    expect(";");
+    if (!at(")"))
+      s->e2 = expr();
+    expect(")");
+    s->s1 = body();
+    s->loc = l.to(prevLoc());
+    return s;
+  }
+
+  StmtP guardStmt(Loc l) {
+    StmtP s;
+    if (accept("let")) {
+      s = mk(Stmt::GuardLet, l);
+      s->pat = pattern();
+      expect("=");
+      s->e = noStruct([&] { return expr(); });
+    } else if (cur().kind == Tok::Ident && cur(1).is("=")) {
+      s = mk(Stmt::GuardBind, l);
+      s->nameLoc = cur().loc;
+      s->name = ident("a name");
+      expect("=");
+      s->e = noStruct([&] { return expr(); });
+    } else {
+      s = mk(Stmt::Guard, l);
+      s->e = noStruct([&] { return expr(); });
+    }
+    expect("else");
+    s->s1 = block();
+    s->loc = l.to(prevLoc());
+    return s;
+  }
+
+  StmtP comptimeStmt() {
+    Loc l = cur().loc;
+    p_++;
+    if (at("if")) {
+      auto s = ifStmt();
+      if (s->kind != Stmt::If)
+        fail(l, "'comptime if let' is not supported");
+      for (Stmt *i = s.get(); i && i->kind == Stmt::If; i = i->s2.get())
+        i->kind = Stmt::ComptimeIf;
+      return s;
+    }
+    if (at("{")) {
+      auto s = mk(Stmt::ComptimeBlock, l);
+      s->s1 = block();
+      return s;
+    }
+    if (accept("for")) {
+      auto s = forStmt(l);
+      if (s->kind != Stmt::For || !s->init || s->init->kind != Stmt::Let || !s->e || !s->e2)
+        fail(l, "'comptime for' needs the form (var T i = a; cond; step)");
+      s->kind = Stmt::ComptimeFor;
+      return s;
+    }
+    auto s = mk(Stmt::Let, l);
+    s->mut = Stmt::ComptimeM;
+    accept("let");
+    if (!(cur().kind == Tok::Ident && cur(1).is("=")))
+      s->type = type();
+    s->nameLoc = cur().loc;
+    s->name = ident("a name");
+    expect("=");
+    s->e = expr();
+    expect(";");
+    s->loc = l.to(prevLoc());
+    return s;
+  }
+
+  // --- patterns (RFC-0018 §5) ---
+  PatternP mkp(Pattern::Kind k, Loc l) {
+    auto p = std::make_unique<Pattern>();
+    p->kind = k;
+    p->loc = l;
+    return p;
+  }
+  PatternP pattern() {
+    Nest n(*this);
+    Loc l = cur().loc;
+    auto p = pattern1();
+    if (!at("|"))
+      return p;
+    auto o = mkp(Pattern::Or, l);
+    o->subs.push_back(std::move(p));
+    while (accept("|"))
+      o->subs.push_back(pattern1());
+    o->loc = l.to(prevLoc());
+    return o;
+  }
+  bool atLiteral() const {
+    auto k = cur().kind;
+    return k == Tok::Int || k == Tok::Float || k == Tok::Char || k == Tok::Str || at("true") || at("false") ||
+           at("null") || (at("-") && (cur(1).kind == Tok::Int || cur(1).kind == Tok::Float));
+  }
+  PatternP pattern1() {
+    Loc l = cur().loc;
+    if (atIdent("_")) {
+      p_++;
+      return mkp(Pattern::Wild, l);
+    }
+    if (accept("&")) {
+      auto p = mkp(Pattern::Ref, l);
+      p->subs.push_back(pattern1());
+      p->loc = l.to(prevLoc());
+      return p;
+    }
+    if (at("(") && cur(1).is(")")) { // the unit value, as in Ok(())
+      p_ += 2;
+      return mkp(Pattern::Wild, l);
+    }
+    if (atLiteral()) {
+      auto p = mkp(Pattern::Lit, l);
+      p->lo = unary();
+      if (accept("..")) {
+        p->kind = Pattern::Range;
+        p->hi = unary();
+      }
+      p->loc = l.to(prevLoc());
+      return p;
+    }
+    if (atIdent("ref") && cur(1).kind == Tok::Ident) {
+      p_++;
+      auto p = mkp(Pattern::Name, l);
+      p->byRef = true;
+      p->path = {ident("a name")};
+      p->loc = l.to(prevLoc());
+      return p;
+    }
+    auto p = mkp(Pattern::Name, l);
+    p->path.push_back(ident("a pattern"));
+    while (accept("::"))
+      p->path.push_back(ident("a variant name"));
+    if (accept("(")) {
+      p->kind = Pattern::Variant;
+      while (!accept(")")) {
+        p->subs.push_back(pattern());
+        if (!at(")"))
+          expect(",");
+      }
+    } else if (accept("{")) {
+      p->kind = Pattern::Struct;
+      while (!accept("}")) {
+        Loc fl = cur().loc;
+        bool ref = atIdent("ref") && cur(1).kind == Tok::Ident;
+        p_ += ref;
+        p->fieldNames.push_back(ident("a field name"));
+        if (!ref && accept(":")) {
+          p->subs.push_back(pattern());
+        } else {
+          auto b = mkp(p->fieldNames.back() == "_" ? Pattern::Wild : Pattern::Name, fl);
+          b->path = {p->fieldNames.back()};
+          b->byRef = ref;
+          p->subs.push_back(std::move(b));
+        }
+        if (!at("}"))
+          expect(",");
+      }
+    }
+    p->loc = l.to(prevLoc());
+    return p;
+  }
+
+  // --- expressions ---
+  bool noStruct_ = false;
+  template <class F> std::invoke_result_t<F> noStruct(F f) {
+    bool save = noStruct_;
+    noStruct_ = true;
+    auto r = f();
+    noStruct_ = save;
+    return r;
+  }
+  template <class F> std::invoke_result_t<F> withStruct(F f) {
+    bool save = noStruct_, arm = inArm_;
+    noStruct_ = inArm_ = false;
+    auto r = f();
+    noStruct_ = save;
+    inArm_ = arm;
+    return r;
+  }
+
+  ExprP mke(Expr::Kind k, Loc l) {
+    auto e = std::make_unique<Expr>();
+    e->kind = k;
+    e->loc = l;
+    return e;
+  }
+
+  ExprP expr() {
+    auto a = binary(0);
+    static const char *const kAssign[] = {"=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "|=", "^="};
+    for (const char *op : kAssign)
+      if (at(op)) {
+        p_++;
+        auto e = mke(Expr::Assign, a->loc);
+        e->op = std::string(op, strlen(op) - 1);
+        e->a = std::move(a);
+        e->b = expr();
+        e->loc = e->loc.to(prevLoc());
+        return e;
+      }
+    return a;
+  }
+
+  static int prec(const std::string &o) {
+    static const std::map<std::string, int> k = {
+        {"||", 1}, {"&&", 2}, {"|", 3},  {"^", 4},  {"&", 5}, {"==", 6}, {"!=", 6}, {"<", 7},  {"<=", 7},
+        {">", 7},  {">=", 7}, {"<<", 8}, {">>", 8}, {"+", 9}, {"-", 9},  {"*", 10}, {"/", 10}, {"%", 10}};
+    auto i = k.find(o);
+    return i == k.end() ? 0 : i->second;
+  }
+
+  ExprP binary(int min) {
+    auto a = unary();
+    for (int n = 0;;) {
+      int p = cur().kind == Tok::Punct ? prec(cur().text) : 0;
+      if (!p || p <= min)
+        return a;
+      if (++n > 1000) // each operator is one more level of the tree
+        fail(cur().loc, "this expression is too long");
+      auto e = mke(Expr::Binary, a->loc);
+      e->op = t_[p_++].text;
+      e->a = std::move(a);
+      e->b = binary(p);
+      e->loc = e->loc.to(prevLoc());
+      a = std::move(e);
+    }
+  }
+
+  // After `(Type)`: does what follows make this a cast? A lone path is
+  // ambiguous with a parenthesized value, so it needs an operand that cannot
+  // continue an expression.
+  bool castFollows(const TypeExpr &t) {
+    auto k = cur().kind;
+    if (k == Tok::Int || k == Tok::Float || k == Tok::Char || k == Tok::Str || k == Tok::Ident || at("true") ||
+        at("false") || at("null") || at("sizeof"))
+      return !atIdent("in");
+    if (at("("))
+      return true;
+    bool sure = t.kind != TypeExpr::Path || t.quals.any() || !t.args.empty() || t.path[0] == "bool" ||
+                kPrimNames.count(t.path[0]);
+    return sure && (at("-") || at("!") || at("~") || at("*") || at("&") || at("["));
+  }
+
+  ExprP unary() {
+    Nest n(*this);
+    Loc l = cur().loc;
+    auto wrap = [&](Expr::Kind k, const std::string &op) {
+      auto e = mke(k, l);
+      e->op = op;
+      e->a = unary();
+      e->loc = l.to(prevLoc());
+      return e;
+    };
+    if (at("-") || at("!") || at("~")) {
+      auto op = t_[p_++].text;
+      return wrap(Expr::Unary, op);
+    }
+    if (accept("*"))
+      return wrap(Expr::Deref, "*");
+    if (accept("&")) {
+      bool m = atIdent("mut");
+      p_ += m;
+      auto e = wrap(Expr::Ref, "&");
+      e->flag = m;
+      return e;
+    }
+    if (at("++") || at("--")) {
+      auto op = t_[p_++].text;
+      auto e = wrap(Expr::IncDec, op);
+      e->flag = true;
+      return e;
+    }
+    if (at("|") || at("||"))
+      unsupported(l, "closures", "RFC-0017");
+    if ((atIdent("move") || atIdent("copy") || atIdent("mut")) && (cur(1).is("|") || cur(1).is("||")))
+      unsupported(l, "closures", "RFC-0017");
+    if (atIdent("move") && (cur(1).is("(") || cur(1).kind == Tok::Ident)) { // move(x), match move x
+      p_++;
+      return wrap(Expr::Move, "move");
+    }
+    if (at("(") && !notCast_.count(p_)) {
+      TypeExprP t;
+      size_t open = p_;
+      if (attempt([&] {
+            p_++;
+            t = type();
+            expect(")");
+            return castFollows(*t);
+          })) {
+        auto e = mke(Expr::Cast, l);
+        e->type = std::move(t);
+        e->a = unary();
+        e->loc = l.to(prevLoc());
+        return e;
+      }
+      notCast_.insert(open); // inner parentheses would be tried again and again
+    }
+    return postfix(primary());
+  }
+
+  std::vector<Arg> callArgs() {
+    return withStruct([&] {
+      std::vector<Arg> as;
+      expect("(");
+      while (!accept(")")) {
+        Arg a;
+        if (cur().kind == Tok::Ident && cur(1).is(":")) {
+          a.label = ident("a label");
+          p_++;
+        } else if (cur().kind == Tok::Ident && cur(1).is("=") ) { // @deprecated(since="1.0")
+          a.label = ident("a name");
+          p_++;
+        }
+        a.value = expr();
+        as.push_back(std::move(a));
+        if (!at(")"))
+          expect(",");
+      }
+      return as;
+    });
+  }
+
+  ExprP postfix(ExprP a) {
+    for (int n = 0;;) {
+      if (++n > 1000)
+        fail(cur().loc, "this expression is too long");
+      ExprP e;
+      if (at("(")) {
+        e = mke(Expr::Call, a->loc);
+        e->args = callArgs();
+        e->a = std::move(a);
+      } else if (at(".") || at("->")) {
+        e = mke(Expr::Member, a->loc);
+        e->flag = at("->");
+        p_++;
+        if (cur().kind != Tok::Ident && cur().kind != Tok::Keyword)
+          fail(cur().loc, "expected a member name, found " + describe(cur()));
+        e->op = t_[p_++].text;
+        e->a = std::move(a);
+      } else if (accept("[")) {
+        withStruct([&] {
+          ExprP lo;
+          if (!at(".."))
+            lo = expr();
+          if (accept("..")) {
+            e = mke(Expr::SliceOf, a->loc);
+            if (!at("]"))
+              e->c = expr();
+          } else {
+            e = mke(Expr::Index, a->loc);
+          }
+          e->b = std::move(lo);
+          expect("]");
+          return 0;
+        });
+        e->a = std::move(a);
+      } else if (accept("?")) {
+        e = mke(Expr::Try, a->loc);
+        e->a = std::move(a);
+      } else if (at("++") || at("--")) {
+        e = mke(Expr::IncDec, a->loc);
+        e->op = t_[p_++].text;
+        e->a = std::move(a);
+      } else {
+        return a;
+      }
+      e->loc = e->loc.to(prevLoc());
+      a = std::move(e);
+    }
+  }
+
+  void fieldInits(Expr &e) {
+    withStruct([&] {
+      expect("{");
+      while (!accept("}")) {
+        FieldInit f;
+        f.loc = cur().loc;
+        expect(".", " before a field name");
+        f.name = ident("a field name");
+        expect("=");
+        f.value = expr();
+        e.fields.push_back(std::move(f));
+        if (!at("}"))
+          expect(",");
+      }
+      return 0;
+    });
+    e.loc = e.loc.to(prevLoc());
+  }
+
+  ExprP primary() {
+    const Token t = cur();
+    Loc l = t.loc;
+    ExprP e;
+    switch (t.kind) {
+    case Tok::Int:
+      e = mke(Expr::Int, l);
+      e->ival = t.ival;
+      e->op = t.suffix;
+      p_++;
+      return e;
+    case Tok::Float:
+      e = mke(Expr::Float, l);
+      e->fval = t.fval;
+      e->op = t.suffix;
+      p_++;
+      return e;
+    case Tok::Char:
+      e = mke(Expr::Char, l);
+      e->ival = t.ival;
+      p_++;
+      return e;
+    case Tok::Str:
+      e = mke(Expr::Str, l);
+      e->str = t.text;
+      p_++;
+      return e;
+    default:
+      break;
+    }
+    if (at("true") || at("false")) {
+      e = mke(Expr::Bool, l);
+      e->flag = at("true");
+      p_++;
+      return e;
+    }
+    if (accept("null"))
+      return mke(Expr::Null, l);
+    if (accept("(")) {
+      if (accept(")"))
+        return mke(Expr::Unit, l.to(prevLoc()));
+      e = withStruct([&] { return expr(); });
+      expect(")");
+      return e;
+    }
+    if (accept("[")) {
+      e = mke(Expr::ArrayLit, l);
+      withStruct([&] {
+        while (!accept("]")) {
+          Arg a;
+          a.value = expr();
+          e->args.push_back(std::move(a));
+          if (!at("]"))
+            expect(",");
+        }
+        return 0;
+      });
+      e->loc = l.to(prevLoc());
+      return e;
+    }
+    if (at("{") && cur(1).is(".")) {
+      e = mke(Expr::StructLit, l);
+      fieldInits(*e);
+      return e;
+    }
+    if (at("sizeof") || atIdent("alignof")) {
+      e = mke(at("sizeof") ? Expr::SizeOf : Expr::AlignOf, l);
+      p_++;
+      expect("(");
+      e->type = type();
+      expect(")");
+      e->loc = l.to(prevLoc());
+      return e;
+    }
+    if (accept("match")) {
+      e = mke(Expr::Match, l);
+      e->a = noStruct([&] { return expr(); });
+      withStruct([&] {
+        expect("{");
+        while (!accept("}")) {
+          MatchArm arm;
+          arm.pat = pattern();
+          if (accept("if"))
+            arm.guard = expr();
+          expect("=>");
+          inArm_ = true;
+          if (at("{") && !cur(1).is("."))
+            inArm_ = false, arm.body = block();
+          else if (at("return") || at("break") || at("continue"))
+            arm.body = stmt();
+          else
+            arm.expr = expr();
+          inArm_ = false;
+          bool isBlock = arm.body && arm.body->kind == Stmt::Block;
+          e->arms.push_back(std::move(arm));
+          if (!accept(",") && !at("}") && !isBlock)
+            expect(",", " between match arms");
+        }
+        return 0;
+      });
+      e->loc = l.to(prevLoc());
+      return e;
+    }
+    if (at("spawn"))
+      unsupported(l, "threads", "RFC-0008");
+    if (at("type") || at("void") || at("bool")) {
+      e = mke(Expr::Path, l); // a type used as a comptime value
+      e->path.push_back({t.text, {}});
+      p_++;
+      return e;
+    }
+    if (t.kind == Tok::Ident)
+      return pathExpr();
+    if (at("if"))
+      fail(l, "'if' is a statement, not an expression", "use 'match cond { true => a, false => b }'");
+    fail(l, "expected an expression, found " + describe(t));
+  }
+
+  ExprP pathExpr() {
+    Loc l = cur().loc;
+    auto e = mke(Expr::Path, l);
+    for (;;) {
+      PathSeg s;
+      s.name = ident("a name");
+      if (at("<"))
+        attempt([&] {
+          p_++;
+          std::vector<TypeExprP> as;
+          do
+            as.push_back(type());
+          while (accept(","));
+          expectGt();
+          if (!at("(") && !at("::") && !(at("{") && (cur(1).is(".") || (cur(1).is("}") && isTypeish(s.name)))))
+            return false;
+          s.args = std::move(as);
+          return true;
+        });
+      e->path.push_back(std::move(s));
+      if (!accept("::"))
+        break;
+    }
+    e->loc = l.to(prevLoc());
+    if (at("{") && !noStruct_ && (cur(1).is(".") || (cur(1).is("}") && isTypeish(e->path.back().name)))) {
+      auto t = std::make_unique<TypeExpr>();
+      t->loc = e->loc;
+      for (auto &s : e->path)
+        t->path.push_back(s.name);
+      t->args = std::move(e->path.back().args);
+      auto lit = mke(Expr::StructLit, l);
+      lit->type = std::move(t);
+      fieldInits(*lit);
+      return lit;
+    }
+    return e;
+  }
+  static bool isTypeish(const std::string &n) { return n[0] >= 'A' && n[0] <= 'Z'; }
+
+  Diag &d_;
+  std::vector<Token> t_;
+  size_t p_ = 0;
+  std::vector<std::pair<size_t, Token>> splits_;
+  std::set<size_t> notCast_; // '(' tokens already known not to start a cast
+  int depth_ = 0;
+};
+
+} // namespace
+
+ModuleAST parseModule(Diag &diag, uint32_t file) { return Parser(diag, file).run(); }
+
+} // namespace c30

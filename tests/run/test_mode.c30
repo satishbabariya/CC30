@@ -1,0 +1,25 @@
+//! mode: test
+//! exit: 1
+//! out: Running 3 tests...
+//! out: 
+//! out:   adds .................................... OK (time)
+//! out:   fails ................................... FAIL (time)
+//! out:     panic: assertion failed: assert_eq(add(1, 2), 4)
+//! out:       left:  3
+//! out:       right: 4
+//! out:       at $TEST:21:5
+//! out:   last .................................... OK (time)
+//! out: 
+//! out: Results: 2 passed, 1 failed (time)
+fn add(i32 a, i32 b) -> i32 { return a + b; }
+
+@test
+fn adds() { assert_eq(add(1, 2), 3); }
+
+@test
+fn fails() {
+    assert_eq(add(1, 2), 4);
+}
+
+@test
+fn last() { assert(true); }

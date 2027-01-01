@@ -1,9 +1,61 @@
 # CC30 - C 2030
 
-## CC30 - C 2030 Compiler Repo Structure (C++ + LLVM) 
+A safer C for 2030, specified in [rfcs/](rfcs) and implemented here in C++20 on
+LLVM 18.
+
+```c
+fn work() -> Result<i32, MemError> {
+    let p = alloc<i32>(1)?;     // p owns the memory
+    defer free(p);              // leaving this out is a compile error
+    *p = 41;
+    return Ok(*p + 1);
+}
+
+fn main() {
+    match work() {
+        Ok(v) => printf("%d\n", v),
+        Err(_) => printf("out of memory\n"),
+    }
+}
+```
+
+## Status
+
+The core language works end to end: ownership, borrow and null checking,
+generics, protocols, tagged unions and `match`, `Result` and `?`, `defer`,
+modules, compile-time execution, `unsafe` and calls into C. Closures,
+concurrency, legacy C mode and most of the standard library are not there yet.
+[docs/decisions.md](docs/decisions.md) lists what is missing, and what the
+compiler does where the RFCs disagree.
+
+## Build and use
+
+On Ubuntu 24.04:
+
+```sh
+sudo apt-get install llvm-18-dev cmake ninja-build g++ python3
+cmake -S . -B build -G Ninja && cmake --build build
+ctest --test-dir build --output-on-failure
+
+build/c30c run hello.c30                 # compile and run
+build/c30c hello.c30 -o hello --release  # optimized executable
+build/c30c check hello.c30               # report errors only
+build/c30c test tests.c30                # run @test functions
+build/c30c --help
+```
+
+## Compiler Repo Structure
 
 ```
-TBD
+src/support    source locations and diagnostics
+src/syntax     lexer, parser, AST
+src/sema       modules, types, inference, lowering to MIR, comptime interpreter
+src/mir        the intermediate representation every later stage works on
+src/analysis   ownership, null and borrow checks
+src/codegen    LLVM IR and object files
+src/driver     command line
+lib/           the prelude, embedded in the compiler
+tests/run      programs with expected output; tests/fail: programs with expected errors
 ```
 
 ## CC30 Compiler Repository Structure (Proposed) (Self-contained)

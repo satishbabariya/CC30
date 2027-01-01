@@ -1,0 +1,7 @@
+fn a() {
+    let x = 0b12; //~ E0208
+    let y = 'ab'; //~ E0205
+    let z = "\q"; //~ E0207
+    let s = "unterminated; //~ E0203
+    ;
+}

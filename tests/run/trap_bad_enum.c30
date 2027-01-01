@@ -1,0 +1,16 @@
+//! exit: trap
+//! err: invalid value for enum
+//! out: before
+enum Color : u8 { Red, Green }
+
+fn id(i32 v) -> i32 { return v; }
+
+fn fails(i32 v) -> Result<i32, Color> {
+    if (v == 1) return Err(Color::Green);
+    return Ok(v);
+}
+
+fn main() {
+    printf("before\n");
+    let c = (Color)(u8)id(9); if (c == Color::Red) printf("red\n");
+}

@@ -1,0 +1,76 @@
+enum Color : u8 { Red, Green }
+type Celsius = f64;
+type Fahrenheit = f64;
+struct S { i32 a; }
+
+fn mismatch() -> i32 {
+    return "text"; //~ E0304
+}
+
+fn mixed(i32 a, i64 b) -> i64 {
+    return a + b; //~ E0304
+}
+
+fn literal() {
+    let u8 x = 256; //~ E0309
+}
+
+fn units(Celsius c) -> Fahrenheit {
+    return c; //~ E0304
+}
+
+fn missing_return(i32 x) -> i32 {
+    if (x > 0) return 1;
+} //~ E0708
+
+fn assign_let() {
+    let i32 x = 1;
+    x = 2; //~ E0401
+}
+
+fn args() -> i32 {
+    return mixed_args(1); //~ E0343
+}
+
+fn mixed_args(i32 a, i32 b) -> i32 { return a + b; }
+
+fn labels() -> i32 {
+    return labelled(b: 1, a: 2); //~ E0344 E0344
+}
+
+fn labelled(a: i32, b: i32) -> i32 { return a + b; }
+
+fn unknown() {
+    printf("%d\n", nothing); //~ E0319
+}
+
+fn field(S s) -> i32 {
+    return s.b; //~ E0318
+}
+
+fn missing_field() -> S {
+    return S {}; //~ E0338
+}
+
+fn int_from_enum(Color c) -> i32 {
+    return c; //~ E0304
+}
+
+fn format() {
+    printf("%d %s\n", 1); //~ E0348
+    printf("%d\n", "text"); //~ E0349
+}
+
+fn ignored() {
+    fallible(); //~ E0701
+}
+
+fn fallible() -> Result<i32, Color> { return Ok(1); }
+
+fn wrong_try() -> i32 {
+    return fallible()?; //~ E0702
+}
+
+fn cannot_infer() {
+    let x = null; //~ E0301
+}

@@ -1,0 +1,170 @@
+//! out: 1 + 2 * 3 = 7
+//! out: (1 + 2) * 3 = 9
+//! out: 2 * (3 + 4) - 10 / 5 = 12
+//! out: 7 / 0: division by zero
+//! out: 1 + : unexpected end
+//! out: 4 $ 4: unexpected '$'
+// A recursive descent parser that builds a heap allocated tree.
+union CalcError {
+    UnexpectedEnd,
+    Unexpected(char),
+    DivideByZero,
+    NoMemory,
+}
+
+union Expr {
+    Num(i64),
+    Bin(char, @owned Expr*, @owned Expr*),
+}
+
+struct Parser {
+    string text;
+    usize pos;
+}
+
+fn boxed(Expr e) -> Result<@owned Expr*, CalcError> {
+    match alloc<Expr>(1) {
+        Ok(p) => {
+            *p = e;
+            return Ok(p);
+        },
+        Err(_) => {
+            destroy_contents(e);
+            return Err(CalcError::NoMemory);
+        },
+    }
+}
+
+fn destroy(@owned Expr* e) {
+    destroy_contents(move(*e));
+    free(e);
+}
+
+fn destroy_contents(Expr e) {
+    match move e {
+        Expr::Num(_) => {},
+        Expr::Bin(_, l, r) => {
+            destroy(l);
+            destroy(r);
+        },
+    }
+}
+
+impl Parser {
+    fn peek(@mut @borrowed Self* self) -> Option<char> {
+        while (self->pos < self->text.length && self->text[self->pos] == ' ') {
+            self->pos += 1;
+        }
+        if (self->pos == self->text.length) return None;
+        return Some(self->text[self->pos]);
+    }
+
+    fn atom(@mut @borrowed Self* self) -> Result<@owned Expr*, CalcError> {
+        match self->peek() {
+            None => return Err(CalcError::UnexpectedEnd),
+            Some('(') => {
+                self->pos += 1;
+                let e = self->sum()?;
+                defer_on_err destroy(e);
+                match self->peek() {
+                    Some(')') => self->pos += 1,
+                    Some(c) => return Err(CalcError::Unexpected(c)),
+                    None => return Err(CalcError::UnexpectedEnd),
+                }
+                return Ok(e);
+            },
+            Some('0'..'9') => {
+                var i64 n = 0;
+                while (self->pos < self->text.length) {
+                    let c = self->text[self->pos];
+                    if (c < '0' || c > '9') break;
+                    n = n * 10 + (i64)(c - '0');
+                    self->pos += 1;
+                }
+                return boxed(Expr::Num(n));
+            },
+            Some(c) => return Err(CalcError::Unexpected(c)),
+        }
+    }
+
+    fn product(@mut @borrowed Self* self) -> Result<@owned Expr*, CalcError> {
+        var left = self->atom()?;
+        while let Some('*' | '/') = self->peek() {
+            left = self->binary(left, false)?;
+        }
+        return Ok(left);
+    }
+
+    fn sum(@mut @borrowed Self* self) -> Result<@owned Expr*, CalcError> {
+        var left = self->product()?;
+        while let Some('+' | '-') = self->peek() {
+            left = self->binary(left, true)?;
+        }
+        return Ok(left);
+    }
+
+    // Reads an operator and its right side. Takes over `left`.
+    fn binary(@mut @borrowed Self* self, @owned Expr* left, bool additive) -> Result<@owned Expr*, CalcError> {
+        defer_on_err destroy(left);
+        let op = self->text[self->pos];
+        self->pos += 1;
+        var @owned Expr*? right = null;
+        if (additive) {
+            right = self->product()?;
+        } else {
+            right = self->atom()?;
+        }
+        guard r = right else {
+            return Err(CalcError::UnexpectedEnd);
+        }
+        return boxed(Expr::Bin(op, left, r));
+    }
+}
+
+fn eval(@borrowed Expr* e) -> Result<i64, CalcError> {
+    match *e {
+        Expr::Num(n) => return Ok(n),
+        Expr::Bin(op, l, r) => {
+            let a = eval(l)?;
+            let b = eval(r)?;
+            match op {
+                '+' => return Ok(a + b),
+                '-' => return Ok(a - b),
+                '*' => return Ok(a * b),
+                _ => {
+                    if (b == 0) return Err(CalcError::DivideByZero);
+                    return Ok(a / b);
+                },
+            }
+        },
+    }
+}
+
+fn calculate(string text) -> Result<i64, CalcError> {
+    var p = Parser { .text = text, .pos = 0 };
+    let tree = p.sum()?;
+    defer destroy(tree);
+    if let Some(c) = p.peek() {
+        return Err(CalcError::Unexpected(c));
+    }
+    return eval(tree);
+}
+
+fn show(string text) {
+    match calculate(text) {
+        Ok(v) => printf("%s = %d\n", text, v),
+        Err(CalcError::UnexpectedEnd) => printf("%s: unexpected end\n", text),
+        Err(CalcError::Unexpected(c)) => printf("%s: unexpected '%c'\n", text, c),
+        Err(CalcError::DivideByZero) => printf("%s: division by zero\n", text),
+        Err(CalcError::NoMemory) => printf("out of memory\n"),
+    }
+}
+
+fn main() {
+    show("1 + 2 * 3");
+    show("(1 + 2) * 3");
+    show("2 * (3 + 4) - 10 / 5");
+    show("7 / 0");
+    show("1 + ");
+    show("4 $ 4");
+}

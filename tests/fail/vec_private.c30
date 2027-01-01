@@ -1,0 +1,14 @@
+// A Vec's fields are out of reach: changing them would break memory safety.
+fn write() -> Result<(), MemError> {
+    var v = Vec<i32>::new();
+    defer drop(v);
+    v.push(1)?;
+    v.length = 5; //~ E0602
+    v.push(2)?;
+    return Ok(());
+}
+fn borrow(@mut @borrowed Vec<i32>* v) { let n = &mut v->capacity; *n = 9; } //~ E0602
+fn peek(@borrowed Vec<i32>* v) -> i32 { return *v->ptr; } //~ E0602
+fn build() { let v = Vec<i32> { .ptr = null, .length = 3, .capacity = 3 }; drop(v); } //~ E0602
+fn take(Vec<i32> v) { match v { Vec { ptr: p, length: _, capacity: _ } => free(p), } } //~ E0602 E0415
+fn fine(@borrowed Vec<i32>* v) -> usize { return v->len(); }

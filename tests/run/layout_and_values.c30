@@ -1,0 +1,85 @@
+//! out: 115 6 static true
+//! out: 99
+//! out: cleared
+//! out: 77 6 1000 2000 3
+//! out: false true 2
+//! out: 5.8
+//! out: 24 96 40 29 0
+//! out: true false
+//! out: deadbeef 8
+//! out: 5.0
+//! out: -128 128 45
+//! out: -7
+//! out: -3 1
+//! out: top
+//! out: true
+//! out: 2
+//! out: 44
+//! out: 87
+//! out: 2 2
+//! out:    42|42   |00042|+42|   3.142|ab      |%
+//! out: hé 😀 tab	q"
+type Meters = f64;
+type Id = u32;
+enum Big : u64 { Top = 0xFFFFFFFFFFFFFFFF, Low = 1 }
+struct Empty {}
+struct Inner { u8 a; u64 b; u8 c; }
+struct Outer { u8 x; Inner[2] in; Option<u64> opt; bool flag; string s; }
+union Deep { A(Inner, u8), B(Option<Option<u16>>), C(string) }
+@packed struct Pk { u8 a; u32 b; Inner c; }
+static Outer GLOBAL = Outer { .x = 1, .in = [Inner { .a = 1, .b = 2, .c = 3 }, Inner { .a = 4, .b = 5, .c = 6 }], .opt = Some(99), .flag = true, .s = "static" };
+comptime Deep DC = Deep::B(Some(Some(77)));
+static i32 hits = 0;
+fn big(Outer o, i32 k) -> Outer { var r = o; r.in[1].b += (u64)k; r.opt = None; return r; }
+fn deep(Deep d) -> u64 {
+    return match d {
+        Deep::A(Inner { a: _, b, c: _ }, n) => b + (u64)n,
+        Deep::B(Some(Some(n))) => (u64)n,
+        Deep::B(Some(None)) => 1000,
+        Deep::B(None) => 2000,
+        Deep::C(s) => (u64)s.length,
+    };
+}
+fn hit(bool r) -> bool { unsafe { hits += 1; } return r; }
+fn many(i8 a, u8 b, i16 c, u16 d, i32 e, u32 f, i64 g, u64 h, f32 i, f64 j, bool k) -> f64 {
+    return (f64)a + (f64)b + (f64)c + (f64)d + (f64)e + (f64)f + (f64)g + (f64)h + (f64)i + j + (f64)(i32)k;
+}
+fn even(u32 n) -> bool { if (n == 0) return true; return odd(n - 1); }
+fn odd(u32 n) -> bool { if (n == 0) return false; return even(n - 1); }
+fn main() {
+    var i32 one = 1;
+    unsafe {
+        let g = GLOBAL;
+        var o = big(g, 10);
+        o = big(o, 100);
+        printf("%llu %u %s %s\n", o.in[1].b, o.in[1].c, o.s, o.flag);
+        if let Some(v) = GLOBAL.opt { printf("%llu\n", v); }
+        if let Some(_) = o.opt { printf("bad\n"); } else { printf("cleared\n"); }
+    }
+    printf("%llu %llu %llu %llu %llu\n", deep(DC), deep(Deep::A(Inner { .a = 1, .b = 2, .c = 3 }, 4)), deep(Deep::B(Some(None))), deep(Deep::B(None)), deep(Deep::C("abc")));
+    let a = hit(false) && hit(true);
+    let b = hit(true) || hit(true);
+    unsafe { printf("%s %s %d\n", a, b, hits); }
+    printf("%.1f\n", many(-1, 2, -3, 4, -5, 6, -7, 8, 0.5, 0.25, true));
+    printf("%zu %zu %zu %zu %zu\n", sizeof(Inner), sizeof(Outer), sizeof(Deep), sizeof(Pk), sizeof(Empty));
+    printf("%s %s\n", even(10), odd(10));
+    let pk = Pk { .a = 1, .b = 0xDEADBEEF, .c = Inner { .a = 7, .b = 8, .c = 9 } };
+    printf("%x %llu\n", pk.b, pk.c.b);
+    let m = (Meters)2.5;
+    printf("%.1f\n", (f64)m * 2.0);
+    let i8 neg = -128;
+    printf("%d %d %u\n", (i32)neg, (i32)(u8)neg, (u8)(300 + one));
+    printf("%d\n", (i32)-7.9);
+    printf("%d %d\n", 7 / -2, 7 % -2);
+    match Big::Top { Big::Top => printf("top\n"), Big::Low => printf("low\n"), }
+    let c = (Big)1_u64;
+    printf("%s\n", c == Big::Low);
+    let e = Empty {};
+    let v = alloc_array<Inner>(3, Inner { .a = 1, .b = 2, .c = 3 });
+    match move v { Ok(xs) => { printf("%llu\n", xs[2].b); free_array(xs); }, Err(_) => {}, }
+    var u8 x = 200; x += 100; printf("%u\n", x);
+    x <<= 1; x ^= 0xF; printf("%u\n", x);
+    var i = 0; let k = i++ + ++i; printf("%d %d\n", i, k);
+    printf("%5d|%-5d|%05d|%+d|%8.3f|%-8s|%%\n", 42, 42, 42, 42, 3.14159, "ab");
+    printf("h\xc3\xa9 😀 tab\tq\"\n");
+}

@@ -1,0 +1,26 @@
+//! flags: --comptime-iteration-limit=1000
+comptime fn forever() -> i32 {
+    var i32 i = 0;
+    while (true) { i = 1 - i; } //~ E1603
+    return i;
+}
+comptime i32 A = forever();
+
+comptime fn deep(i32 n) -> i32 { return deep(n + 1); } //~ E1602
+comptime i32 B = deep(0);
+
+comptime i32 C = 1 / 0; //~ E0511
+comptime i32 E = D1 + 1; //~ E1605
+comptime i32 D1 = E + 1;
+
+comptime {
+    static_assert(sizeof(i32) == 5, "i32 is not five bytes"); //~ E1611
+}
+
+extern fn getpid() -> i32;
+comptime i32 F = pid(); //~ E1601
+fn pid() -> i32 { unsafe { return getpid(); } }
+
+fn runtime_value(i32 n) {
+    comptime i32 k = n; //~ E1604
+}

@@ -1,0 +1,16 @@
+//! exit: trap
+//! err: trap: integer overflow
+//! out: before
+enum Color : u8 { Red, Green }
+
+fn id(i32 v) -> i32 { return v; }
+
+fn fails(i32 v) -> Result<i32, Color> {
+    if (v == 1) return Err(Color::Green);
+    return Ok(v);
+}
+
+fn main() {
+    printf("before\n");
+    let i32 m = 2147483647; let i32 one = id(1); printf("%d\n", m + one);
+}
