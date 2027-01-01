@@ -294,7 +294,7 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
     size_t used = 0;
     if (Module *m = P.findImport(mod, path, used)) {
       at = used;
-      decl = P.lookupIn(m, mod, path[at].name, e.loc);
+      decl = P.lookupIn(m, mod, path[at].name, e.loc, quiet);
       if (!decl) {
         unknown(path[at].name + "' in module '" + m->name);
         if (!quiet)
@@ -305,7 +305,7 @@ Lowerer::PathRes Lowerer::resolvePath(const Expr &e, Type *want, bool quiet) {
     }
   }
   if (!t && !decl) {
-    decl = P.lookup(mod, first, owner, e.loc);
+    decl = P.lookup(mod, first, owner, e.loc, quiet);
     if (path.size() == 1 && (!decl || owner->isPrelude || owner->isLegacy) && kBuiltins.count(first) && !(mod->isPrelude && decl)) {
       r.k = PathRes::Builtin;
       r.name = first;
@@ -904,7 +904,7 @@ Lowerer::Val Lowerer::sliceExpr(const Expr &e, bool mut) {
       return def;
     Val v = expr(*x, tc.usize);
     Type *t = tc.strip(v.ty);
-    if (t->k != TK::Int || t == tc.usize || v.op.k == Operand::Const)
+    if (t->k != TK::Int || t == tc.usize)
       return pinned(coerce(v, tc.usize, x->loc, "slice bound"), x->loc).op;
     // Like an index: negative values become huge and fail the bounds check.
     auto cast = [&](Val from, Type *to) {
@@ -1164,8 +1164,12 @@ Lowerer::Val Lowerer::binaryVals(const std::string &op, Val a, Val b, Loc l) {
       return fromRvalue(r, a.ty, l);
     }
   }
-  if (eq && tc.isBytes(ta) && tc.isBytes(tb) && (ta->k == TK::Slice || tb->k == TK::Slice))
-    return fromRvalue(r, tc.boolT, l); // compares what they contain, as for strings
+  if (eq && tc.isBytes(ta) && tc.isBytes(tb) && (ta->k == TK::Slice || tb->k == TK::Slice)) {
+    // Compares what they contain, as for strings.
+    if ((ta->k == TK::Slice && ta->own == Own::Raw) || (tb->k == TK::Slice && tb->own == Own::Raw))
+      needUnsafe(l, "comparing a raw slice");
+    return fromRvalue(r, tc.boolT, l);
+  }
   if (!shift && tc.shallow(a.ty) != tc.shallow(b.ty) && !tc.unify(a.ty, b.ty)) {
     auto &x = d.error(l, "E0304", "mismatched types " + tc.str(a.ty) + " and " + tc.str(b.ty) + " for '" + op + "'");
     if (ta->k == TK::Int && tb->k == TK::Int)

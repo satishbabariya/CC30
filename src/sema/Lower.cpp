@@ -1350,7 +1350,8 @@ Pat Lowerer::pattern(const Pattern &p, Type *type) {
         v = Value::of(Value::Null);
         return t->k == TK::Ptr && t->nullable;
       }
-      if (t->k != TK::Int && t->k != TK::Bool && t->k != TK::Float && !tc.isBytes(t))
+      bool named = e.kind == Expr::Path;
+      if (t->k != TK::Int && t->k != TK::Bool && t->k != TK::Float && !tc.isBytes(t) && !(named && (t->k == TK::Enum || t->k == TK::Ptr)))
         return false;
       if (e.kind == Expr::Path) {
         PathRes c = resolvePath(e, nullptr);
@@ -1364,6 +1365,10 @@ Pat Lowerer::pattern(const Pattern &p, Type *type) {
         vt = tc.strip(c.type);
       } else if (!P.eval(e, nullptr, mod, env, x, &vt)) {
         return false;
+      }
+      if (t->k == TK::Ptr || t->k == TK::Enum) { // null or a variant
+        v = x;
+        return t->k == TK::Enum ? vt == t : x.k == Value::Null && t->nullable;
       }
       if (t->k == TK::Int && vt->k == TK::Int) {
         __int128 hi = ((__int128)1 << (t->bits - t->isSigned)) - 1, lo = t->isSigned ? -hi - 1 : 0;
@@ -1381,7 +1386,13 @@ Pat Lowerer::pattern(const Pattern &p, Type *type) {
       return wrong(lit ? "this literal" : "this constant");
     if (lo.k == Value::Undef || (p.hi && hi.k == Value::Undef))
       return r; // reported already
-    if (lo.k == Value::Int) {
+    if (t->k == TK::Enum && !p.hi) {
+      for (size_t i = 0; i < t->variants.size(); i++)
+        if (t->variants[i].value == lo.i)
+          return variant(i);
+      return wrong("this constant");
+    }
+    if (lo.k == Value::Int && t->k != TK::Enum) {
       r.k = Pat::IntRange;
       r.lo = lo.i;
       r.hi = p.hi ? hi.i : lo.i;

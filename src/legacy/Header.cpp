@@ -30,6 +30,12 @@ namespace json = llvm::json;
 // What clang calls the lines that evaluate macros.
 const char kProbe[] = "c30-macros";
 
+// C names that always mean the same CC30 type.
+static const std::map<std::string, std::string> kSizes = {
+    {"int64_t", "i64"}, {"uint64_t", "u64"}, {"__int64_t", "i64"}, {"__uint64_t", "u64"},
+    // The same on every target, whatever C makes them from.
+    {"size_t", "usize"}, {"ssize_t", "isize"}, {"ptrdiff_t", "isize"}, {"intptr_t", "isize"}, {"uintptr_t", "usize"}};
+
 struct TempDir {
   std::string path;
   TempDir() {
@@ -328,10 +334,6 @@ private:
         break;
       }
       found = true;
-      static const std::map<std::string, std::string> kSizes = {
-          {"int64_t", "i64"}, {"uint64_t", "u64"}, {"__int64_t", "i64"}, {"__uint64_t", "u64"},
-          // The same on every target, whatever C makes them from.
-          {"size_t", "usize"}, {"ssize_t", "isize"}, {"ptrdiff_t", "isize"}, {"intptr_t", "isize"}, {"uintptr_t", "usize"}};
       if (auto it = kSizes.find(w); it != kSizes.end()) {
         t.k = CType::Scalar;
         t.text = it->second;
@@ -588,14 +590,14 @@ private:
   void alias(const std::string &name, const std::string &to) {
     if (declared_.count(safe(name)))
       return;
-    CType t = type(to);
+    CType t = type(kSizes.count(name) ? name : to);
     if (t.k == CType::Record) {
       if (recordName(t.record) != safe(name) && declared_.insert(safe(name)).second)
         H.source += "export type " + safe(name) + " = " + recordName(t.record) + ";\n";
       return;
     }
     std::string why;
-    if (auto s = spell(t, Use::Param, why)) {
+    if (auto s = spell(t, t.k == CType::Array ? Use::Field : Use::Param, why)) {
       if (t.k != CType::Fn && *s != safe(name) && declared_.insert(safe(name)).second) {
         H.source += "export type " + safe(name) + " = " + *s + ";\n";
         return;

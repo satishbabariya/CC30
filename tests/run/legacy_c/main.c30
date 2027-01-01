@@ -9,6 +9,7 @@
 //! out: by C, 1
 //! out: 1 32
 //! out: 12 1 1
+//! out: 1 16
 //! out: opened
 //! out: done
 import legacy "shapes.h";
@@ -59,6 +60,9 @@ fn main() {
         small.size.box.w = 12;
         let width_t w = shape_width((@raw shape*)&small);
         printf("%d %d %d\n", w, visit_or_count((@raw shape*)&mut small, null), small.next == null);
+
+        let size_t size = shape_bytes_again();
+        printf("%d %zu\n", size == shape_bytes(), sizeof(bytes_t));
 
         let @raw FILE* f = fopen("/dev/null", "r");
         if (f != null) {

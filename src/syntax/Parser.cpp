@@ -1107,7 +1107,7 @@ private:
            at("null") || (at("-") && (cur(1).kind == Tok::Int || cur(1).kind == Tok::Float));
   }
   ExprP rangeEnd() {
-    if (atLiteral())
+    if (atLiteral() || at("("))
       return unary();
     auto e = mke(Expr::Path, cur().loc);
     do

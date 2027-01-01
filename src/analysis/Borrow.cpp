@@ -631,7 +631,10 @@ private:
             Loans part = given[n];
             if (Loans d = directOf(x.args[n]); !d.empty() && !tc.mayLend(tc.strip(x.args[n].ty)->elem, result))
               for (int y : d) {
-                part.erase(y);
+                // One that forget() removed leads to what its variable pointed to
+                // then. Those loans are in `part`, unlike what it holds now.
+                if (!part.erase(y) && !loans_[y].param && route(loans_[y].place).foreign)
+                  continue;
                 if (auto &in = s[loans_[y].place.local]; carries_[loans_[y].place.local])
                   part.insert(in.begin(), in.end());
               }

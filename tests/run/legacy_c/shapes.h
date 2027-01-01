@@ -47,6 +47,8 @@ struct shape *shape_add(struct shape *s, const char *name, uint8_t w, short h);
 size_t shape_bytes(void);
 int grid_sum(int grid[2][3]);
 typedef unsigned short width_t;
+typedef unsigned char bytes_t[16];
+size_t shape_bytes_again(void);
 width_t shape_width(const struct shape *s);
 int visit_or_count(struct shape *first, visit_fn visit_or_null);
 extern int shapes_made;

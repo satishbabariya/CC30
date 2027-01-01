@@ -92,9 +92,9 @@ public:
   FnInst *panicHook() const { return panicHook_; } // null if no threads are started
 
   // --- queries used while lowering ---
-  Decl *lookup(Module *from, const std::string &name, Module *&owner, Loc loc);
+  Decl *lookup(Module *from, const std::string &name, Module *&owner, Loc loc, bool quiet = false);
   Module *findImport(Module *from, const std::vector<PathSeg> &path, size_t &used);
-  Decl *lookupIn(Module *m, Module *from, const std::string &name, Loc loc);
+  Decl *lookupIn(Module *m, Module *from, const std::string &name, Loc loc, bool quiet = false);
   // Adds why a name that a C header declares cannot be used.
   void explainMissing(DiagRecord &r, Module *from, const std::string &name);
   // Reports an error if values of type t cannot exist because its layout is unknown.

@@ -15,7 +15,9 @@ impl Db {
     fn open(string path) -> Result<Db, DbError> {
         var @raw sqlite3* h = null;
         unsafe {
-            let code = sqlite3_open((@raw u8*)path.data, &mut h);
+            let name = zero_ended(path)?;
+            defer drop(name);
+            let code = sqlite3_open((@raw u8*)name.as_bytes().data, &mut h);
             let db = Db { .handle = h };
             if (code != SQLITE_OK) { let e = db.error(code); drop(db); return Err(e); }
             return Ok(db);
@@ -78,7 +80,13 @@ impl Query {
         unsafe {
             let p = sqlite3_column_text(self->stmt, column);
             if (p == null) return Ok(String::new());
-            return format("%s", p).map_err(|e| DbError::Memory);
+            let size = sqlite3_column_bytes(self->stmt, column); // the text may contain zeros
+            return String::from_utf8((@borrowed array<u8>)array<u8> {
+                .data = p,
+                .length = (usize)size,
+            }).map_err(
+                |e| DbError::Memory,
+            );
         }
     }
     fn drop(Self self) { unsafe { sqlite3_finalize(self.stmt); } }

@@ -1,0 +1,44 @@
+//! out: 1
+//! out: 2
+//! out: 1 0
+//! out: 1
+//! out: 1
+//! out: 2
+//! out: 0
+// Cases that a review of version 0.5.0 found.
+struct Holder { @borrowed i32* p; }
+fn get(@borrowed Holder* h) -> @borrowed i32* { return h->p; }
+enum Color : u8 { Red, Blue }
+comptime Color SEL = Color::Blue;
+comptime @raw i32*? NIL = null;
+struct Grow<T> { @owned Grow<Grow<T>>*? next; }
+fn nul(@raw i32*? p) -> i32 { return match p { NIL => 1, _ => 0 }; }
+fn free_if<T>(T v) { comptime if (can_drop<T>()) { drop(v); } else { unsafe { forget(move v); } } }
+fn main() {
+    let i32 x = 1;
+    var old = Holder { .p = &x };
+    var lasting = Holder { .p = &x };
+    var c = &mut old;
+    let saved = &*c;
+    var @borrowed i32* result = &x;
+    {
+        var newer = Holder { .p = &x };
+        c = &mut newer;
+        result = get(saved);
+        c = &mut lasting;
+    }
+    printf("%d\n", *result);
+    let a = [1_u8, 2_u8, 3_u8];
+    printf("%zu\n", a[1_u8..].length);
+    printf(
+        "%d %d\n",
+        match Color::Blue { SEL => 1, _ => 0 },
+        match Color::Red { SEL => 1, _ => 0 },
+    );
+    printf("%d\n", nul(null));
+    printf("%d\n", match 2 { 0..(3) => 1, _ => 2 });
+    printf("%d\n", match 3 { 0..(1 + 1) => 1, _ => 2 });
+    printf("%d\n", can_drop<Grow<i32>>());
+    var @owned @owned @owned @owned @owned @owned @owned @owned @owned @owned @owned i32*?*?*?*?*?*?*?*?*?*?*? deep = null;
+    free_if(deep);
+}

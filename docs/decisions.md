@@ -41,7 +41,8 @@ to the language, so the RFC in question should be amended once it is confirmed.
 - `drop(v)` releases anything that owns something: an owned pointer with what it
   points to, a struct without a `drop` of its own field by field in order, an
   array element by element. It is an error (`E0415`) for a value that owns
-  nothing, except in generic code.
+  nothing, except for a struct, number or array in generic code.
+- A type whose `drop` is `unsafe` is never released automatically.
 - Each `*` of a nested pointer takes one group of qualifiers, outermost first:
   `@mut @borrowed @owned Node**` is a mutable borrow of an owned pointer.
 - `drop(xs)` releases every element of a fixed array. Single elements cannot be

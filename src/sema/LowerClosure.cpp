@@ -281,32 +281,34 @@ bool Lowerer::findDrop(Type *t, FnRef &m) {
 // Would release() work for a value of type t?
 bool Lowerer::canRelease(Type *t) {
   std::set<Type *> seen;
-  return canRelease(t, seen);
+  return canRelease(t, seen, 0);
 }
 
-bool Lowerer::canRelease(Type *t, std::set<Type *> &seen) {
+bool Lowerer::canRelease(Type *t, std::set<Type *> &seen, int depth) {
   t = tc.strip(t);
   if (!tc.needsFree(t) || !seen.insert(t).second)
     return true;
+  if (depth > 100) // a generic type that contains ever larger versions of itself
+    return false;
   if (t->k == TK::Closure)
     return t->closure() != ClosureKind::Once;
   if (t->isPtrLike()) {
     Type *to = tc.strip(t->elem);
-    return !(to->decl && to->decl->opaque) && (!tc.needsFree(to) || (t->k == TK::Ptr && canRelease(to, seen)));
+    return !(to->decl && to->decl->opaque) && (!tc.needsFree(to) || (t->k == TK::Ptr && canRelease(to, seen, depth + 1)));
   }
   if (t->k == TK::Array)
-    return canRelease(t->elem, seen);
+    return canRelease(t->elem, seen, depth + 1);
   if (FnRef m; findDrop(t, m))
-    return true;
+    return !m.decl->isUnsafe; // nobody vouches for an automatic call
   if (t->k != TK::Struct && t->k != TK::Union)
     return false;
   tc.complete(t);
   bool ok = true;
   for (auto &f : t->fields)
-    ok = ok && canRelease(f.type, seen);
+    ok = ok && canRelease(f.type, seen, depth + 1);
   for (auto &v : t->variants)
     for (auto *p : v.payload)
-      ok = ok && canRelease(p, seen);
+      ok = ok && canRelease(p, seen, depth + 1);
   return ok;
 }
 
@@ -316,8 +318,6 @@ bool Lowerer::release(const Place &p, Type *t, Loc l, int depth) {
   t = tc.strip(t);
   if (!tc.needsFree(t))
     return true;
-  if (depth > 8)
-    return false;
   Operand v;
   v.k = Operand::Consume;
   v.place = p;
@@ -343,6 +343,16 @@ bool Lowerer::release(const Place &p, Type *t, Loc l, int depth) {
     emit(std::move(i));
     return true;
   }
+  auto discard = [&] { // in a function of its own
+    if (!canRelease(t))
+      return false;
+    FnRef f = P.genericRef(P.prelude()->symbols.at("discard"), P.prelude());
+    f.env.types = {{"T", t}};
+    call(f, v);
+    return true;
+  };
+  if (depth > 8)
+    return discard();
   if (t->isPtrLike()) {
     bool fat = tc.isFat(t);
     if (tc.needsFree(t->elem) || (fat && t->nullable)) {
@@ -395,17 +405,13 @@ bool Lowerer::release(const Place &p, Type *t, Loc l, int depth) {
     return true;
   }
   if (FnRef m; findDrop(t, m)) {
+    if (m.decl->isUnsafe)
+      return false;
     call(m, v);
     return true;
   }
-  if (depth > 0) { // a function of its own, because the type may contain itself
-    if (!canRelease(t))
-      return false;
-    FnRef f = P.genericRef(P.prelude()->symbols.at("discard"), P.prelude());
-    f.env.types = {{"T", t}};
-    call(f, v);
-    return true;
-  }
+  if (depth > 0) // because the type may contain itself
+    return discard();
   if (t->k == TK::Union) {
     tc.complete(t);
     int disc = rawLocal(tc.i32, l), done = newBlock();
