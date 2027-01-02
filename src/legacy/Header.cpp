@@ -876,8 +876,13 @@ Header readHeader(const std::string &name, const std::vector<std::string> &dirs,
     t.string(m, v);
   for (auto &[m, v] : reals)
     t.real(m, v);
-  for (auto &m : probes)
-    t.renamed(m, all[m]);
+  for (auto &m : probes) {
+    std::string of = all[m]; // may be the name of another macro
+    std::set<std::string> seen = {m};
+    for (auto it = all.find(of); it != all.end() && seen.insert(of).second; it = all.find(of))
+      of = it->second;
+    t.renamed(m, of);
+  }
   for (auto &m : probes)
     t.skip(m, "this macro is not a constant number or string");
   for (auto &[m, v] : all)

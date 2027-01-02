@@ -42,7 +42,7 @@ import callbacks, calls
 
 # What may not be missing when GitHub runs the tests.
 ALL = os.environ.get("CI") and sys.platform == "linux"
-os.environ.setdefault("ASAN_OPTIONS", "abort_on_error=0")  # its default on macOS is 1
+os.environ["ASAN_OPTIONS"] = os.environ.get("ASAN_OPTIONS", "") + ":abort_on_error=0"  # the default on macOS is 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 

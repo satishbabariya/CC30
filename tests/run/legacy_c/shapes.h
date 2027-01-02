@@ -56,6 +56,9 @@ extern const char *const shapes_author;
 int shapes_match(int value, int type) __asm__("shapes_match_v2");
 #define shapes_writer shapes_author
 #define shapes_is shapes_match
+#define shapes_first shapes_second // means shapes_match, not the function that follows
+int shapes_second(int value, int type);
+#define shapes_second shapes_match
 static inline int shapes_half(int v) { return v / 2; }
 
 #endif

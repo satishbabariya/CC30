@@ -87,7 +87,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 On macOS, `brew install llvm@18 cmake ninja` and add
-`-DCMAKE_PREFIX_PATH="$(brew --prefix llvm@18)"` to the first `cmake`.
+`-DCMAKE_PREFIX_PATH="$(brew --prefix llvm@18)"` to the first `cmake`. The tests also
+need `brew install gnu-sed make`, with the `libexec/gnubin` directories of both first in `PATH`.
 `-DC30_STATIC=ON` makes a `c30c` that also runs on other machines, which is how
 [the downloads](.github/workflows/downloads.yml) are built.
 
