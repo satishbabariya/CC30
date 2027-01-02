@@ -33,12 +33,17 @@ public:
       any |= carries_[i] = tc.hasBorrow(B.locals[i].ty);
     if (!any)
       return;
+    repeats_ = B.captures >= 0 && tc.strip(B.locals[B.captures].ty)->isPtrLike() && remembers();
     liveness();
     defs_.resize(n_);
     for (size_t b = 0; b < B.blocks.size(); b++)
       for (size_t i = 0; i < B.blocks[b].stmts.size(); i++)
         if (Inst &x = B.blocks[b].stmts[i]; (x.k == Inst::Assign || x.k == Inst::Call) && x.dest.local >= 0 && x.dest.proj.empty())
           defs_[x.dest.local].push_back({b, i});
+    for (size_t b = 0; b < B.blocks.size(); b++) // whoever borrows a variable may assign to it
+      for (size_t i = 0; i < B.blocks[b].stmts.size(); i++)
+        if (Inst &x = B.blocks[b].stmts[i]; x.k == Inst::Assign && x.rv.k == Rvalue::Ref && x.rv.mut && x.rv.place.proj.empty())
+          defs_[x.rv.place.local].push_back({b, i});
     std::vector<std::map<int, Loans>> in(B.blocks.size());
     std::vector<bool> seen(B.blocks.size());
     for (unsigned i = 1; i <= B.params; i++)
@@ -57,6 +62,11 @@ public:
       work.pop_front();
       auto s = in[b];
       block(b, s);
+      if (again(b)) { // only what the closure captured stays
+        std::erase_if(s, [&](auto &v) { return v.first != B.captures; });
+        for (auto &v : s)
+          std::erase_if(v.second, [&](int l) { return loans_[l].place.local != B.captures; });
+      }
       for (int to : successors(b)) {
         bool ch = !seen[to];
         seen[to] = true;
@@ -76,9 +86,14 @@ public:
   }
 
 private:
+  // A closure can be called again, and finds what it stored in the variables
+  // that it captured. So its end leads back to its start.
+  bool again(int b) { return repeats_ && B.blocks[b].term.k == Term::Return; }
   std::vector<int> successors(int b) {
     Term &t = B.blocks[b].term;
     std::vector<int> r;
+    if (again(b))
+      r.push_back(0);
     if (t.k == Term::Goto || t.k == Term::Br)
       r.push_back(t.t);
     if (t.k == Term::Br || t.k == Term::Switch)
@@ -109,7 +124,7 @@ private:
   }
   using Bits = std::vector<bool>;
   void before(const Inst &i, Bits &live) {
-    if (((i.k == Inst::Assign || i.k == Inst::Call) && i.dest.proj.empty()) || i.k == Inst::Dead)
+    if (((i.k == Inst::Assign || i.k == Inst::Call) && i.dest.proj.empty()) || (i.k == Inst::Dead && !(repeats_ && i.dest.local == B.captures)))
       live[i.dest.local] = false;
     uses(i, [&](int v) {
       if (carries_[v])
@@ -131,7 +146,7 @@ private:
         Bits live(n_);
         for (int s : successors(b))
           for (size_t v = 0; v < n_; v++)
-            if (liveIn[s][v])
+            if (liveIn[s][v] && (!again(b) || (int)v == B.captures))
               live[v] = true;
         liveOut_[b] = live;
         termUses(B.blocks[b].term, live);
@@ -144,6 +159,60 @@ private:
         }
       }
     }
+  }
+
+  // Can the next call of this closure use a borrow that this one stored in a
+  // captured variable? Not if it gives all of those new values first.
+  bool remembers() {
+    auto &vars = F.captures->fields;
+    auto step = [&](const Place &p, Bits &live, bool dest) {
+      if (p.local != B.captures)
+        return;
+      if (p.proj.size() < 2) {
+        live.assign(live.size(), true);
+        return;
+      }
+      int v = p.proj[1].i; // after the step to the captures
+      live[v] = !dest || p.proj.size() != (B.capturedByRef[v] ? 3 : 2);
+    };
+    std::vector<Bits> in(B.blocks.size(), Bits(vars.size()));
+    for (bool ch = true; ch;) {
+      ch = false;
+      for (size_t b = B.blocks.size(); b--;) {
+        Bits live(vars.size());
+        for (int s : successors(b))
+          for (size_t v = 0; v < live.size(); v++)
+            if (in[s][v])
+              live[v] = true;
+        auto op = [&](const Operand &o) {
+          if (o.k != Operand::Const)
+            step(o.place, live, false);
+        };
+        op(B.blocks[b].term.cond);
+        auto &st = B.blocks[b].stmts;
+        for (size_t n = st.size(); n--;) {
+          Inst &i = st[n];
+          if (i.k == Inst::Assign || i.k == Inst::Call)
+            step(i.dest, live, true);
+          if (i.k == Inst::Assign && (i.rv.k == Rvalue::Ref || i.rv.k == Rvalue::RefRange || i.rv.k == Rvalue::Discr))
+            step(i.rv.place, live, false);
+          for (auto *o : {&i.rv.a, &i.rv.b, &i.callee.ptr})
+            op(*o);
+          for (auto &o : i.rv.ops)
+            op(o);
+          for (auto &o : i.args)
+            op(o);
+        }
+        if (live != in[b]) {
+          in[b] = std::move(live);
+          ch = true;
+        }
+      }
+    }
+    for (size_t v = 0; v < vars.size(); v++)
+      if (Type *t = tc.strip(vars[v].type); in[0][v] && tc.hasBorrow(B.capturedByRef[v] ? t->elem : t))
+        return true;
+    return false;
   }
 
   // --- loans ---
@@ -204,6 +273,12 @@ private:
     }
     if (l.empty())
       return;
+    // Where the memory being written may be. `*p` of a parameter that always
+    // points to the same thing is there, and not in what was stored in it.
+    Loans via = s[v];
+    if (d.proj[0].k == Proj::Deref && std::none_of(d.proj.begin() + 1, d.proj.end(), [](const Proj &p) { return p.k == Proj::Deref; }))
+      if (Loans own; v >= 1 && v <= (int)B.params && (direct(v, own), !own.empty()))
+        via = own;
     if (carries_[v])
       s[v].insert(l.begin(), l.end());
     if (route(d).foreign) {
@@ -216,7 +291,7 @@ private:
             !std::equal(to.proj.begin(), to.proj.end(), from.proj.begin()))
           rest.insert(y);
       }
-      storeBehind(s, s[v], rest, loc, {}, d);
+      storeBehind(s, via, rest, loc, {}, d);
     }
   }
   // Something carrying `l` was written into memory reached through `via`.
@@ -311,8 +386,17 @@ private:
     Place at = expand(y.place);
     if (!route(at).foreign)
       return false;
-    if (p == B.captures) // each captured variable counts on its own
-      return at.local == p && at.proj.size() > 2 && into.local == p && into.proj.size() > 1 && into.proj[1] == at.proj[1];
+    if (p == B.captures) { // each captured variable counts on its own
+      if (at.local != p || at.proj.size() <= 2 || into.local < 0)
+        return false;
+      if (into.local == p)
+        return into.proj.size() > 1 && into.proj[1] == at.proj[1];
+      Loans to = reach(s, s[into.local]); // a pointer with several targets
+      return std::any_of(to.begin(), to.end(), [&](int z) {
+        const Place &x = loans_[z].place;
+        return x.local == p && x.proj.size() > 1 && x.proj[1] == at.proj[1];
+      });
+    }
     if (y.capture || at.local == p)
       return at.local == p && !y.capture;
     Loans from = reach(s, s[at.local]);
@@ -322,10 +406,14 @@ private:
   void storeBehind(std::map<int, Loans> &s, const Loans &via, const Loans &l, Loc loc, const Loans &own = {}, Place into = {}) {
     if (into.local >= 0)
       into = expand(into);
-    auto stored = [&](Type *into) {
+    // No closure stores a borrow of a captured variable in that same variable,
+    // see partOf(), so what loan `at` leads to will not hold `at` itself.
+    auto stored = [&](Type *into, int at) {
       Loans r = l;
       for (int y : own)
-        if (loans_[y].param || tc.canPointInto(into, placeType(tc, B, loans_[y].place, loans_[y].place.proj.size())))
+        if (y == at && loans_[y].capture)
+          continue;
+        else if (loans_[y].param || tc.canPointInto(into, placeType(tc, B, loans_[y].place, loans_[y].place.proj.size())))
           r.insert(y);
       return r;
     };
@@ -333,20 +421,20 @@ private:
     // targets are then within reach as well.
     std::vector<int> work(via.begin(), via.end());
     Loans seen = via;
-    std::set<std::pair<int, Type *>> targets; // variable, type of the part that is lent
+    std::set<std::tuple<int, Type *, int>> targets; // variable, type of the part that is lent, loan
     for (size_t i = 0; i < work.size(); i++) {
       Loan &t = loans_[work[i]];
       if (t.param || !carries_[t.place.local])
         continue;
-      targets.insert({t.place.local, placeType(tc, B, t.place, t.place.proj.size())});
+      targets.insert({t.place.local, placeType(tc, B, t.place, t.place.proj.size()), work[i]});
       if (Type *at = placeType(tc, B, t.place); !tc.stores(at) && !tc.runs(at))
         continue; // nothing there leads further
       for (int y : s[t.place.local])
         if ((loans_[y].param || loans_[y].mut) && seen.insert(y).second)
           work.push_back(y);
     }
-    for (auto [v, part] : targets) {
-      Loans add = stored(part);
+    for (auto [v, part, at] : targets) {
+      Loans add = stored(part, at);
       s[v].insert(add.begin(), add.end());
     }
     bool told = false;
@@ -355,7 +443,7 @@ private:
       if (!t.param || !tc.stores(B.locals[t.place.local].ty))
         continue;
       bool captures = t.place.local == B.captures;
-      for (int y : stored(B.locals[t.place.local].ty))
+      for (int y : stored(B.locals[t.place.local].ty, x))
         if (captures && report_ && !unsafe_ && (ownCapture(loans_[y]) || (loans_[y].param && loans_[y].place.local != B.captures)))
           P.diag.error(loc, "E0406", loans_[y].param ? "what '" + rootName(loans_[y].place) + "' refers to may not outlive this call of the closure"
                                                      : "'" + placeName(tc, B, loans_[y].place) + "' belongs to the closure and cannot be borrowed for longer")
@@ -398,8 +486,17 @@ private:
       if (same && route(l.place, p.proj.size()).foreign)
         return false;
     }
-    // RFC-0020 §9.1: borrowing a field borrows the whole struct, so any two
-    // places in the same variable overlap.
+    return overlap(l.place, p);
+  }
+  // RFC-0020 §9.1: two places in the same variable are apart if their paths
+  // lead to different fields of one struct. Elements count as the same one.
+  bool overlap(const Place &a, const Place &b) {
+    for (size_t i = 0; i < a.proj.size() && i < b.proj.size(); i++) {
+      const Proj &x = a.proj[i], &y = b.proj[i];
+      if (x == y || (x.k == Proj::Index && y.k == Proj::Index))
+        continue;
+      return x.k != Proj::Field || y.k != Proj::Field;
+    }
     return true;
   }
 
@@ -460,6 +557,8 @@ private:
         Loc u;
         if (laterUse(v, bb, at, u))
           e->note(u, "borrow later used here");
+        if (repeats_ && v == B.captures && k.loc.begin >= l.begin)
+          e->note("the closure can be called again and still has this borrow then");
         return;
       }
     }
@@ -517,6 +616,8 @@ private:
       };
       switch (x.k) {
       case Inst::Dead:
+        if (repeats_ && x.dest.local == B.captures)
+          break;
         access(s, post, x.dest, Access::Dead, x.loc, b, i + 1);
         s.erase(x.dest.local);
         break;
@@ -693,10 +794,11 @@ private:
   size_t n_;
   std::vector<bool> carries_;
   std::vector<Bits> liveOut_;
-  std::vector<std::vector<std::pair<int, size_t>>> defs_; // assignments to each whole variable
+  std::vector<std::vector<std::pair<int, size_t>>> defs_; // where each whole variable may get a value
   std::vector<Loan> loans_;
   std::map<std::pair<int, size_t>, int> loanIds_;
   bool report_ = false, unsafe_ = false;
+  bool repeats_ = false; // a closure that can be called more than once
 };
 
 } // namespace

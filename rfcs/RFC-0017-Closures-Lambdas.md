@@ -266,6 +266,16 @@ printf("%d\n", count);  // prints 2
 
 While `mut_c` is in use, no other borrows of `count` are permitted (aliasing rule, RFC-0020). A `let` binding can hold such a closure: calling it does not replace it.
 
+What a closure stores in a captured variable is still there the next time it runs. So its body is checked as if it ran in a loop:
+
+```c
+let f = mut || {
+    items.push(1).unwrap();      // ERROR: the previous call left a borrow of `items` in `last`
+    if (last != null) show(last);
+    last = items.get(0);
+};
+```
+
 `mut ||` borrows each captured `var` mutably. A captured `let` is borrowed immutably, unless it is a pointer or closure that gives write access by itself.
 
 ---

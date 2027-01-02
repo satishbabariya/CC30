@@ -1,0 +1,51 @@
+// What a closure stores in a captured variable is still there when it runs again.
+fn use(@borrowed i32*? p) { if (p != null) printf("%d\n", *p); }
+fn grown() {
+    var Vec<i32> v = Vec::new();
+    defer v.drop();
+    var @borrowed i32*? p = null;
+    let f = mut || { v.push(1).unwrap(); use(p); p = v.get(0); }; //~ E2001
+    f();
+    f();
+}
+fn written() {
+    var i32 a = 1;
+    var i32 b = 2;
+    var @mut @borrowed i32* p = &mut b;
+    let f = mut || { a = 5; *p = 1; p = &mut a; }; //~ E2002 E2001
+    f();
+}
+fn on_one_path(bool c) {
+    var i32 a = 1;
+    var @borrowed i32*? p = null;
+    let f = mut || { if (c) { a = 2; p = null; } use(p); p = &a; }; //~ E2002
+    f();
+}
+struct H { @borrowed i32*? r; }
+fn behind(@mut @borrowed H* h) {
+    var i32 a = 1;
+    var g = H { .r = null };
+    let k = &mut g;
+    let f = mut || { a = 2; use(k->r); k->r = &a; }; //~ E2002
+    f();
+}
+fn nested() {
+    var Vec<i32> v = Vec::new();
+    defer v.drop();
+    var @borrowed i32*? p = null;
+    let f = mut || { let g = mut || { use(p); v.push(1).unwrap(); }; g(); p = v.get(0); }; //~ E2001 E2001
+    f();
+}
+fn fine() {
+    var i32 a = 1;
+    var i32 b = 2;
+    var i32 c = 3;
+    var i32 d = 4;
+    var @borrowed i32*? p = null;
+    var @mut @borrowed i32* q = &mut d;
+    var @borrowed i32*? r = null;
+    let f = mut || { use(p); p = &a; };
+    let g = mut || { q = &mut b; *q = 1; };
+    let h = mut || { r = null; c = 2; r = &c; }; // gives up the old borrow first
+    f(); f(); g(); g(); h(); h();
+}
