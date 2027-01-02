@@ -266,7 +266,7 @@ printf("%d\n", count);  // prints 2
 
 While `mut_c` is in use, no other borrows of `count` are permitted (aliasing rule, RFC-0020). A `let` binding can hold such a closure: calling it does not replace it.
 
-What a closure stores in a captured variable is still there the next time it runs. So its body is checked as if it ran in a loop:
+What a closure stores in a captured variable is still there when it returns and the next time it runs. So it counts as used until the closure replaces it, and the body is checked as if it ran in a loop:
 
 ```c
 let f = mut || {

@@ -12,14 +12,24 @@ fn written() {
     var i32 a = 1;
     var i32 b = 2;
     var @mut @borrowed i32* p = &mut b;
-    let f = mut || { a = 5; *p = 1; p = &mut a; }; //~ E2002 E2001
+    let f = mut || { a = 5; *p = 1; p = &mut a; }; //~ E2002
     f();
 }
 fn on_one_path(bool c) {
     var i32 a = 1;
     var @borrowed i32*? p = null;
-    let f = mut || { if (c) { a = 2; p = null; } use(p); p = &a; }; //~ E2002
+    let f = mut || { if (c) { a = 2; } use(p); p = &a; }; //~ E2002
     f();
+}
+fn read_by_the_caller(bool b) {
+    var Vec<i32> v = Vec::new();
+    defer v.drop();
+    var @borrowed i32*? p = null;
+    var c = b;
+    let f = mut || { if (c) { v.push(1).unwrap(); } else { p = v.get(0); } c = !c; }; //~ E2001
+    f();
+    f();
+    use(p);
 }
 struct H { @borrowed i32*? r; }
 fn behind(@mut @borrowed H* h) {
@@ -33,7 +43,7 @@ fn nested() {
     var Vec<i32> v = Vec::new();
     defer v.drop();
     var @borrowed i32*? p = null;
-    let f = mut || { let g = mut || { use(p); v.push(1).unwrap(); }; g(); p = v.get(0); }; //~ E2001 E2001
+    let f = mut || { let g = mut || { use(p); v.push(1).unwrap(); }; g(); p = v.get(0); }; //~ E2001
     f();
 }
 fn fine() {
@@ -48,4 +58,8 @@ fn fine() {
     let g = mut || { q = &mut b; *q = 1; };
     let h = mut || { r = null; c = 2; r = &c; }; // gives up the old borrow first
     f(); f(); g(); g(); h(); h();
+    var i32 e = 5;
+    var @borrowed i32*? s = null;
+    let k = mut || { use(p); s = null; e = 2; s = &e; }; // whatever else it keeps
+    k(); k();
 }

@@ -149,6 +149,16 @@ fn advance(@mut @borrowed Cursor* c) { c->at = &mut *c->at->next; }   // fine: r
 Store an index instead. Text that the parser itself only borrows can be stored,
 as it belongs to somebody else.
 
+What is stored behind a parameter is still there after the function returns. So
+it counts as used until then, unless it is replaced first:
+
+```c
+fn first(@mut @borrowed View* view, @mut @borrowed Vec<i32>* v) {
+    view->item = v->get(0);
+    v->clear();             // ERROR: `view->item` still refers to it
+}
+```
+
 ### 5.6 Moving a Borrowed Pointer Along
 
 Once a borrowed pointer is given a new target, borrows made through its old

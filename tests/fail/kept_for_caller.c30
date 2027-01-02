@@ -1,0 +1,28 @@
+// What a function stores behind a parameter is still used after it returns.
+struct H { @borrowed i32*? r; i32 k; }
+struct G { @mut @borrowed H*? h; @borrowed i32*? r; }
+struct N { i32 v; @owned N*? next; }
+struct Chain { @borrowed i32*? r; @mut @borrowed Chain*? m; }
+fn set(@mut @borrowed Chain* h, @borrowed i32*? p) { h->r = p; }
+fn grow(@mut @borrowed Vec<i32>* v) { v->push(1).unwrap(); }
+fn put(@mut @borrowed H* h, @borrowed i32*? p) { h->r = p; }
+fn grown(@mut @borrowed H* h, @mut @borrowed Vec<i32>* v) { h->r = v->get(0); grow(v); } //~ E2001
+fn pointer(@mut @borrowed @borrowed i32*?* p, @mut @borrowed Vec<i32>* v) { *p = v->get(0); v->clear(); } //~ E2001
+fn freed(@mut @borrowed H* h, @owned N* n) { h->r = &n->v; drop(n); } //~ E0406
+fn by_call(@mut @borrowed H* h, @mut @borrowed Vec<i32>* v) { put(h, v->get(0)); grow(v); } //~ E2001
+fn through_local(@mut @borrowed H* h, @mut @borrowed Vec<i32>* v) { let g = h; g->r = v->get(0); grow(v); } //~ E2001
+fn deeper(@mut @borrowed G* g, @mut @borrowed Vec<i32>* v) { if (g->h != null) g->h->r = v->get(0); g->h = null; grow(v); } //~ E2001
+fn by_value(G g, @mut @borrowed Vec<i32>* v) { if (g.h != null) g.h->r = v->get(0); grow(v); } //~ E2001
+fn one_path(@mut @borrowed H* h, @mut @borrowed Vec<i32>* v, bool b) { h->r = v->get(0); if (b) h->r = null; grow(v); } //~ E2001
+fn repointed(@mut @borrowed H* h, @mut @borrowed H* g, @mut @borrowed Vec<i32>* v) { var x = h; x->r = v->get(0); x = g; x->r = null; grow(v); } //~ E2001
+fn in_closure(@mut @borrowed H* h, @mut @borrowed Vec<i32>* v) { let c = mut || { h->r = v->get(0); }; c(); grow(v); } //~ E2001
+fn by_closures(@mut @borrowed H* h, @mut @borrowed Vec<i32>* v) { let c = mut || { h->r = v->get(0); }; c(); let d = mut || { grow(v); }; d(); } //~ E2001
+fn walked(@mut @borrowed Chain* h, @mut @borrowed Vec<i32>* v) { if (h->m != null) { h = h->m; } set(h, v->get(0)); grow(v); } //~ E2001
+fn to_pointer(@mut @borrowed H* h, @mut @borrowed @mut @borrowed Vec<i32>** v) { h->r = (*v)->get(0); }
+fn by_pointer(@mut @borrowed H* h, @mut @borrowed Vec<i32>* v) { var w = v; to_pointer(h, &mut w); grow(v); } //~ E0406
+fn by_parameter(@mut @borrowed H* h, @mut @borrowed Vec<i32>* v) { to_pointer(h, &mut v); grow(v); } //~ E0406
+fn fine1(@mut @borrowed H* h, @mut @borrowed Vec<i32>* v) { grow(v); h->r = v->get(0); h->k = 2; }
+fn fine2(@mut @borrowed H* h, @mut @borrowed Vec<i32>* v) { h->r = v->get(0); h->r = null; grow(v); }
+fn fine3(@mut @borrowed H* h, @mut @borrowed Vec<i32>* v) { for (var i32 i = 0; i < 3; i++) { h->r = null; grow(v); h->r = v->get(0); } }
+fn fine4(@mut @borrowed H* h, @mut @borrowed Vec<i32>* v) { var H x = H { .r = v->get(0), .k = 1 }; h->k = x.k; grow(v); }
+fn fine5(@mut @borrowed H* h, @mut @borrowed Vec<i32>* v) { h->k = 1; let c = mut || { h->k += 1; }; let d = mut || { grow(v); }; c(); d(); c(); d(); h->k = 3; grow(v); }

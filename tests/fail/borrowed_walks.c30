@@ -30,3 +30,5 @@ fn back_and_forth() {
     *c = 1;
 }
 fn main() {}
+struct Ring { @mut @borrowed Ring*? to; }
+fn to_itself(@mut @borrowed Ring* r) { r->to = null; for (var i32 i = 0; i < 3; i++) { r->to = r; } } //~ E0406 E2001 E2002
