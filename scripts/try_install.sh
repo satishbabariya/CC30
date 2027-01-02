@@ -23,7 +23,8 @@ c30c hello.c30 -o hello --release
 out=$(c30c run header.c30)
 test "$out" = "12"
 if c30c check leak.c30 2>leak.txt; then exit 1; fi
-awk '/^error\[E0422\]/ { on = 1 } on && /^```/ { exit } on { print }' "$here/docs/getting-started.md" | diff - leak.txt
+out=$(awk '/^error\[E0422\]/ { on = 1 } on && /^```/ { exit } on { print }' "$here/docs/getting-started.md")
+test "$out" = "$(cat leak.txt)"
 sed 's/let p = alloc.*/& defer free(p);/' leak.c30 >fixed.c30
 out=$(c30c run fixed.c30)
 test "$out" = "42"
