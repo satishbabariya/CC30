@@ -357,6 +357,11 @@ private:
     add(into.owing, f.owing);
     add(into.nonnull, f.nonnull);
     add(into.blank, f.blank);
+    // `h->next = h` in a loop would otherwise give longer paths for ever. What is
+    // certain about a value may always be forgotten.
+    auto deep = [](const Path &p) { return p.size() > 24; };
+    std::erase_if(into.nonnull, deep);
+    std::erase_if(into.blank, deep);
   }
 
   void write(State &s, const Place &p, const Facts &f, Loc l) {

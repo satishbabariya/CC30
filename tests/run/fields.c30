@@ -1,0 +1,109 @@
+//! out: 111 22
+//! out: 22 111
+//! out: 1 7 5 7
+//! out: 3 0 6
+//! out: 4 1
+//! out: 7
+//! out: 10
+//! out: 30
+//! out: 2
+//! out: 9
+//! out: 1 2 3
+//! out: 1 2
+// Borrows of different fields of one struct (RFC-0020 §9.1).
+struct Pair { i32 a; i32 b; }
+struct Line { Pair from; Pair to; }
+struct Node { i32 value; @owned Node*? next; }
+struct Parser { Vec<i32> items; i32 count; i32 total; }
+struct Slot { @mut @borrowed Pair*? at; i32 uses; }
+union Shape { Box(Pair, i32), Dot(i32) }
+
+fn swap(@mut @borrowed i32* x, @mut @borrowed i32* y) { let t = *x; *x = *y; *y = t; }
+
+impl Parser {
+    fn add(@mut @borrowed Self* self) {
+        self->items.push(self->count).unwrap(); // `items` is borrowed while `count` is read
+        self->count += 1;
+    }
+    fn sum(@mut @borrowed Self* self) {
+        for (let n in &self->items) self->total += n;
+    }
+}
+
+fn set(@mut @borrowed Slot* s, @mut @borrowed Pair* p) { s->at = p; s->uses += 1; }
+
+// `first` stays usable while `c` moves on to later nodes.
+fn mark(@mut @borrowed Node* list) {
+    var c = list;
+    let first = &mut c->value;
+    while (c->next != null) { c = c->next; }
+    *first = 10;
+    c->value = 30;
+}
+
+fn main() {
+    var p = Pair { .a = 1, .b = 2 };
+    let a = &mut p.a;
+    let b = &mut p.b;
+    *a += 10;
+    *b += 20;
+    *a += 100;
+    printf("%d %d\n", p.a, p.b);
+    swap(&mut p.a, &mut p.b);
+    printf("%d %d\n", p.a, p.b);
+
+    var l = Line { .from = Pair { .a = 1, .b = 2 }, .to = Pair { .a = 3, .b = 4 } };
+    let whole = &mut l.from;
+    let part = &mut l.to.b;
+    l.to.a = 5;
+    *part = whole->a + 6;
+    whole->b = *part;
+    printf("%d %d %d %d\n", l.from.a, l.from.b, l.to.a, l.to.b);
+
+    var q = Parser { .items = Vec::new(), .count = 1, .total = 0 };
+    defer q.items.drop();
+    q.add();
+    q.add();
+    q.add();
+    q.sum();
+    let last = q.items.get(2);
+    q.count = 0;
+    if (last != null) printf("%d %d %d\n", *last, q.count, q.total);
+
+    var pairs = [Pair { .a = 1, .b = 2 }, Pair { .a = 3, .b = 4 }];
+    swap(&mut pairs[0].a, &mut pairs[1].b);
+    printf("%d %d\n", pairs[0].a, pairs[1].b);
+
+    let n = alloc<Node>(1).unwrap();
+    defer drop(n);
+    let v = &mut n->value;
+    drop(replace(&mut n->next, alloc<Node>(1).unwrap()));
+    *v = 7;
+    printf("%d\n", n->value);
+    mark(n);
+    printf("%d\n", n->value);
+    if (n->next != null) printf("%d\n", n->next->value);
+
+    var s = Slot { .at = null, .uses = 0 };
+    set(&mut s, &mut p);
+    let uses = &mut s.uses;
+    if (s.at != null) s.at->a = 9;
+    *uses += 1;
+    printf("%d\n", s.uses);
+    printf("%d\n", p.a);
+
+    var shape = Shape::Box(Pair { .a = 1, .b = 2 }, 3);
+    match shape {
+        Shape::Box(ref x, ref y) => printf("%d %d %d\n", x->a, x->b, *y),
+        Shape::Dot(ref x) => printf("%d\n", *x),
+    }
+
+    // Threads may each change a field of their own.
+    {
+        let x = &mut p.a;
+        let y = &mut p.b;
+        spawn_scoped(mut || { *x = 1; });
+        spawn_scoped(mut || { *y = 2; });
+    }
+    printf("%d %d\n", p.a, p.b);
+}

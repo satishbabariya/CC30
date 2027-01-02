@@ -149,6 +149,16 @@ fn advance(@mut @borrowed Cursor* c) { c->at = &mut *c->at->next; }   // fine: r
 Store an index instead. Text that the parser itself only borrows can be stored,
 as it belongs to somebody else.
 
+What is stored behind a parameter is still there after the function returns. So
+it counts as used until then, unless it is replaced first:
+
+```c
+fn first(@mut @borrowed View* view, @mut @borrowed Vec<i32>* v) {
+    view->item = v->get(0);
+    v->clear();             // ERROR: `view->item` still refers to it
+}
+```
+
 ### 5.6 Moving a Borrowed Pointer Along
 
 Once a borrowed pointer is given a new target, borrows made through its old
@@ -270,34 +280,51 @@ let p = &mut x;     // OK: x is 'var', mutable borrow allowed
 
 ## 9. Aliasing in Structs
 
-### 9.1 Conservative Rule
+### 9.1 Fields Are Borrowed Separately
 
-Borrowing any field of a struct borrows the **entire struct**:
+Borrowing a field borrows that field only. Borrows of different fields of one
+struct never conflict:
 
 ```c
 struct Pair { i32 a; i32 b; }
 
 var Pair p = { .a = 1, .b = 2 };
 let ref_a = &mut p.a;
-// let ref_b = &p.b;  // ERROR: 'p' is already mutably borrowed via 'p.a'
+let ref_b = &mut p.b;      // OK: a different field
+*ref_a = 10;
+*ref_b = 20;
+```
+
+Two places in the same variable overlap unless the paths to them lead to
+different fields of the same struct at some step. So these still conflict:
+
+```c
+let ref_a = &mut p.a;
+let whole = &p;            // ERROR: `p` contains `p.a`
+let again = &mut p.a;      // ERROR: the same field
 *ref_a = 10;
 ```
 
-### 9.2 Rationale
+The rule holds at any depth (`l.from.a` and `l.from.b`), behind pointers
+(`self->items` and `self->count`) and for the values in one variant of a tagged
+union. Array elements are not told apart by their index: `a[i]` and `a[j]`
+overlap, but `a[i].x` and `a[j].y` do not.
 
-The conservative rule prevents complex interactions where field borrows overlap or the struct is moved while fields are borrowed. It keeps the borrow checker simple and predictable.
+### 9.2 What Still Counts as the Whole Struct
 
-### 9.3 Disjoint Field Borrows (Future)
+- A function or method that is given a borrow of a struct borrows all of it,
+  whichever fields it uses. Callers only rely on its signature.
+- A closure that uses a field captures the whole variable (RFC-0017).
+- A borrow stored in a field is in use for as long as the struct is. A struct
+  that holds a borrow of one of its own fields can therefore not be moved or
+  released, and that field cannot be changed.
 
-A future RFC may relax this rule to allow **disjoint field borrows**:
+### 9.3 Rationale
 
-```c
-// FUTURE (not in this RFC):
-let ref_a = &mut p.a;
-let ref_b = &mut p.b;  // Would be OK: a and b are disjoint fields
-```
-
-This requires the compiler to prove non-overlapping access — complex but feasible.
+An earlier version of this RFC let a borrow of a field borrow the entire struct,
+to keep the checker simple. That refused ordinary code such as
+`self->items.push(self->count)`. The fields of a struct do not share memory, so
+nothing is lost by telling them apart.
 
 ---
 
@@ -517,7 +544,7 @@ Rejected. Pure immutability is impractical for systems code. Mutation through bo
 
 ## 17. Open Questions
 
-1. **Disjoint field borrows** — Should a future RFC allow `&mut s.a` and `&mut s.b` simultaneously when `a` and `b` are disjoint fields?
+1. **Disjoint field borrows** — Decided: allowed, see §9.1.
 2. **Interior mutability** — Should C 2030 provide `Cell<T>` / `RefCell<T>` equivalents for controlled mutation through immutable references?
 3. **Two-phase borrows** — Should `items.push(items.len())` be allowed? (Rust supports this via two-phase borrows)
 4. **Borrow splitting** — Can a mutable borrow of an array be split into non-overlapping sub-borrows?

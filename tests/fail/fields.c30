@@ -1,0 +1,41 @@
+// Borrows of different fields do not conflict. Everything else still does.
+struct Pair { i32 a; i32 b; }
+struct Line { Pair from; Pair to; }
+struct Node { i32 v; @owned Node*? next; }
+struct Own { @owned i32* p; i32 k; }
+struct View { Vec<i32> v; @borrowed i32*? r; i32 k; }
+struct Two { @mut @borrowed Pair*? x; @mut @borrowed Pair*? y; }
+union U { A(i32, i32), B(i32) }
+fn use_i32(i32 x) {}
+fn fine(@mut @borrowed Pair* p) { let a = &mut p->a; let b = &mut p->b; *a = 1; *b = 2; *a = 3; }
+fn same() { var p = Pair { .a = 1, .b = 2 }; let a = &mut p.a; let b = &mut p.a; *a = 1; *b = 2; } //~ E2001
+fn whole() { var p = Pair { .a = 1, .b = 2 }; let a = &mut p.a; let b = &p; *a = 1; use_i32(b->b); } //~ E2001
+fn copied() { var p = Pair { .a = 1, .b = 2 }; let a = &mut p.a; let b = p; *a = 1; use_i32(b.b); } //~ E2005
+fn replaced() { var p = Pair { .a = 1, .b = 2 }; let a = &p.a; p = Pair { .a = 3, .b = 4 }; use_i32(*a); } //~ E2002
+fn inner() { var p = Pair { .a = 1, .b = 2 }; var l = Line { .from = p, .to = p }; let a = &mut l.from; l.to.a = 1; l.from.b = 2; a->a = 1; } //~ E2002
+fn outer() { var p = Pair { .a = 1, .b = 2 }; var l = Line { .from = p, .to = p }; let a = &mut l.from.a; let b = &mut l.from; *a = 1; b->b = 1; } //~ E2001
+fn elements(usize i, usize j) { var Pair[2] p = [Pair { .a = 1, .b = 2 }, Pair { .a = 3, .b = 4 }]; let a = &mut p[i].a; p[j].b = 1; p[j].a = 2; *a = 1; } //~ E2002
+fn through(@mut @borrowed Pair* p) { let q = &mut *p; let a = &mut q->a; p->b = 1; q->b = 2; *a = 1; } //~ E2002
+fn released(Own o) { let r = &o.k; let q = &*o.p; free(o.p); use_i32(*r); use_i32(*q); } //~ E2006
+fn freed(@owned Node* n) { let r = &n->v; drop(n); use_i32(*r); } //~ E2006
+fn child(@mut @borrowed Node* n) { if (n->next != null) { let r = &n->next->v; drop(replace(&mut n->next, null)); use_i32(*r); } } //~ E2001
+fn variant() { var u = U::A(1, 2); match u { U::A(ref x, ref y) => { u = U::B(3); use_i32(*x + *y); }, U::B(ref x) => {} } } //~ E2002
+fn outlives() -> @borrowed i32* { var p = Pair { .a = 1, .b = 2 }; let a = &p.a; p.b = 3; return a; } //~ E0406
+fn moved() { var v = View { .v = Vec::new(), .r = null, .k = 1 }; v.r = v.v.get(0); v.k = 2; let w = v; w.v.drop(); } //~ E2006
+fn refers_to_itself() { var v = View { .v = Vec::new(), .r = null, .k = 1 }; v.r = v.v.get(0); v.v.push(1).unwrap(); if (v.r != null) use_i32(*v.r); v.r = null; v.v.drop(); } //~ E2001 E2006
+fn behind_parameter(@mut @borrowed View* v) { v->k = 1; v->r = v->v.get(0); } //~ E0406
+fn two_ways() { var p = Pair { .a = 1, .b = 2 }; var t = Two { .x = &mut p, .y = null }; t.y = &mut p; if (t.x != null) t.x->a = 1; } //~ E2001
+fn lend_again(@mut @borrowed Two* t, @mut @borrowed Pair* p) { t->x = p; t->y = p; } //~ E2001
+fn captured() { var p = Pair { .a = 1, .b = 2 }; let a = &mut p.a; let c = mut || { p.b = 1; }; *a = 1; c(); } //~ E2001
+fn reached(@mut @borrowed Node* n) { var c = n; let a = &mut c->next; if (c->next != null) c = c->next; drop(replace(a, null)); c->v = 1; } //~ E2001 E2005
+fn threads() {
+    var p = Pair { .a = 1, .b = 2 };
+    {
+        let a = &mut p.a;
+        spawn_scoped(mut || { *a = 1; });
+        p.b = 2;
+        p.a = 3; //~ E2002
+    }
+}
+fn set(@mut @borrowed Two* t, @mut @borrowed Pair* p) { t->x = p; } // fine: `t` holds `p` from here on
+fn setter() { var p = Pair { .a = 1, .b = 2 }; var t = Two { .x = null, .y = null }; set(&mut t, &mut p); p.a = 1; if (t.x != null) t.x->a = 1; } //~ E2002

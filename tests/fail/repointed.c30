@@ -1,0 +1,27 @@
+// A borrowed pointer that is changed through a borrow of itself may point anywhere.
+struct View { @borrowed i32*? p; i32 k; Vec<i32> v; }
+fn parameter(@mut @borrowed View* q) {
+    var z = View { .p = null, .k = 1, .v = Vec::new() };
+    let r = &mut q;
+    *r = &mut z; //~ E0406
+    {
+        var i32 x = 5;
+        q->p = &x; //~ E0406 E0406
+    }
+    if (z.p != null) printf("%d\n", *z.p);
+    z.v.drop();
+}
+fn variable() {
+    var z = View { .p = null, .k = 1, .v = Vec::new() };
+    var y = View { .p = null, .k = 1, .v = Vec::new() };
+    var q = &mut y;
+    let r = &mut q;
+    *r = &mut z;
+    {
+        var i32 x = 5;
+        q->p = &x; //~ E0406
+    }
+    if (z.p != null) printf("%d\n", *z.p); //~ E2005
+    z.v.drop(); //~ E2006
+    y.v.drop();
+}

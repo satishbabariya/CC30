@@ -53,6 +53,9 @@ to the language, so the RFC in question should be amended once it is confirmed.
   of memory, because their signatures cannot give it back. An element that the
   compiler cannot release, such as a `@move closure`, leaks in that case.
 - Fields of `@packed` structs that need alignment cannot be borrowed.
+- Different fields of a struct can be borrowed at the same time. RFC-0020 §9.1
+  used to forbid that and has been amended. Array elements are not told apart by
+  index, and a function that is given the struct still borrows all of it.
 
 **Statements**
 - `defer free(p)` is cancelled if `p` was moved before the scope ends.
@@ -99,6 +102,12 @@ to the language, so the RFC in question should be amended once it is confirmed.
   `@owned closure` (release with `drop`) and `@move closure` (runs once, holds
   no borrows, as `spawn` needs). RFC-0017 has been amended with the rules.
 - A closure without captures is a function pointer.
+- The body of a closure that can run again is checked as if it ran in a loop
+  (RFC-0017 §7.2), because borrows that it stored in captured variables are still
+  there.
+- What a function stores behind a parameter, or a closure in a captured variable,
+  counts as used until it is replaced (RFC-0020 §5.5). If a call in between may
+  have stored a borrow there, going by its types, it is taken to have done so.
 - `guard` is an ordinary name except at the start of a statement, because
   RFC-0008 names its lock guards that way.
 - The `Callable` protocol of RFC-0017 §10 was dropped: closure types already

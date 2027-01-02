@@ -5,7 +5,8 @@ fn fine1(@mut @borrowed N* n) -> @mut @borrowed N* { var c = n; while (c->next !
 fn fine2(@mut @borrowed Cur* c) { while (c->at->next != null) { c->at = &mut *c->at->next; c->at->v++; } }
 fn fine3(@mut @borrowed N* n, @mut @borrowed N* m) { var c = n; let a = &mut c->v; c = m; *a = 1; c->v = 2; }
 fn start_again(@mut @borrowed N* n) { var c = n; while (c->next != null) { c = c->next; } n->v = 1; c->v = 2; } //~ E2002
-fn kept(@mut @borrowed N* n) { var c = n; let a = &mut c->v; while (c->next != null) { c = c->next; } *a = 2; } //~ E2001 E2005
+fn kept(@mut @borrowed N* n) { var c = n; let a = &mut *c; while (c->next != null) { c = c->next; } a->v = 2; } //~ E2001 E2005
+fn fine4(@mut @borrowed N* n) { var c = n; let a = &mut c->v; while (c->next != null) { c = c->next; } *a = 2; c->v = 3; }
 fn other(@mut @borrowed N* n, @mut @borrowed N* m) { var c = n; let a = &c->v; c = m; n->v = 2; printf("%d\n", *a); } //~ E2002
 fn local() {
     var i32 a = 1;
@@ -29,3 +30,5 @@ fn back_and_forth() {
     *c = 1;
 }
 fn main() {}
+struct Ring { @mut @borrowed Ring*? to; }
+fn to_itself(@mut @borrowed Ring* r) { r->to = null; for (var i32 i = 0; i < 3; i++) { r->to = r; } } //~ E0406 E2001 E2002
