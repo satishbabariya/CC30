@@ -160,7 +160,10 @@ private:
         if (!f.isDeclaration())
           f.addFnAttr(O.sanitize == CodeGenOptions::Address ? llvm::Attribute::SanitizeAddress : llvm::Attribute::SanitizeThread);
     if (O.sanitize == CodeGenOptions::Address) {
-      mpm.addPass(llvm::AddressSanitizerPass({}));
+      llvm::AddressSanitizerOptions options;
+      // Apple's runtime has the same interface, but its version check has another name.
+      options.InsertVersionCheck = !llvm::Triple(M.getTargetTriple()).isOSDarwin();
+      mpm.addPass(llvm::AddressSanitizerPass(options));
     } else if (O.sanitize == CodeGenOptions::Thread) {
       mpm.addPass(llvm::ModuleThreadSanitizerPass());
       mpm.addPass(llvm::createModuleToFunctionPassAdaptor(llvm::ThreadSanitizerPass()));

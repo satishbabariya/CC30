@@ -55,8 +55,8 @@ b'
 $ c30c check --emit-makefile
 error: --emit-makefile is for 'c30c build'
 ('c30c --help' lists the options)
-$ mv src/main.c30 . && c30c build --emit-makefile > Makefile && make -s && ar t target/debug/libsums.a
+$ mv src/main.c30 . && c30c build --emit-makefile > Makefile && make -s && ar t target/debug/libsums.a | grep -v SYMDEF
 add.c30o
 c_code_mul.c.o
-$ c30c build --emit-makefile --shared > Makefile && make -s && nm -D target/debug/libsums.so | grep -c ' T '
+$ c30c build --emit-makefile --shared > Makefile && make -s && (nm -D target/debug/libsums.so || nm -g target/debug/libsums.dylib) 2>/dev/null | grep -c ' T '
 2

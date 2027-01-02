@@ -6,6 +6,7 @@ tests/run   programs that must compile and behave as described. A directory is
               //! out: <line>     expected stdout, one directive per line; $TEST is
                                   the path of the program
               //! arm: <line>     what comes instead of the line before on 32-bit ARM
+              //! mac: <line>     the same on macOS
               //! exit: <code>    expected exit status (default 0; `trap` = abort)
               //! err: <text>     must appear on stderr
               //! flags: <args>   extra compiler arguments; $DIR is the directory of
@@ -39,6 +40,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import callbacks, calls
 
+# What may not be missing when GitHub runs the tests.
+ALL = os.environ.get("CI") and sys.platform == "linux"
+os.environ["ASAN_OPTIONS"] = os.environ.get("ASAN_OPTIONS", "") + ":abort_on_error=0"  # the default on macOS is 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -50,6 +54,9 @@ def directives(path, arch=""):
             d[k].append(v)
         elif k == "arm":
             if arch == "arm":
+                d["out"][-1] = v
+        elif k == "mac":
+            if sys.platform == "darwin":
                 d["out"][-1] = v
         elif k == "flags":
             d[k] += v.replace("$DIR", os.path.dirname(path)).split()
@@ -98,7 +105,7 @@ def tools(arch):
 
 
 def can_run(arch):
-    return os.environ.get("CI") or (shutil.which(f"qemu-{arch}") and shutil.which(f"{tools(arch)}-gcc"))
+    return ALL or (shutil.which(f"qemu-{arch}") and shutil.which(f"{tools(arch)}-gcc"))
 
 
 def target(arch):
@@ -126,7 +133,7 @@ def calls_test(c30c, seed, arch, programs=calls):
 
 
 def debug_test(c30c, path):
-    if not shutil.which("gdb") and not os.environ.get("CI"):
+    if not shutil.which("gdb") and not ALL:
         return None
     steps = []
     for k, v in re.findall(r"^//! (gdb|out): (.*)$", open(path).read(), re.M):
@@ -191,6 +198,8 @@ def project_test(c30c, path):
         for cmd in re.findall(r"^\$ (.*)$", steps, re.M):
             p = run(["sh", "-c", f"cd {here}; PATH={tmp}:$PATH; export PATH; ({cmd}) 2>&1"])
             got += f"$ {cmd}\n" + re.sub(r"\(\d+(\.\d+)?m?s\)", "(time)", p.stdout)
+            # Some shells report how a program ended, such as the one of macOS.
+            got = re.sub(r"^sh: line \d+: +\d+ Abort trap.*\n", "", got, flags=re.M)
             if got and not got.endswith("\n"):
                 got += "\n"
     if got != steps:

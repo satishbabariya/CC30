@@ -1,4 +1,4 @@
-$ c30c build && ar t target/debug/libtools.a && nm -g target/debug/libtools.a | grep ' T ' | cut -d' ' -f3
+$ c30c build && ar t target/debug/libtools.a | grep -v SYMDEF && nm -g target/debug/libtools.a | grep ' T ' | cut -d' ' -f3 | sed 's/^_//'
 warning[W0103]: this expression has no effect
   --> src/deep/add.c30:2:52
     |
@@ -9,7 +9,7 @@ add.c30o
 tools.c30o
 deep_add_add
 tools_sum3
-$ echo 'int tools_sum3(int, int, int); int main(void) { return tools_sum3(1, 2, 3); }' > m.c && cc m.c target/debug/libtools.a -o m; ./m; echo $?
+$ echo 'int tools_sum3(int, int, int); int main(void) { return tools_sum3(1, 2, 3); }' > m.c && cc m.c target/debug/libtools.a -pthread -o m; ./m; echo $?
 6
 $ c30c build
 warning[W0103]: this expression has no effect
@@ -18,7 +18,7 @@ warning[W0103]: this expression has no effect
   2 | export fn add(i32 a, i32 b) -> i32 { return a + b; a; }
     |                                                    ^^
 
-$ c30c build --release && ar t target/release/libtools.a
+$ c30c build --release && ar t target/release/libtools.a | grep -v SYMDEF
 warning[W0103]: this expression has no effect
   --> src/deep/add.c30:2:52
     |

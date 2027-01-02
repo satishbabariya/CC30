@@ -238,6 +238,7 @@ fn work() -> Result<(), MemError> {
         defer drop(e);
         let d = unbase64(e.as_slice())?;
         defer drop(d);
+        assert(d.as_slice() == s);
         printf("[%s]%zu;", e.as_slice(), d.len());
     }
     printf("\n");

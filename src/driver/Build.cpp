@@ -13,6 +13,9 @@
 #include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 namespace fs = std::filesystem;
 extern char **environ;
@@ -231,6 +234,19 @@ static bool write(const fs::path &p, const std::string &text) {
   return (os << text << std::flush) ? true : fail("cannot write '" + p.string() + "'");
 }
 
+// The file that this process runs.
+static std::string ownPath() {
+  std::error_code ec;
+#ifdef __APPLE__
+  char path[4096];
+  uint32_t size = sizeof path;
+  fs::path self = _NSGetExecutablePath(path, &size) ? fs::path() : fs::canonical(path, ec);
+#else
+  fs::path self = fs::read_symlink("/proc/self/exe", ec);
+#endif
+  return ec || self.empty() ? "c30c" : self.string();
+}
+
 bool buildModules(Program &p, const std::string &cache, const std::vector<std::string> &flags, unsigned limit,
                   std::vector<std::string> &objects) {
   std::error_code ec;
@@ -244,11 +260,9 @@ bool buildModules(Program &p, const std::string &cache, const std::vector<std::s
     fprintf(stderr, "waiting for another build\n");
     flock(lock, LOCK_EX);
   }
-  std::string self = fs::read_symlink("/proc/self/exe", ec).string();
-  if (ec)
-    self = "c30c";
+  std::string self = ownPath();
   std::vector<std::string> common = {C30_VERSION, std::to_string(fs::file_size(self, ec)),
-                                     std::to_string(fs::last_write_time(self, ec).time_since_epoch().count())};
+                                     std::to_string((long long)fs::last_write_time(self, ec).time_since_epoch().count())};
   common.insert(common.end(), flags.begin(), flags.end());
   std::string base = hashOf(common);
 

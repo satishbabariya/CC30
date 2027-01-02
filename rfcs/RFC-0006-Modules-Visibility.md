@@ -365,6 +365,7 @@ system.
 | `enum` | `i32`, and a constant for each enumerator, since C allows other values |
 | `int m[2][3]` | `i32[3][2]`: the innermost dimension comes first |
 | macros for numbers and strings | constants |
+| macros that are another name for a function or variable | the same under that name |
 | functions, `extern` variables | `extern fn`, `extern static`, both `unsafe` to use |
 
 A struct whose layout CC30 cannot describe (incomplete, packed, over-aligned,
